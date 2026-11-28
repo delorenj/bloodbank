@@ -192,3 +192,84 @@ def test_existing_feedback_and_generic_dry_run_contracts(offline):
     refused = subprocess.run([sys.executable, str(CLI), "--type", "bloodbank.review.feedback.send",
                               "--check"], input=json.dumps(saved), text=True, capture_output=True, timeout=15)
     assert refused.returncode != 0 and refused.stdout == ""
+
+
+@pytest.mark.parametrize("flags", [
+    ("--schema-version", "PRIVATE_ARG"),
+    ("--kind", "PRIVATE_ARG"),
+    ("--port", "PRIVATE_ARG"),
+    ("--unknown", "PRIVATE_ARG"),
+    ("--actor", ""),
+    ("--command-id", ""),
+])
+def test_parser_and_conflict_errors_never_echo_arguments(offline, flags):
+    saved = row()
+    _, events = facts(saved)
+    result = offline({"row": saved, "event": events["queued"],
+                      "profile": saved["recipient"]}, *flags)
+    assert result.returncode != 0 and not result.stdout
+    assert result.stderr.strip() == "bb-emit: feedback evidence unavailable"
+    assert "PRIVATE_ARG" not in result.stderr
+
+
+def test_evidence_missing_type_is_sanitized(offline):
+    result = offline({}, "--schema-version", "PRIVATE_ARG")
+    assert result.returncode != 0 and not result.stdout
+    assert result.stderr.strip() == "bb-emit: feedback evidence unavailable"
+
+
+def test_missing_required_type_without_duplicate_flags(offline):
+    result = subprocess.run([sys.executable, str(CLI), "--feedback-evidence"],
+                            input="{}", text=True, capture_output=True, timeout=15)
+    assert result.returncode != 0 and result.stdout == ""
+    assert result.stderr.strip() == "bb-emit: feedback evidence unavailable"
+
+
+@pytest.mark.parametrize("raw", [
+    '{"x":' + '9' * 5000 + '}',
+    '[' * 20000 + '0' + ']' * 20000,
+    '{"x":NaN}',
+    '{"x":Infinity}',
+])
+def test_decoder_limit_and_nonfinite_inputs_fail_safely(offline, raw):
+    result = offline(raw, raw=True)
+    assert result.returncode != 0 and result.stdout == ""
+    assert result.stderr.strip() == "bb-emit: feedback evidence unavailable"
+
+
+def test_strict_utf8_input_fails_safely(offline, tmp_path):
+    env = {**os.environ, "PYTHONPATH": str(tmp_path),
+           "PYTHONIOENCODING": "utf-8:strict"}
+    result = subprocess.run(ARGS, input=b"\xffPRIVATE_RAW_MARKER", capture_output=True,
+                            timeout=15, env=env)
+    assert result.returncode != 0 and result.stdout == b""
+    assert result.stderr == b"bb-emit: feedback evidence unavailable\n"
+    assert not (tmp_path / "socket-called").exists()
+
+
+@pytest.mark.parametrize("code", [
+    {"token": "PRIVATE_ERROR_SECRET", "body": "PRIVATE_REVIEW_BODY"},
+    "PRIVATE_ERROR_SECRET\nPRIVATE_REVIEW_BODY",
+    ["PRIVATE_ERROR_SECRET"],
+])
+def test_serializable_candidate_error_code_is_passed_through(offline, code):
+    saved = row()
+    _, events = facts(saved)
+    event = events["queued"]
+    event["data"]["error_code"] = code
+    result = offline({"row": saved, "event": event, "profile": "bloodbank-pm"})
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == "" and result.stdout.count("\n") == 1
+    assert json.loads(result.stdout) == {"state": None, "fact_id": event["id"],
+                                         "error_code": code}
+
+
+@pytest.mark.parametrize("code", ["\ud800", 1e9999])
+def test_unserializable_error_code_is_unavailable_without_partial_output(offline, code):
+    saved = row()
+    _, events = facts(saved)
+    event = events["queued"]
+    event["data"]["error_code"] = code
+    result = offline({"row": saved, "event": event, "profile": saved["recipient"]})
+    assert result.returncode != 0 and result.stdout == ""
+    assert result.stderr.strip() == "bb-emit: feedback evidence unavailable"

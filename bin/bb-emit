@@ -206,6 +206,10 @@ def _feedback_command(data):
     return build_command(data)
 
 
+def _reject_nonfinite_json(_value):
+    raise ValueError("nonfinite JSON constant")
+
+
 def _feedback_evidence(data):
     """Evaluate one supplied durable fact without opening a broker connection."""
     if _VALIDATE_ENVELOPE is None or _ASSERT_CONTRACT is None:
@@ -254,7 +258,18 @@ def _derive_ordering_key(domain, entity, data, tid):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Publish a Bloodbank v3 event to NATS.")
+    # argparse's default diagnostics echo malformed argument values. Only the
+    # offline evidence mode needs the private, fixed diagnostic on parser errors.
+    evidence_requested = "--feedback-evidence" in sys.argv[1:]
+
+    class EvidenceParser(argparse.ArgumentParser):
+        def error(self, message):
+            if evidence_requested:
+                print("bb-emit: feedback evidence unavailable", file=sys.stderr)
+                raise SystemExit(1)
+            super().error(message)
+
+    ap = EvidenceParser(description="Publish a Bloodbank v3 event to NATS.")
     ap.add_argument("--type", required=True,
                     help="bloodbank.<domain>.<entity>.<action> (4 tokens), or the "
                          "5-token subject form bloodbank.<evt|cmd|rpy>.<domain>."
@@ -310,6 +325,35 @@ def main():
     fail_rc = 1 if a.strict else 0   # bus-boundary failures only
     usage_rc = 1                     # caller-side errors, always loud
 
+    if a.feedback_evidence:
+        # This branch precedes generic stdin parsing and both publish paths.
+        # All private input, evaluation and output failures have one diagnostic.
+        try:
+            if (a.feedback_submission or a.check or a.kind is not None or
+                    a.type != "bloodbank.review.feedback.send" or
+                    any(value is not None for value in (
+                        a.command_id, a.correlation, a.causation, a.ordering_key,
+                        a.actor, a.actor_id)) or a.print_ids or a.schema_version != 1):
+                raise ValueError("conflicting evidence flags")
+            raw = a.data if a.data is not None else "" if sys.stdin.isatty() else sys.stdin.read()
+            data = json.loads(
+                raw, parse_constant=_reject_nonfinite_json
+            ) if raw and raw.strip() else {}
+            if not isinstance(data, dict):
+                raise ValueError("evidence input must be an object")
+            result = _feedback_evidence(data)
+            # Serialize fully before writing: bad numeric values/surrogates
+            # cannot leave a partial or non-JSON success line on stdout.
+            # Check Unicode scalar validity before ASCII-safe transport encoding.
+            json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8", errors="strict")
+            line = json.dumps(result, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
+            line.encode(sys.stdout.encoding or "utf-8", errors="strict")
+            sys.stdout.write(line)
+        except Exception:  # Never disclose exception text, row or argument values.
+            print("bb-emit: feedback evidence unavailable", file=sys.stderr)
+            return 1
+        return 0
+
     # An interactive operator running --check to ask "is this name legal" has no
     # payload to pipe in; blocking on an empty tty read looked like a hang.
     if a.data is not None:
@@ -321,31 +365,11 @@ def main():
     try:
         data = json.loads(raw) if raw and raw.strip() else {}
     except json.JSONDecodeError as e:
-        if a.feedback_evidence:
-            print("bb-emit: feedback evidence unavailable", file=sys.stderr)
-        else:
-            print(f"bb-emit: invalid data JSON: {e}", file=sys.stderr)
+        print(f"bb-emit: invalid data JSON: {e}", file=sys.stderr)
         return usage_rc
     if not isinstance(data, dict):
-        print("bb-emit: feedback evidence unavailable" if a.feedback_evidence else
-              "bb-emit: data must be a JSON object", file=sys.stderr)
+        print("bb-emit: data must be a JSON object", file=sys.stderr)
         return usage_rc
-    if a.feedback_evidence:
-        # Do not allow a caller to turn a read-only join into --check, an emit,
-        # or a feedback submission. Never fall through to either publish path.
-        if (a.feedback_submission or a.check or a.kind is not None or
-                a.type != "bloodbank.review.feedback.send" or
-                any((a.command_id, a.correlation, a.causation, a.ordering_key,
-                     a.actor, a.actor_id, a.print_ids)) or a.schema_version != 1):
-            print("bb-emit: feedback evidence unavailable", file=sys.stderr)
-            return usage_rc
-        try:
-            result = _feedback_evidence(data)
-        except Exception:  # Fail closed; neither row contents nor exception text is safe to print.
-            print("bb-emit: feedback evidence unavailable", file=sys.stderr)
-            return usage_rc
-        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-        return 0
     if a.feedback_submission or a.type in {
         "bloodbank.review.feedback.send", "bloodbank.cmd.review.feedback.send"
     }:
