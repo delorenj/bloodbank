@@ -206,6 +206,28 @@ def _feedback_command(data):
     return build_command(data)
 
 
+def _reject_nonfinite_json(_value):
+    raise ValueError("nonfinite JSON constant")
+
+
+def _feedback_evidence(data):
+    """Evaluate one supplied durable fact without opening a broker connection."""
+    if _VALIDATE_ENVELOPE is None or _ASSERT_CONTRACT is None:
+        raise RuntimeError("feedback evidence validation unavailable")
+    from core.review_feedback import evidence_state
+    row, event, profile = data["row"], data["event"], data["profile"]
+    if not isinstance(row, dict) or not isinstance(event, dict) or not isinstance(profile, str) or not profile.strip():
+        raise ValueError("invalid evidence input")
+    command = _feedback_command(row)
+    # A malformed candidate is not an evaluated, rejected join. Valid but
+    # unrelated gateway facts are passed unchanged to the helper and yield null.
+    _VALIDATE_ENVELOPE(event)
+    state = evidence_state(command, event, profile=profile)
+    fact_data = event.get("data")
+    return {"state": state, "fact_id": event["id"],
+            "error_code": fact_data.get("error_code") if isinstance(fact_data, dict) else None}
+
+
 CARRIER_TRANSPORTS = frozenset({"sms", "mms", "rcs", "imessage"})
 
 
@@ -236,7 +258,18 @@ def _derive_ordering_key(domain, entity, data, tid):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Publish a Bloodbank v3 event to NATS.")
+    # argparse's default diagnostics echo malformed argument values. Only the
+    # offline evidence mode needs the private, fixed diagnostic on parser errors.
+    evidence_requested = False
+
+    class EvidenceParser(argparse.ArgumentParser):
+        def error(self, message):
+            if evidence_requested:
+                print("bb-emit: feedback evidence unavailable", file=sys.stderr)
+                raise SystemExit(1)
+            super().error(message)
+
+    ap = EvidenceParser(description="Publish a Bloodbank v3 event to NATS.")
     ap.add_argument("--type", required=True,
                     help="bloodbank.<domain>.<entity>.<action> (4 tokens), or the "
                          "5-token subject form bloodbank.<evt|cmd|rpy>.<domain>."
@@ -248,6 +281,8 @@ def main():
                          "dataschema that WOULD be published, then exit without publishing")
     ap.add_argument("--feedback-submission", action="store_true",
                     help="BB-67: use a persisted Holocene submission row; fail closed on validation or missing JetStream PubAck")
+    ap.add_argument("--feedback-evidence", action="store_true",
+                    help="BB-70: offline join of {row,event,profile}; never publish")
     ap.add_argument("--schema-version", type=int, default=1,
                     help="schema revision N for schemaref/dataschema (§13; default: 1)")
     ap.add_argument("--data", help="data JSON as a string (default: read from stdin)")
@@ -278,6 +313,18 @@ def main():
     ap.add_argument("--port", type=int, default=4222)
     ap.add_argument("--strict", action="store_true",
                     help="exit non-zero on publish/validation failure (default: fail-open)")
+    # Select the private diagnostic using argparse's own option resolution,
+    # including unique abbreviations and malformed --feedback-evidence=value.
+    # This is done before parse_args so errors in any argv position are safe.
+    evidence_requested = False
+    for token in sys.argv[1:]:
+        if token == "--":
+            break
+        if not token.startswith("--"):
+            continue
+        matches = ap._get_option_tuples(token)
+        if len(matches) == 1 and matches[0][0].dest == "feedback_evidence":
+            evidence_requested = True
     a = ap.parse_args()
 
     # Fail-open is a policy about the BUS: if NATS is down, a producer should
@@ -289,6 +336,35 @@ def main():
     # and reports success while nothing was ever published.
     fail_rc = 1 if a.strict else 0   # bus-boundary failures only
     usage_rc = 1                     # caller-side errors, always loud
+
+    if a.feedback_evidence:
+        # This branch precedes generic stdin parsing and both publish paths.
+        # All private input, evaluation and output failures have one diagnostic.
+        try:
+            if (a.feedback_submission or a.check or a.kind is not None or
+                    a.type != "bloodbank.review.feedback.send" or
+                    any(value is not None for value in (
+                        a.command_id, a.correlation, a.causation, a.ordering_key,
+                        a.actor, a.actor_id)) or a.print_ids or a.schema_version != 1):
+                raise ValueError("conflicting evidence flags")
+            raw = a.data if a.data is not None else "" if sys.stdin.isatty() else sys.stdin.read()
+            data = json.loads(
+                raw, parse_constant=_reject_nonfinite_json
+            ) if raw and raw.strip() else {}
+            if not isinstance(data, dict):
+                raise ValueError("evidence input must be an object")
+            result = _feedback_evidence(data)
+            # Serialize fully before writing: bad numeric values/surrogates
+            # cannot leave a partial or non-JSON success line on stdout.
+            # Check Unicode scalar validity before ASCII-safe transport encoding.
+            json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8", errors="strict")
+            line = json.dumps(result, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
+            line.encode(sys.stdout.encoding or "utf-8", errors="strict")
+            sys.stdout.write(line)
+        except Exception:  # Never disclose exception text, row or argument values.
+            print("bb-emit: feedback evidence unavailable", file=sys.stderr)
+            return 1
+        return 0
 
     # An interactive operator running --check to ask "is this name legal" has no
     # payload to pipe in; blocking on an empty tty read looked like a hang.

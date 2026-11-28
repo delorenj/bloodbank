@@ -45,6 +45,28 @@ Holocene must consume **trusted durable Candystore** lifecycle facts, not UI-loc
 
 A `running` display can be derived from a matching `invocation.started` fact, but it is not an outbox state. The read-side owns ordering, access control and terminal precedence; this mapping does not make a UI decision by itself. `failed` and `uncertain` need an explicit owner response before resubmission, not a new UUID behind the operator's back.
 
+## Offline evidence join (BB-70)
+
+`bb-emit` exposes the existing `core.review_feedback.evidence_state` join without sending anything:
+
+```sh
+bb-emit --type bloodbank.review.feedback.send --feedback-evidence < evidence-input.json
+```
+
+`evidence-input.json` is **one JSON object**: `{"row":<unchanged persisted frozen submission row including createdAt>,"event":<raw candidate CloudEvent>,"profile":<row.recipient>}`. `--data '<same JSON object>'` is also supported. The adapter rebuilds the original command with `build_command(row)` and passes that command, the raw event and the supplied profile to `evidence_state` unchanged. It does not recalculate review digests, copy IDs, invent lineage or rewrite `createdAt`. Read the event from a trusted durable Candystore projection; this CLI is not an authentication or fetch API. Do not pipe untrusted UI-local fabricated facts into an authority decision.
+
+On successful evaluation stdout is exactly one strict-JSON line, for example `{"state":"answered","fact_id":"<candidate event.id>","error_code":null}`. `state` is `queued`, `running`, `answered`, `failed`, `uncertain` or `null`; `fact_id` is the candidate's ID, and `error_code` is its raw `data.error_code` if present, otherwise `null` (including on a rejected fact). Callers must treat that field as untrusted event content, not a sanitized diagnostic. Exit 0 with `state:null` means a **valid but unrelated/rejected fact**, including a completion without a native final answer. It is not an answer and must not move the projection. Malformed JSON, an invalid frozen row or candidate schema, a missing input, missing helper/schema/dependency, nonfinite or unencodable output, or conflicting mode/identity flags exit nonzero, emit no JSON, and print `bb-emit: feedback evidence unavailable` on stderr without echoing private content. Evidence-mode parser failures, input decoding and output serialization use this same safe marker. The evidence mode does not connect to NATS or publish even on failure. Never combine it with `--feedback-submission` or `--check`.
+
+Reproduce locally with a disposable test-only environment (no services or live sends):
+
+```sh
+uv venv .venv-bb70
+uv pip install --python .venv-bb70/bin/python pytest pytest-asyncio jsonschema pyyaml nats-py
+.venv-bb70/bin/python -m pytest -q services/hermes-gateway/tests/test_feedback_evidence_cli.py
+```
+
+The fixture constructs a persisted row and real gateway lifecycle envelopes in-process, then invokes the actual CLI as a subprocess for every state and negative join. It fails on socket calls in the evidence subprocess. The independent spec and quality reviewers must inspect the **exact frozen candidate commit** before source publication. Source tests do not demonstrate installed CLI/schema, a serving gateway, Candystore arrival or the real BB-67/HOLOC-70 pilot.
+
 ## Acceptance still outside this candidate
 
 Independent spec and quality review, installation of schema/CLI/gateway in the **serving** environment, configuration of the opt-in durable, coordinated Holocene outbox producer/UI, and one bounded real explicit Send to `green-in-between-pm` remain. Verify the submitted row survives API restart; inject save-before-send, crash-before-publish, publish-before-receipt, gateway claim/start/capture/publish/ACK faults. Show one real native answer joined to command and original review, a durable Candystore row and that answer rendered in the same review. Disposable fixtures exercise source mechanics but are **not** the real pilot or durable arrival evidence. Do not deploy/restart a fleet gateway or publish live feedback from this candidate handback.
