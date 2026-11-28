@@ -260,7 +260,7 @@ def _derive_ordering_key(domain, entity, data, tid):
 def main():
     # argparse's default diagnostics echo malformed argument values. Only the
     # offline evidence mode needs the private, fixed diagnostic on parser errors.
-    evidence_requested = "--feedback-evidence" in sys.argv[1:]
+    evidence_requested = False
 
     class EvidenceParser(argparse.ArgumentParser):
         def error(self, message):
@@ -313,6 +313,18 @@ def main():
     ap.add_argument("--port", type=int, default=4222)
     ap.add_argument("--strict", action="store_true",
                     help="exit non-zero on publish/validation failure (default: fail-open)")
+    # Select the private diagnostic using argparse's own option resolution,
+    # including unique abbreviations and malformed --feedback-evidence=value.
+    # This is done before parse_args so errors in any argv position are safe.
+    evidence_requested = False
+    for token in sys.argv[1:]:
+        if token == "--":
+            break
+        if not token.startswith("--"):
+            continue
+        matches = ap._get_option_tuples(token)
+        if len(matches) == 1 and matches[0][0].dest == "feedback_evidence":
+            evidence_requested = True
     a = ap.parse_args()
 
     # Fail-open is a policy about the BUS: if NATS is down, a producer should

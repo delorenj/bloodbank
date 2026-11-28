@@ -264,6 +264,45 @@ def test_serializable_candidate_error_code_is_passed_through(offline, code):
                                          "error_code": code}
 
 
+@pytest.mark.parametrize("flag", [
+    "--feedback-e", "--feedback-ev", "--feedback-evi", "--feedback-evid",
+    "--feedback-evide", "--feedback-eviden", "--feedback-evidenc",
+    "--feedback-evidence",
+])
+@pytest.mark.parametrize("with_value", [False, True])
+def test_argparse_recognized_evidence_spellings_have_private_errors(offline, tmp_path, flag, with_value):
+    saved = row()
+    _, events = facts(saved)
+    payload = {"row": saved, "event": events["queued"], "profile": saved["recipient"]}
+    token = flag + '=PRIVATE_ARG_SECRET' if with_value else flag
+    # Bypass the canonical ARGS so this probe tests the alternate spelling.
+    env = {**os.environ, "PYTHONPATH": str(tmp_path),
+           "BLOODBANK_SCHEMAS_DIR": str(ROOT / "schemas")}
+    result = subprocess.run(
+        [sys.executable, str(CLI), "--type", "bloodbank.review.feedback.send",
+         token, "--kind", "PRIVATE_ARG_SECRET"],
+        input=json.dumps(payload), text=True, capture_output=True, timeout=15,
+        env=env,
+    )
+    assert not (tmp_path / "socket-called").exists()
+    assert result.returncode != 0 and result.stdout == ""
+    assert result.stderr == "bb-emit: feedback evidence unavailable\n"
+
+
+def test_unambiguous_evidence_abbreviation_still_evaluates(offline, tmp_path):
+    saved = row()
+    _, events = facts(saved)
+    result = subprocess.run(
+        [sys.executable, str(CLI), "--type", "bloodbank.review.feedback.send", "--feedback-evid"],
+        input=json.dumps({"row": saved, "event": events["queued"], "profile": saved["recipient"]}),
+        text=True, capture_output=True, timeout=15,
+        env={**os.environ, "PYTHONPATH": str(tmp_path), "BLOODBANK_SCHEMAS_DIR": str(ROOT / "schemas")},
+    )
+    assert not (tmp_path / "socket-called").exists()
+    assert result.returncode == 0 and result.stderr == ""
+    assert json.loads(result.stdout) == {"state": "queued", "fact_id": events["queued"]["id"], "error_code": None}
+
+
 @pytest.mark.parametrize("code", ["\ud800", 1e9999])
 def test_unserializable_error_code_is_unavailable_without_partial_output(offline, code):
     saved = row()
