@@ -40,7 +40,7 @@ Environment=TARGET_WATCH_OP=%h/.local/bin/op
 # Traefik forwards to this listener: Host(agents.delo.sh) && PathPrefix(/watch/) in
 # ~/docker/core/traefik/traefik-data/dynamic/target-watch.yml, to host.docker.internal:18796. Bind the docker0
 # gateway, the one address Traefik's container reaches the host on: not 0.0.0.0, so the LAN cannot reach it.
-# The HMAC secret is the 1Password item below (DeLoSecrets, "target-watch button secret"), read with op
+# The HMAC secret is the DeLoSecrets item below (DeLoSecrets, "target-watch button secret"), read with op
 # at first use and held in memory only; this file carries the reference, never the value.
 Environment=TARGET_WATCH_BUTTON_LISTEN=172.17.0.1:18796
 Environment=TARGET_WATCH_BUTTON_SECRET_REF=op://DeLoSecrets/mtazkqyrdgujoyazn5wpeg5xxq/password

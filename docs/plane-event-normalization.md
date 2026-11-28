@@ -32,9 +32,9 @@ Plane (33god or automaticai workspace)
 ```
 
 TLS encrypts the request in transit. HMAC authenticates the exact raw request
-body; it is not itself encryption. Secret values remain concealed in 1Password.
+body; it is not itself encryption. Secret values remain concealed in DeLoSecrets.
 The node resolves each `op://` reference once and caches it in-process for an
-hour (serving the last good value if 1Password is unreachable, and re-reading
+hour (serving the last good value if DeLoSecrets is unreachable, and re-reading
 once on a signature mismatch so a rotated secret recovers); resolving on every
 delivery is what let 1Password rate limits drop tickets on 2026-09-20. An
 unknown webhook ID or invalid signature is rejected before publication.

@@ -55,7 +55,7 @@ import hindsight as hs  # noqa: E402
 from concerns import result  # noqa: E402
 
 # The per-consumer inference key minted for this job (OpenRouter key name
-# "jot-flush", $1/day, AutomaticAI workspace). Referenced by 1Password item
+# "jot-flush", $1/day, AutomaticAI workspace). Referenced by DeLoSecrets item
 # UUID: the vault has duplicate OpenRouter titles.
 KEY_REF = "op://DeLoSecrets/qm3m5hvuqq4rykd2q2axhrlnpu/credential"
 # Same family and legs as `hindsight-retain` in DeLoContainers

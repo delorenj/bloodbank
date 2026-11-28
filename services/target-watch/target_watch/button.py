@@ -7,7 +7,7 @@ one http action button; tapping it makes the phone POST
 
 where sig = hex(HMAC-SHA256(secret, "<detection_id>:<exp>")) and exp is 7 days after the push. Traefik routes
 Host(agents.delo.sh) && PathPrefix(/watch/) to this listener (host.docker.internal, the docker0 address).
-The secret comes from 1Password through op and lives in memory only.
+The secret comes from DeLoSecrets through op and lives in memory only.
 
 Deliberately tiny: stdlib asyncio, HTTP/1.x, one request per connection, JSON answers, the body read and
 dropped (the button sends none). What a request means is the sink's business (SinkService.button_request).

@@ -1025,7 +1025,7 @@ Cost of this reload for queued work: commands emitted at 02:08:24 started at
 - 55.7 s waiting for command 1
 - 33.7 s old-process teardown
 - about 7 s for the process exit and the 5 s `RestartSec`
-- 67 s for the new process to reach the Bloodbank adapter (the 1Password
+- 67 s for the new process to reach the Bloodbank adapter (the DeLoSecrets
   secret reads, then `Starting Hermes Gateway` at +63 s)
 
 As in 8.2, the Bloodbank lanes run for about 3 min 20 s before the whole gateway
@@ -1119,7 +1119,7 @@ Timeline (UTC; Hermes local-time log lines converted):
 - 86 s: stop and teardown, of which 67 s is the drain (60 s `restart_drain_timeout`
   plus 7 s to notify sessions) and the rest adapter and platform disconnects.
 - 91 s: process exit, the 5 s `RestartSec`, and the new process getting to the
-  Bloodbank adapter (the 1Password secret reads, `Starting Hermes Gateway` at
+  Bloodbank adapter (the DeLoSecrets secret reads, `Starting Hermes Gateway` at
   02:51:03).
 
 Add the length of the turn itself for the cut-off commands: command 2 finished

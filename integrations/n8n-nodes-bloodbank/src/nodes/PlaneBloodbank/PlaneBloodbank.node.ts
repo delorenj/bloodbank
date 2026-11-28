@@ -595,7 +595,7 @@ export class PlaneBloodbank implements INodeType {
         required: true,
         displayOptions: { show: { verifySignature: [true], operation: ['webhook'] } },
         description:
-          'JSON object mapping trusted Plane webhook IDs to op:// or env:// secret references. Raw credential values are rejected. Resolved secrets are cached in-process for an hour and served stale if 1Password is unreachable.',
+          'JSON object mapping trusted Plane webhook IDs to op:// or env:// secret references. Raw credential values are rejected. Resolved secrets are cached in-process for an hour and served stale if DeLoSecrets is unreachable.',
       },
       {
         displayName: 'Legacy Single Secret Reference',

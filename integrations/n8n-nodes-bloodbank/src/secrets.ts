@@ -32,7 +32,7 @@ const forcedAt = new Map<string, number>();
  * On this host that is the ~/.local/bin wrapper, which carries the service
  * account token (and its own shared cache). This in-process cache sits in front
  * of it so a burst of webhook deliveries costs one read, not one per delivery:
- * reading on every delivery is what let 1Password rate limits drop tickets.
+ * reading on every delivery is what let DeLoSecrets rate limits drop tickets.
  */
 export const opRead: SecretReader = async (reference) => {
   const { stdout } = await execFile('op', ['read', reference], {
@@ -41,7 +41,7 @@ export const opRead: SecretReader = async (reference) => {
     maxBuffer: 16 * 1024,
   });
   const value = stdout.trim();
-  if (!value) throw new Error('1Password returned an empty secret');
+  if (!value) throw new Error('DeLoSecrets returned an empty secret');
   return value;
 };
 

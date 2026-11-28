@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Upsert "Genesis -> ntfy" into n8n through the public API and activate it.
 #   ./deploy.sh            build, create-or-update by name, activate, read back
-# The API key is read from 1Password into process memory only. Re-running is safe:
+# The API key is read from DeLoSecrets into process memory only. Re-running is safe:
 # the workflow is matched by name and PUT in place, so its id and execution history stay.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"

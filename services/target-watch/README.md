@@ -177,7 +177,7 @@ notify = ["ntfy:<topic>", "earshot:alarm", "telegram:<operator chat id>", "ring:
   `sig` is `hex(HMAC-SHA256(secret, "<detection id>:<exp>"))`. Only a route that has no ticket yet gets a
   button; in auto mode the push keeps its `Click` link to the ticket and has no button. The base URL is
   `TARGET_WATCH_BUTTON_URL` (default `https://agents.delo.sh/watch/ticket`).
-- **The secret.** A 1Password item in DeLoSecrets ("target-watch button secret", 64 random characters),
+- **The secret.** A DeLoSecrets item ("target-watch button secret", 64 random characters),
   referenced by item UUID in `TARGET_WATCH_BUTTON_SECRET_REF` (an `op://` reference, in the sink unit). It is
   read with `op read --no-newline` at first use and held in memory; a value shorter than 32 characters is
   refused, and an unreadable one is not asked for again for 60 s, so an unsigned caller cannot drive `op`.

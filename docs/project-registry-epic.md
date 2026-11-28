@@ -275,7 +275,7 @@ The read-back is already written in `pjangler/templates/hermes-agent/template/.s
 # BEFORE — the bloodbank adapter drops the identifier Plane just returned.
 # REQUIRES network to plane.delo.sh + an authenticated `op` session (fleet.env holds an op:// ref).
 PKEY="$(op read "$(grep -m1 '^PLANE_33GOD_API_KEY=' ~/.hermes/fleet.env | cut -d= -f2- | tr -d '"')")" \
-  || { echo 'BLOCKED: 1Password session required'; exit 1; }
+  || { echo 'BLOCKED: DeLoSecrets session required'; exit 1; }
 # prove the probe is lookup-only and cannot mint a 70th board: an exact-name match must exist
 curl -fsS "https://plane.delo.sh/api/v1/workspaces/33god/projects/?per_page=200" -H "X-API-Key: $PKEY" \
   | python3 -c 'import sys,json; r=json.load(sys.stdin)["results"]; m=[p for p in r if p["name"].strip().lower()=="holocene"]; assert len(m)==1, m; assert m[0]["identifier"]=="HOLOC" and m[0]["id"].startswith("727a2b17"); print("OK oracle HOLOC", m[0]["id"][:8])'
@@ -815,7 +815,7 @@ Turn the one-off repair into a standing check. Compare identifier and board_id a
 `touches:` `pjangler/src/project/identity.ts`, `pjangler/src/project/index.ts`, `pjangler/src/index.ts`, `pjangler/.pjangler-unbound-highwater` (new, tracked), `pjangler/tests/project-identity-regressions.mjs`
 
 ```bash
-# doctor names every store it compared. No network, no 1Password: provider values come from
+# doctor names every store it compared. No network, no DeLoSecrets: provider values come from
 # the cache PID-2 wrote, and each carries its own fetched_at.
 cd /home/delorenj/code/33GOD/pjangler && npm run build >/dev/null \
   && node dist/index.js project doctor --json > /tmp/pid9-ac1.json \

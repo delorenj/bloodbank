@@ -787,7 +787,7 @@ twice. `pm2 restart` / `reload --update-env` merge the calling shell's whole
 environment (every exported key and token) into n8n and write it to
 `dump.pm2` in plaintext; `filter_env` applies only to a fresh start. The
 ecosystem runs `~/.n8n/n8n-launch`, which unsets credential-shaped variables
-and loads only the 1Password service-account token, so n8n resolves its
+and loads only the DeLoSecrets service-account token, so n8n resolves its
 `op://` references at runtime and holds no other secret in its environment.
 
 npm test covers schema generation and the shared option shape, trigger and

@@ -15,7 +15,7 @@ Safety rules, each paid for elsewhere:
   outcome (ring_answered / ring_unanswered / ring_rejected), because Telnyx accepting the
   dial says nothing about the phone ringing.
 - An "ntfy:<topic>" channel is the loud push: an urgent ntfy message, sent FIRST, before Telegram
-  (which lands in a chat full of agent chatter) and before the ring. Its token comes from 1Password
+  (which lands in a chat full of agent chatter) and before the ring. Its token comes from DeLoSecrets
   through the op CLI and lives in memory only.
 - An "earshot:<channel>" channel speaks the alert: the earshot CLI synthesises a line and drops it into that
   earshot channel (an audible alarm on the operator's phone). It obeys the ring's cooldown and quiet hours. The
@@ -133,7 +133,7 @@ EARSHOT_SLUG = "target-watch"
 SPOKEN_MAX = 200
 BUTTON_PATH = re.compile(r"^/watch/ticket/([^/?#]+)$")
 BUTTON_BAD_SIGNATURE = "bad or expired signature"
-BUTTON_SECRET_MIN = 32  # characters; the 1Password value is 64
+BUTTON_SECRET_MIN = 32  # characters; the DeLoSecrets value is 64
 BUTTON_SECRET_RETRY_S = 60  # an unreadable secret is not asked for again for this long (unsigned callers must not drive op)
 FOOTER = "Filed automatically by target-watch from a {provider} message. Do not invent a ticket number."
 
@@ -842,7 +842,7 @@ class SinkService:
     # `buttons` table, so a tap files exactly what auto mode would have filed for it.
 
     def _button_secret(self) -> bytes | None:
-        """The HMAC key: the 1Password item TARGET_WATCH_BUTTON_SECRET_REF names, read through op and held in
+        """The HMAC key: the DeLoSecrets item TARGET_WATCH_BUTTON_SECRET_REF names, read through op and held in
         memory only. Blocking (it may run op), so it is called from a worker thread. An unreadable secret is
         not asked for again for BUTTON_SECRET_RETRY_S, so an unsigned caller cannot drive op."""
         if self._button_key is not None:
