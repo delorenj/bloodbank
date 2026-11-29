@@ -1,4 +1,4 @@
-# BB-37 hook observation desk — source only, not activated
+# BB-37 hook observation desk — activation prepared, not registered
 
 Retain complete-window evidence for **all five named hook handlers**, rather than
 another one-off missing-binary counter (`belsky-doctrine`). Bloodbank owns receipts;
@@ -6,9 +6,13 @@ Waybill owns native-turn discovery/capture; Pilot owns ticket access; Candybar i
 the only clock. This desk does not restart anything or generate hook traffic.
 
 **Readiness:** bounded sampler, autonomous native-turn provenance and supported
-one-label hold release are implemented and tested in isolation. `enabled = false`;
-the manifest retains `--no-release` until parent-authorized activation. No API
-registration/resume, board write, or acceptance window was installed in development.
+one-label hold release are independently approved at
+`ad3296f9fb92ea7e9774847e73c3cad06a802f04`; application code is unchanged.
+Parent-authorized activation is prepared: runner argv now permits guarded release,
+while `enabled = false` preserves create-disabled registration. This source is
+still **unregistered and not resumed**; no API registration, board write or live
+acceptance window was installed by this delivery. Parent coordinates the new
+window, exact owned marker/hold binding, registration readback and later resume.
 The focused tests use disposable SQLite and private fake executables. See `AUDIT.md`.
 
 ## Supported release and its limits
@@ -35,9 +39,10 @@ This is ordinary supported Pilot behavior: **not CAS, not atomic human exclusion
 The lease coordinates participating agents only; a native human/API writer can
 race between final GET and Pilot's GET/PATCH, or after readback. Detected changes
 refuse/report without a success receipt; undetected native races remain possible.
-No nonexistent provider capability is required or claimed. The parent must
-review this residual risk before enabling release, and re-review this source
-before any landing. Development executes that argv only against private fakes.
+No nonexistent provider capability is required or claimed. Independent source
+re-review approved this implementation; parent authorized the activation config.
+Development executes that argv only against private fakes. The documented native
+writer race is ordinary supported-tool semantics, not an atomicity guarantee.
 
 ## One invocation and complete-window rules
 
@@ -192,20 +197,24 @@ comment must remain **latest**, created after window start, plus live
 In Progress/started, triaged+blocked, no human/needs-input/review/agentfailed,
 unassigned, unarchived/nonterminal. A newer unrelated comment/hold refuses.
 
-## Tests and later activation boundary
+## Tests and planned activation boundary
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I .candybars/bb37-hook-observation/test_check.py -v
 candybar register -n bb37-hook-observation --dry-run
 ```
 
-The manifest is deactivated source. Parent independently reviews/lands it and
-owns any later registration (`-n` scopes only this job), readback and activation.
-Do not register/resume while the source is under review; no native clock is
-created. Do not park another empty repeating hold: evidence preserves the exact
-reason for each false gate, no board comments or agent wake are sent on false,
-and exact false gates remain visible. When human-held the runner stops before
-sampling, capture or lease. Terminal/state/review/needs-input/assignment changes
-also stop. Only after re-review and parent authorization remove `--no-release`
-and enable/register this one manifest. A disabled manifest is not observation;
-source/fixture proof is not live daily acceptance or a live hold-release receipt.
+This manifest is prepared for parent-authorized activation, **not registered**.
+Its runner omits `--no-release` so eventual scheduled invocations can release only
+the bound evidence hold after all gates pass. `enabled = false` remains creation
+metadata: the parent must register only this job (`-n bb37-hook-observation`), read
+back its disabled state and runner, establish the pinned window and exact owned
+hold binding, and explicitly resume it. No registration, init, binding or resume
+is performed by this source landing. A dry-run is not registration.
+
+Do not park another empty repeating hold: evidence preserves each false gate,
+with no board comments or PM wake on false. Human-held tickets stop before
+sampling, capture or lease; terminal/state/review/needs-input/assignment changes
+also stop. The `run --no-release` example above remains a deliberate safe probe,
+not the scheduler argv. Source/fixture proof is not scheduled observation, live
+daily acceptance or a live hold-release receipt.
