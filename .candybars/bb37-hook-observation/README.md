@@ -224,9 +224,18 @@ unassigned, unarchived/nonterminal. A newer unrelated comment/hold refuses.
 ## Tests and planned activation boundary
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I .candybars/bb37-hook-observation/test_check.py -v
-candybar register -n bb37-hook-observation --dry-run
+PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I .candybars/bb37-hook-observation/test_check.py -q
+PYTHONDONTWRITEBYTECODE=1 /home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14 -I .candybars/bb37-hook-observation/test_check.py -q
+candybar register -n bb37-hook-observation --update --dry-run
 ```
+
+The 35-test focused suite passes under both interpreters (25.230s system,
+24.061s pinned standalone). An initial standalone run failed eight actual-CLI
+fixtures because the harness initialized with its parent interpreter but invoked
+hardcoded system Python. The harness now uses `sys.executable` for desk children;
+a regression independently mismatches each Python/SQLite pin and verifies refusal
+before provider calls, samples or release. Production `check.py` is unchanged.
+The scoped registration dry-run plans a runner-only update, not an activation.
 
 Registration is currently **paused**. This correction is pending source review,
 landing and a scoped definition sync; no sync or resume occurred in development.

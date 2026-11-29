@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -443,7 +444,7 @@ class DeskTest(unittest.TestCase):
         # A source-only runner must refuse an uninitialized desk with a safe
         # machine result, not self-start a window or call the board.
         empty = self.base / "uninitialized"
-        result = D.subprocess.run(["/usr/bin/python3", "-I", str(Path(__file__).with_name("check.py")),
+        result = D.subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("check.py")),
                                    "--runtime", str(empty), "run", "--no-release"],
                                   stdout=D.subprocess.PIPE, stderr=D.subprocess.PIPE, timeout=5)
         self.assertEqual(result.returncode, 1)
@@ -597,8 +598,30 @@ class DeskTest(unittest.TestCase):
 
     def cli(self, harness, *args, **extra):
         check, root, env, _, _, _ = harness
-        return D.subprocess.run(["/usr/bin/python3", "-I", "-B", str(check), "--runtime", str(self.runtime), *args],
+        # The private config was initialized in this test process; use the same
+        # interpreter so the production version guard is exercised, not bypassed.
+        return D.subprocess.run([sys.executable, "-I", "-B", str(check), "--runtime", str(self.runtime), *args],
                                 cwd=root, env=dict(env, **extra), capture_output=True, timeout=30)
+
+    def test_actual_entrypoint_interpreter_pin_refuses_mismatch_before_work(self):
+        harness = self.cli_harness()
+        config_path = self.runtime / "config.json"
+        original = config_path.read_bytes()
+        for key in ("python", "sqlite"):
+            with self.subTest(pin=key):
+                wrong = json.loads(original)
+                wrong[key] = "fixture-intentionally-mismatched-version"
+                config_path.write_text(json.dumps(wrong))
+                before = config_path.read_bytes()
+                result = self.cli(harness, "run", "--no-release")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {
+                    "ac6_ready": False, "error": "interpreter_version_changed", "release": "none"})
+                self.assertEqual(config_path.read_bytes(), before)
+                self.assertFalse(harness[4].exists())  # no provider calls
+                self.assertEqual(list((self.runtime / "samples").glob("*.json")), [])
+                self.assertFalse((self.runtime / "released.json").exists())
+        config_path.write_bytes(original)
 
     def cli_ready(self, harness):
         self.passing_setup()
