@@ -146,3 +146,112 @@ and exact owned hold binding, then explicitly authorize registration and release
 No live complete-day all-five proof or live release receipt exists. Continuity,
 source-memory and malicious-local-writer limitations in the historical findings
 still apply; none is relabeled successful by the correction.
+
+## Live activation — 2026-11-29, sampler proven; AC6 pending
+
+The sections above describe earlier stages and remain historical. Independent
+source re-review approved `ad3296f9fb92ea7e9774847e73c3cad06a802f04`; independent
+interpreter-delta review approved exact
+`6f6f314809164aba183ea91a17860d7638fcf5bb`. The latter landed via an ordinary
+reviewed merge on main at `2409e12e66620b2cb36611dd1bf959e9b32db3ef`.
+The integration suite passed **35 tests in 30.251s** using the actual manifest
+interpreter. Primary fast-forward preserved the exact 16 unrelated WIP paths;
+no stash, reset, primary branch switch or unowned source merge.
+
+### Exact live definition and unchanged window
+
+- Candybar name/id: `bb37-hook-observation` /
+  `01a22776-8cbf-7379-8b7b-9987a30209b1`.
+- Schedule: **`*/10 * * * *`, UTC**. API readback: enabled, not archived;
+  one matching registry row, no duplicate.
+- Exec argv: standalone
+  `/home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14`,
+  `-I`, `.candybars/bb37-hook-observation/check.py`, `run`; workdir is the
+  canonical Bloodbank primary checkout; timeout 180s.
+- Python/SQLite: **3.14.9 / 3.53.1**, exactly the existing config's pins.
+  Production `check.py` SHA-256 remains
+  `899bee71dbcdf5cd110e1145f06845febd2fb63aef6e166503751c4297747d35`.
+- Config SHA-256:
+  `d8a12168d17219a534c79142ae8aac70edb027b67057036b7d3e52e8085beee3`.
+  Window remains **2026-11-29T13:22:49.317Z–2026-11-30T13:22:49.317Z**,
+  precisely 24h, UTC, half-open. No reinit, pin edit or window backdate.
+- Initial canonical dry-run planned only the runner delta. After primary
+  fast-forward, API already showed the corrected runner while paused. Requested
+  explicit `register -n bb37-hook-observation --update --dry-run` and then
+  `register -n bb37-hook-observation --update` both reported **unchanged**.
+  Definition reconciliation did not enable it. Explicit parent-authorized
+  `resume` followed, then one bounded actual manual invocation.
+
+The two earlier failed invocation records retain generic exit 1 and empty stderr;
+normal exec stdout was discarded. Their exact historical desk error is unknown.
+The separately reproduced system-interpreter mismatch remains documented, not
+retroactively assigned to those failures. No credential change was needed.
+
+### Actual terminal invocation and intended effect
+
+`candybar run 01a22776-8cbf-7379-8b7b-9987a30209b1 --wait --timeout 210`
+returned success. Registry proof:
+
+| Field | Observed value |
+| --- | --- |
+| Invocation | `76c7fe4c-d808-4738-b49d-aab020f5f95b` |
+| Trigger / result / exit | manual / success / 0 |
+| Started UTC | `2026-11-29T13:55:09.323841+00:00` |
+| Finished UTC | `2026-11-29T13:55:17.350998+00:00` |
+| Runtime | 8,027 ms |
+| CPU / peak memory | 2.661941 core-seconds / 230,039,552 bytes |
+| LLM tokens / USD | 0 / 0.0 |
+| Error / stderr tail | null / null |
+
+Before/after private inventory proved all 13 pre-existing runtime files retained
+identical bytes, including config, hold binding, samples and raw captures.
+Sample count advanced **2 → 3**; new immutable `samples/000003.json` was recorded
+at **2026-11-29T13:55:13.571Z**, containing **463 target-handler rows** and using
+`invocation_recent`. Settled interval:
+**[2026-11-29T13:30:18.143Z, 2026-11-29T13:53:13.571Z)**.
+Watermark advanced to that interval end; **invalid=[]**. Pending invocations
+remain unresolved and are retained for revisits, not silently accepted.
+Read-only report after completion returned:
+
+| Gate | Value |
+| --- | --- |
+| exact_24h_elapsed | false |
+| complete_interval_coverage | false |
+| all_in_window_invocations_terminal | false |
+| zero_handler_binary_missing | true (count 0) |
+| all_five_native_non_test_terminal | false |
+| fresh_joined_graph_waybill | false |
+| **ac6_ready** | **false** |
+
+Retained machine-joined terminal counts at that snapshot are codegraph-prompt 2,
+code-review-graph-update 10, and zero proven for each other named handler.
+Raw counts are not natural-load proof: codex-turn-notify has no rows; graph-prompt
+also retains two timeout results, not successful skips. The fresh three-handler
+Waybill witness is absent. No release intent or released receipt exists.
+A fresh project-scoped read confirmed In Progress, unassigned, triaged+blocked,
+the same latest exact owned marker/binding and unchanged other labels. No ticket
+comment or board write was made; its owned evidence hold remains.
+
+### Clock and host audit
+
+Required exact command from the Candybar owning checkout:
+`uv run candybar doctor --repo . --live --json` — **exit 2, status unknown**.
+Repo gate passes. Existing machine findings remain visible and unchanged:
+
+- Violations: `systemd:system:update-notifier-download.timer` and
+  `systemd:system:update-notifier-motd.timer`.
+- Unknown: `hermes:earshot-pm:b0a35860840f` has external execution without an
+  enabled Candybar owner.
+
+None was disabled or absorbed into BB-37 work. Targeted fresh user timer
+unit/loaded-timer and crontab probes found no BB-37 competitors; registry query
+found one enabled BB-37 job. No new timer, cron entry, polling process, duplicate
+schedule, service restart or synthetic hook traffic was created.
+
+**Remaining:** sustained sampling is now scheduled, but this manual terminal
+proof is not a first scheduled-fire claim or AC6 acceptance. Preserve the existing
+window/evidence. At/after **2026-11-30T13:22:49.317Z** measure full-window gates
+with the exact manifest interpreter and `report`; only all gates plus fresh bound
+live guards permit the supported one-label release. Missing natural Codex traffic,
+unresolved invocations or absent graph witness must remain false, not a new empty
+hold/reclassified success. No ticket closure is authorized by this audit.

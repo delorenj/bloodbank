@@ -1,4 +1,4 @@
-# BB-37 hook observation desk — interpreter alignment pending review
+# BB-37 hook observation desk — active, AC6 still pending
 
 Retain complete-window evidence for **all five named hook handlers**, rather than
 another one-off missing-binary counter (`belsky-doctrine`). Bloodbank owns receipts;
@@ -6,14 +6,17 @@ Waybill owns native-turn discovery/capture; Pilot owns ticket access; Candybar i
 the only clock. This desk does not restart anything or generate hook traffic.
 
 The observation implementation is independently approved at
-`ad3296f9fb92ea7e9774847e73c3cad06a802f04`; application code is unchanged.
-Parent registered the desk and established a pinned window/owned hold, but paused
-the registration after two failed manual invocations. This **unlanded correction**
-aligns only the runner interpreter with the existing Python/SQLite pin; it does
-not update or resume Candybar. `enabled = false` remains create-disabled metadata.
-The parent must review/land the delta, sync only this runner while paused, read
-back its definition, and verify before resuming. No board write or new window is
-performed by this correction. See `AUDIT.md` for source-review history.
+`ad3296f9fb92ea7e9774847e73c3cad06a802f04`; production application code is unchanged.
+The interpreter correction independently approved at
+`6f6f314809164aba183ea91a17860d7638fcf5bb` landed on main at
+`2409e12e66620b2cb36611dd1bf959e9b32db3ef`. Parent-authorized scoped registration
+readback/resume and a real Candybar manual invocation succeeded on 2026-11-29.
+The single job `01a22776-8cbf-7379-8b7b-9987a30209b1` is **enabled**, every ten
+minutes UTC. `enabled = false` in source remains creation-only metadata.
+**AC6 is false**: the defined day ends 2026-11-30T13:22:49.317Z; complete natural
+all-five coverage and a fresh joined graph witness are still unproven. No board
+write, restart, synthetic hook traffic or new window was performed. `AUDIT.md`
+records the exact invocation, retained sample effect, gates and external warnings.
 
 ## Interpreter identity and paused-run diagnosis
 
@@ -62,10 +65,11 @@ This is ordinary supported Pilot behavior: **not CAS, not atomic human exclusion
 The lease coordinates participating agents only; a native human/API writer can
 race between final GET and Pilot's GET/PATCH, or after readback. Detected changes
 refuse/report without a success receipt; undetected native races remain possible.
-No nonexistent provider capability is required or claimed. Independent source
-re-review approved this implementation; parent authorized the activation config.
-Development executes that argv only against private fakes. The documented native
-writer race is ordinary supported-tool semantics, not an atomicity guarantee.
+No nonexistent provider capability is required or claimed. Source and interpreter
+corrections were independently approved; parent authorized activation. Unit tests
+execute against private fakes; the real activation invocation retained a sample
+while AC6 was false, without entering release. The documented native writer race
+is ordinary supported-tool semantics, not an atomicity guarantee.
 
 ## One invocation and complete-window rules
 
@@ -74,8 +78,9 @@ An invocation has finite budgets: 180s Candybar timeout; SQLite progress deadlin
 12s per snapshot, busy timeout 2s; main range/continuity/overlap each at most
 20,000 rows, combined 20,000; one hour maximum watermark advance; 1,200 immutable
 samples / 128 MiB ledger budget. Budgets refuse, never truncate-and-pass. At the
-proposed ten-minute cadence normal receipt volume should fit; this is unmeasured
-Candybar cost until a scheduled invocation exists. Zero LLM tokens are used.
+ten-minute cadence normal volume should fit; sustained scheduled cost remains
+unproven. The successful actual manual invocation measured 2.662 CPU seconds,
+230,039,552 peak-memory bytes and zero LLM tokens; it is not a daily cost proof.
 
 * `init` starts **now**, never accepts a backdated start. End is precisely start
   +86,400 seconds UTC, half-open `[start,end)`. It saves the highest rowid+hashed
@@ -221,7 +226,7 @@ comment must remain **latest**, created after window start, plus live
 In Progress/started, triaged+blocked, no human/needs-input/review/agentfailed,
 unassigned, unarchived/nonterminal. A newer unrelated comment/hold refuses.
 
-## Tests and planned activation boundary
+## Tests and live activation boundary
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I .candybars/bb37-hook-observation/test_check.py -q
@@ -235,15 +240,27 @@ fixtures because the harness initialized with its parent interpreter but invoked
 hardcoded system Python. The harness now uses `sys.executable` for desk children;
 a regression independently mismatches each Python/SQLite pin and verifies refusal
 before provider calls, samples or release. Production `check.py` is unchanged.
-The scoped registration dry-run plans a runner-only update, not an activation.
+Before landing, the scoped registration dry-run planned a runner-only update.
+After canonical fast-forward, readback already showed that exact runner while
+paused; the explicit `register -n bb37-hook-observation --update` reconciliation
+was unchanged. Definition sync did not resume the job. Explicit `resume` followed,
+then actual `run --wait --timeout 210` completed successfully, retaining immutable
+sample 3. See the terminal invocation and interval in `AUDIT.md`.
 
-Registration is currently **paused**. This correction is pending source review,
-landing and a scoped definition sync; no sync or resume occurred in development.
-Runner argv still omits `--no-release` so eventual scheduled invocations can
-release only the bound hold after all gates pass. `enabled = false` is creation
-metadata and definition sync does not resume an existing job. Parent owns the
-scoped update, paused runner/version readback and later resume. A dry-run is not
-registration, an update or a successful scheduled invocation.
+The registration is now **enabled** with `*/10 * * * *`, UTC, 180s runner timeout
+and the absolute pinned interpreter. Runner argv omits `--no-release` so future
+invocations may release only the bound hold after every gate passes.
+`enabled = false` remains creation metadata, not its current API state.
+No new window, pin edit, binding edit or board mutation was needed. Existing
+raw captures and samples remain private and append-only. The real manual terminal
+success proves executor sampling, not the first scheduled fire or daily AC6.
+
+Read-only live handle: `candybar show 01a22776-8cbf-7379-8b7b-9987a30209b1 -n 5 --json`.
+Use the exact interpreter above for `report`; ambient/system Python intentionally
+refuses this existing window. Required host doctor remains **unknown / exit 2**
+with two pre-existing OS timer violations and the earshot external-owner unknown;
+no BB-37 duplicate registration or native user timer/crontab competitor was found.
+Do not disable unrelated clocks to make that audit green.
 
 Do not park another empty repeating hold: evidence preserves each false gate,
 with no board comments or PM wake on false. Human-held tickets stop before
