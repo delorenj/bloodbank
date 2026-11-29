@@ -3,7 +3,7 @@
 # Implements the CI gate contract defined in the metarepo test plan:
 #   docs/testing/test-plan.md (33GOD metarepo)
 #
-# Every PR to main runs two jobs:
+# Every PR to main runs static, source-contract SDK and sandbox smoke jobs:
 #   1. static-checks — no Docker; runs in ~1 minute
 #   2. smoke-tests   — spins up the compose sandbox; runs the four smoke
 #                      tests end-to-end
@@ -159,6 +159,30 @@ jobs:
   # ---------------------------------------------------------------------------
   # Smoke tests — boot the compose sandbox, run all four round-trips
   # ---------------------------------------------------------------------------
+  bb53-contracts:
+    name: BB-53 source contracts and SDK
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: astral-sh/setup-uv@v6
+      - name: Install source-validation dependencies
+        run: uv pip install --system pydantic==2.14.1 jsonschema==4.26.0
+      - name: Reproduce SDK and validate offline consumer fixtures
+        env:
+          TMPDIR: ${{ runner.temp }}
+          BLOODBANK_ASM: "false"
+        run: |
+          python3 tools/contracts/generate_bb53.py --check
+          python3 ops/smoketest/smoketest-bb53-contracts.py
+          npx --yes --package typescript@5.9.3 tsc --noEmit --strict sdk/bb53/types.ts sdk/bb53/index.ts sdk/bb53/examples/audit-consumer.ts
+
   smoke-tests:
     name: Smoke tests (Dapr + NATS end-to-end)
     runs-on: ubuntu-latest

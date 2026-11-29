@@ -181,6 +181,22 @@ run = "bash ops/smoketest/smoketest-heartbeat.sh"
 description = "Stdlib-only contract verifier (§14 sequence × claude/copilot/codex + negative probes)"
 run = "bash ops/smoketest/smoketest-bloodbank-naming.sh"
 
+[tasks."smoketest:bb53-contracts"]
+description = "Offline emitter inventory, SDK import, count/replay/privacy fixtures (requires Pydantic v2 and jsonschema)"
+run = "python3 ops/smoketest/smoketest-bb53-contracts.py"
+
+[tasks."contracts:bb53-generate"]
+description = "Regenerate BB-53 SDK and exact declarations using pinned third-party generators"
+run = "python3 tools/contracts/generate_bb53.py"
+
+[tasks."contracts:bb53-check"]
+description = "BB-53 source bindings: drift, Python import/fixtures and strict TypeScript consumer"
+run = """
+python3 tools/contracts/generate_bb53.py --check
+python3 ops/smoketest/smoketest-bb53-contracts.py
+npx --yes --package typescript@5.9.3 tsc --noEmit --strict sdk/bb53/types.ts sdk/bb53/index.ts sdk/bb53/examples/audit-consumer.ts
+"""
+
 [tasks."smoketest:maintenance-reporting-contracts"]
 description = "Full-envelope schema tests for maintenance and reporting lifecycle events"
 run = "python3 ops/smoketest/smoketest-maintenance-reporting-contracts.py"

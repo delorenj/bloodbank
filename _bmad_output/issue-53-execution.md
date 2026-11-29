@@ -1,0 +1,21 @@
+# BB-53 — finite emitter source contracts
+
+Issue: https://plane.delo.sh/33god/browse/BB-53/
+
+## Candidate scope and acceptance
+
+- **AC1:** 29 explicit canonical four-token types and five-token subjects, with 28 events and one audio start command. `sdk/bb53/inventory.json` records observed/requested spellings, meaning, kind, schema revision/hash and Python/TypeScript export; `docs/event-naming.md` and `core/validate.py` register them. Existing audio exhaustion, artifact creation and multiplexer failure are not aliases. `ops/fixtures/bb53-envelopes.json` and `bb53-invalid.json` cover all 29 (116 negative envelopes); independent schema and naming checks exercise them. `docs/contracts/bb-53-emitters.md` explains each source-family mapping.
+- **AC2:** **Pending downstream adoption and observation, not an offline pass.** No active-producer observation window, deployed owner revisions or `waybill audit` invocation/output exist in this source-only turn. Owner gate in `docs/contracts/bb-53-emitters.md` requires actual source activity, deduplicated observations, legacy-name drift and archive/transport evidence per producer. An idle/unadopted owner remains pending. No event publication or deployment was performed.
+- **AC3:** The service failure schema and `core/service_observation.py` require evidence-scoped result/exit/NRestarts fields, explicit unknowns, declared failed-execution versus terminal-notification basis, 1–100 distinct source observations, positive half-open windows <=300 seconds, disjoint immediate/summary membership and <=5 redacted context lines (<=200 chars). Fixture A/B/C plus replayed A counts three, not four.
+- **AC4:** The OOM schema distinguishes confirmed kernel victim kills from confirmed oomd cgroup actions; unknown unit/cgroup/PID/RSS remain unknown. Pressure or attempt alone is excluded; journal prose and multiple victims/log lines do not inflate a cgroup kill.
+- **AC5:** Deterministic source-observation/batch IDs, saved immutable retry bytes, durable cursor/membership obligations, host-boot partitioning, late records and explicit gaps are specified and fixture-tested. Horizon 86400s, dedup retention 604800s. Source-only fixtures do not claim a running durable publisher.
+- **AC6:** Offline SQLite audit consumer `sdk/bb53/examples/audit_consumer.py` imports generated models and exact constants, persists batch/observation membership, and tests OOM + OnFailure as separate rows (1 each) and one incident only with shared source evidence. Timestamp-only association is rejected. TypeScript audit consumer is statically checked.
+- **AC7:** `tools/contracts/generate_bb53.py` uses pinned datamodel-code-generator 0.35.0 and json-schema-to-typescript 15.0.4 from canonical schemas; no Holyfields generator or package publication. A drift check and one-to-one inventory/schema/export/fixture checks run offline; `mise run contracts:bb53-check` and the `bb53-contracts` CI job cover import/fixture/type checks. Existing schema regressions were run unchanged.
+
+## Verification evidence
+
+Run from isolated `feat/bb53-emitter-contracts` worktree after `mise run validate:schemas`, without modifying the shared primary checkout. Commands, timestamps, exit codes and logs are saved outside the repo in `/home/delorenj/.hermes/profiles/bloodbank-pm/cache/scratch/bb53-delivery/verification.json`. Final recorded verification: **14/14 commands exited 0**, including unchanged `mise run validate:schemas`, `mise run smoketest:schema-contract-consistency`, `mise run smoketest:bloodbank-naming`, focused maintenance/multiplexer/project regressions, SDK drift, Python compilation/import fixtures and strict TypeScript. The BB-53 suite passed **17 tests** including independent schema rejection of all 116 invalid envelopes. CI configuration parses, but remote CI has not run for this candidate. No broker, registry upload, package publication, service restart, live waybill run or board write was done.
+
+## Review and landing
+
+This is an unpushed candidate for independent SPEC and QUALITY review before parent-managed integration. The shared primary worktree and every other worktree remain untouched. Parent owns ticket lifecycle and downstream owner adoption gate.

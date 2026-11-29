@@ -1,0 +1,3579 @@
+{
+  "bloodbank.audio.task.requested": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "5bf46497-e0c8-524d-a6ef-37280a371ee8",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.requested",
+      "subject": "bloodbank.evt.audio.task.requested",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.requested/versions/1",
+      "schemaref": "bloodbank.audio.task.requested.v1",
+      "correlationid": "5bf46497-e0c8-524d-a6ef-37280a371ee8",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1
+      },
+      "ordering_key": "task:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "5bf46497-e0c8-524d-a6ef-37280a371ee8",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.requested.v1",
+      "subject": "bloodbank.evt.audio.task.requested",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.requested/versions/1",
+      "schemaref": "bloodbank.audio.task.requested.v1",
+      "correlationid": "5bf46497-e0c8-524d-a6ef-37280a371ee8",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1
+      },
+      "ordering_key": "task:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "5bf46497-e0c8-524d-a6ef-37280a371ee8",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.requested",
+      "subject": "bloodbank.evt.repo.task.requested",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.requested/versions/1",
+      "schemaref": "bloodbank.audio.task.requested.v1",
+      "correlationid": "5bf46497-e0c8-524d-a6ef-37280a371ee8",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1
+      },
+      "ordering_key": "task:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "5bf46497-e0c8-524d-a6ef-37280a371ee8",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.requested",
+      "subject": "bloodbank.evt.audio.task.requested",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.requested/versions/1",
+      "schemaref": "bloodbank.audio.task.requested.v1",
+      "correlationid": "5bf46497-e0c8-524d-a6ef-37280a371ee8",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "task:example"
+    }
+  },
+  "bloodbank.audio.task.started": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "731417b2-f5f5-580f-aec0-a26c0073d4a3",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.started",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.started/versions/1",
+      "schemaref": "bloodbank.audio.task.started.v1",
+      "correlationid": "731417b2-f5f5-580f-aec0-a26c0073d4a3",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1
+      },
+      "ordering_key": "task:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "731417b2-f5f5-580f-aec0-a26c0073d4a3",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.started.v1",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.started/versions/1",
+      "schemaref": "bloodbank.audio.task.started.v1",
+      "correlationid": "731417b2-f5f5-580f-aec0-a26c0073d4a3",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1
+      },
+      "ordering_key": "task:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "731417b2-f5f5-580f-aec0-a26c0073d4a3",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.started",
+      "subject": "bloodbank.evt.repo.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.started/versions/1",
+      "schemaref": "bloodbank.audio.task.started.v1",
+      "correlationid": "731417b2-f5f5-580f-aec0-a26c0073d4a3",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1
+      },
+      "ordering_key": "task:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "731417b2-f5f5-580f-aec0-a26c0073d4a3",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.started",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.started/versions/1",
+      "schemaref": "bloodbank.audio.task.started.v1",
+      "correlationid": "731417b2-f5f5-580f-aec0-a26c0073d4a3",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "task:example"
+    }
+  },
+  "bloodbank.audio.task.completed": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "0a30cea0-0fc4-5b14-ac12-5414c7b6d2eb",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.completed",
+      "subject": "bloodbank.evt.audio.task.completed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.completed/versions/1",
+      "schemaref": "bloodbank.audio.task.completed.v1",
+      "correlationid": "0a30cea0-0fc4-5b14-ac12-5414c7b6d2eb",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1
+      },
+      "ordering_key": "task:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "0a30cea0-0fc4-5b14-ac12-5414c7b6d2eb",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.completed.v1",
+      "subject": "bloodbank.evt.audio.task.completed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.completed/versions/1",
+      "schemaref": "bloodbank.audio.task.completed.v1",
+      "correlationid": "0a30cea0-0fc4-5b14-ac12-5414c7b6d2eb",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1
+      },
+      "ordering_key": "task:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "0a30cea0-0fc4-5b14-ac12-5414c7b6d2eb",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.completed",
+      "subject": "bloodbank.evt.repo.task.completed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.completed/versions/1",
+      "schemaref": "bloodbank.audio.task.completed.v1",
+      "correlationid": "0a30cea0-0fc4-5b14-ac12-5414c7b6d2eb",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1
+      },
+      "ordering_key": "task:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "0a30cea0-0fc4-5b14-ac12-5414c7b6d2eb",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.completed",
+      "subject": "bloodbank.evt.audio.task.completed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.completed/versions/1",
+      "schemaref": "bloodbank.audio.task.completed.v1",
+      "correlationid": "0a30cea0-0fc4-5b14-ac12-5414c7b6d2eb",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "task:example"
+    }
+  },
+  "bloodbank.audio.task.failed": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "7398fa77-3d92-5224-a4ca-bb8dbb3eb80a",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.failed",
+      "subject": "bloodbank.evt.audio.task.failed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.failed/versions/1",
+      "schemaref": "bloodbank.audio.task.failed.v1",
+      "correlationid": "7398fa77-3d92-5224-a4ca-bb8dbb3eb80a",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1,
+        "reason_code": "dependency-unavailable"
+      },
+      "ordering_key": "task:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "7398fa77-3d92-5224-a4ca-bb8dbb3eb80a",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.failed.v1",
+      "subject": "bloodbank.evt.audio.task.failed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.failed/versions/1",
+      "schemaref": "bloodbank.audio.task.failed.v1",
+      "correlationid": "7398fa77-3d92-5224-a4ca-bb8dbb3eb80a",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1,
+        "reason_code": "dependency-unavailable"
+      },
+      "ordering_key": "task:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "7398fa77-3d92-5224-a4ca-bb8dbb3eb80a",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.failed",
+      "subject": "bloodbank.evt.repo.task.failed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.failed/versions/1",
+      "schemaref": "bloodbank.audio.task.failed.v1",
+      "correlationid": "7398fa77-3d92-5224-a4ca-bb8dbb3eb80a",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1,
+        "reason_code": "dependency-unavailable"
+      },
+      "ordering_key": "task:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "7398fa77-3d92-5224-a4ca-bb8dbb3eb80a",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.failed",
+      "subject": "bloodbank.evt.audio.task.failed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.failed/versions/1",
+      "schemaref": "bloodbank.audio.task.failed.v1",
+      "correlationid": "7398fa77-3d92-5224-a4ca-bb8dbb3eb80a",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "task:example"
+    }
+  },
+  "bloodbank.audio.task.skipped": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "e14aa23f-35f7-51b9-952a-bd533d996f62",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.skipped",
+      "subject": "bloodbank.evt.audio.task.skipped",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.skipped/versions/1",
+      "schemaref": "bloodbank.audio.task.skipped.v1",
+      "correlationid": "e14aa23f-35f7-51b9-952a-bd533d996f62",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1,
+        "reason_code": "dependency-unavailable"
+      },
+      "ordering_key": "task:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "e14aa23f-35f7-51b9-952a-bd533d996f62",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.skipped.v1",
+      "subject": "bloodbank.evt.audio.task.skipped",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.skipped/versions/1",
+      "schemaref": "bloodbank.audio.task.skipped.v1",
+      "correlationid": "e14aa23f-35f7-51b9-952a-bd533d996f62",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1,
+        "reason_code": "dependency-unavailable"
+      },
+      "ordering_key": "task:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "e14aa23f-35f7-51b9-952a-bd533d996f62",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.skipped",
+      "subject": "bloodbank.evt.repo.task.skipped",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.skipped/versions/1",
+      "schemaref": "bloodbank.audio.task.skipped.v1",
+      "correlationid": "e14aa23f-35f7-51b9-952a-bd533d996f62",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "attempt": 1,
+        "pass_revision": 1,
+        "reason_code": "dependency-unavailable"
+      },
+      "ordering_key": "task:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "e14aa23f-35f7-51b9-952a-bd533d996f62",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.skipped",
+      "subject": "bloodbank.evt.audio.task.skipped",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.skipped/versions/1",
+      "schemaref": "bloodbank.audio.task.skipped.v1",
+      "correlationid": "e14aa23f-35f7-51b9-952a-bd533d996f62",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "task:example"
+    }
+  },
+  "bloodbank.audio.file.recorded": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "361b5763-02bf-5d6f-b8b4-ea1085b00983",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.recorded",
+      "subject": "bloodbank.evt.audio.file.recorded",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.recorded/versions/1",
+      "schemaref": "bloodbank.audio.file.recorded.v1",
+      "correlationid": "361b5763-02bf-5d6f-b8b4-ea1085b00983",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "file_id": "file-1",
+        "session_id": "capture-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "audio/opus"
+      },
+      "ordering_key": "file:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "361b5763-02bf-5d6f-b8b4-ea1085b00983",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.recorded.v1",
+      "subject": "bloodbank.evt.audio.file.recorded",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.recorded/versions/1",
+      "schemaref": "bloodbank.audio.file.recorded.v1",
+      "correlationid": "361b5763-02bf-5d6f-b8b4-ea1085b00983",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "file_id": "file-1",
+        "session_id": "capture-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "audio/opus"
+      },
+      "ordering_key": "file:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "361b5763-02bf-5d6f-b8b4-ea1085b00983",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.recorded",
+      "subject": "bloodbank.evt.repo.file.recorded",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.recorded/versions/1",
+      "schemaref": "bloodbank.audio.file.recorded.v1",
+      "correlationid": "361b5763-02bf-5d6f-b8b4-ea1085b00983",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "file_id": "file-1",
+        "session_id": "capture-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "audio/opus"
+      },
+      "ordering_key": "file:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "361b5763-02bf-5d6f-b8b4-ea1085b00983",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.recorded",
+      "subject": "bloodbank.evt.audio.file.recorded",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.recorded/versions/1",
+      "schemaref": "bloodbank.audio.file.recorded.v1",
+      "correlationid": "361b5763-02bf-5d6f-b8b4-ea1085b00983",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "file:example"
+    }
+  },
+  "bloodbank.audio.file.sent": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "58dffede-58aa-5f55-89a2-609c1e5c411f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.sent",
+      "subject": "bloodbank.evt.audio.file.sent",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.sent/versions/1",
+      "schemaref": "bloodbank.audio.file.sent.v1",
+      "correlationid": "58dffede-58aa-5f55-89a2-609c1e5c411f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "file_id": "file-1",
+        "session_id": "capture-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "audio/opus",
+        "destination_alias": "audio-inbox"
+      },
+      "ordering_key": "file:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "58dffede-58aa-5f55-89a2-609c1e5c411f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.sent.v1",
+      "subject": "bloodbank.evt.audio.file.sent",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.sent/versions/1",
+      "schemaref": "bloodbank.audio.file.sent.v1",
+      "correlationid": "58dffede-58aa-5f55-89a2-609c1e5c411f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "file_id": "file-1",
+        "session_id": "capture-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "audio/opus",
+        "destination_alias": "audio-inbox"
+      },
+      "ordering_key": "file:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "58dffede-58aa-5f55-89a2-609c1e5c411f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.sent",
+      "subject": "bloodbank.evt.repo.file.sent",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.sent/versions/1",
+      "schemaref": "bloodbank.audio.file.sent.v1",
+      "correlationid": "58dffede-58aa-5f55-89a2-609c1e5c411f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "file_id": "file-1",
+        "session_id": "capture-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "audio/opus",
+        "destination_alias": "audio-inbox"
+      },
+      "ordering_key": "file:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "58dffede-58aa-5f55-89a2-609c1e5c411f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.sent",
+      "subject": "bloodbank.evt.audio.file.sent",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.sent/versions/1",
+      "schemaref": "bloodbank.audio.file.sent.v1",
+      "correlationid": "58dffede-58aa-5f55-89a2-609c1e5c411f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "file:example"
+    }
+  },
+  "bloodbank.audio.file.closed": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "9c76f59a-e272-5706-84ff-724c6b8e163f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.closed",
+      "subject": "bloodbank.evt.audio.file.closed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.closed/versions/1",
+      "schemaref": "bloodbank.audio.file.closed.v1",
+      "correlationid": "9c76f59a-e272-5706-84ff-724c6b8e163f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "file_id": "file-1",
+        "session_id": "capture-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "audio/opus"
+      },
+      "ordering_key": "file:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "9c76f59a-e272-5706-84ff-724c6b8e163f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.closed.v1",
+      "subject": "bloodbank.evt.audio.file.closed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.closed/versions/1",
+      "schemaref": "bloodbank.audio.file.closed.v1",
+      "correlationid": "9c76f59a-e272-5706-84ff-724c6b8e163f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "file_id": "file-1",
+        "session_id": "capture-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "audio/opus"
+      },
+      "ordering_key": "file:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "9c76f59a-e272-5706-84ff-724c6b8e163f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.closed",
+      "subject": "bloodbank.evt.repo.file.closed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.closed/versions/1",
+      "schemaref": "bloodbank.audio.file.closed.v1",
+      "correlationid": "9c76f59a-e272-5706-84ff-724c6b8e163f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "file_id": "file-1",
+        "session_id": "capture-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "audio/opus"
+      },
+      "ordering_key": "file:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "9c76f59a-e272-5706-84ff-724c6b8e163f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.file.closed",
+      "subject": "bloodbank.evt.audio.file.closed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.file.closed/versions/1",
+      "schemaref": "bloodbank.audio.file.closed.v1",
+      "correlationid": "9c76f59a-e272-5706-84ff-724c6b8e163f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "file:example"
+    }
+  },
+  "bloodbank.audio.session.started": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "1b9782d6-a6e2-5c01-b32e-0a1827058646",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.session.started",
+      "subject": "bloodbank.evt.audio.session.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.session.started/versions/1",
+      "schemaref": "bloodbank.audio.session.started.v1",
+      "correlationid": "1b9782d6-a6e2-5c01-b32e-0a1827058646",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "session_id": "capture-1",
+        "device_alias": "desk"
+      },
+      "ordering_key": "session:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "1b9782d6-a6e2-5c01-b32e-0a1827058646",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.session.started.v1",
+      "subject": "bloodbank.evt.audio.session.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.session.started/versions/1",
+      "schemaref": "bloodbank.audio.session.started.v1",
+      "correlationid": "1b9782d6-a6e2-5c01-b32e-0a1827058646",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "session_id": "capture-1",
+        "device_alias": "desk"
+      },
+      "ordering_key": "session:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "1b9782d6-a6e2-5c01-b32e-0a1827058646",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.session.started",
+      "subject": "bloodbank.evt.repo.session.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.session.started/versions/1",
+      "schemaref": "bloodbank.audio.session.started.v1",
+      "correlationid": "1b9782d6-a6e2-5c01-b32e-0a1827058646",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "session_id": "capture-1",
+        "device_alias": "desk"
+      },
+      "ordering_key": "session:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "1b9782d6-a6e2-5c01-b32e-0a1827058646",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.session.started",
+      "subject": "bloodbank.evt.audio.session.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.session.started/versions/1",
+      "schemaref": "bloodbank.audio.session.started.v1",
+      "correlationid": "1b9782d6-a6e2-5c01-b32e-0a1827058646",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "session:example"
+    }
+  },
+  "bloodbank.audio.session.ended": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "7124b706-fe9c-5910-ad96-bd1edd01253f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.session.ended",
+      "subject": "bloodbank.evt.audio.session.ended",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.session.ended/versions/1",
+      "schemaref": "bloodbank.audio.session.ended.v1",
+      "correlationid": "7124b706-fe9c-5910-ad96-bd1edd01253f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "session_id": "capture-1",
+        "device_alias": "desk"
+      },
+      "ordering_key": "session:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "7124b706-fe9c-5910-ad96-bd1edd01253f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.session.ended.v1",
+      "subject": "bloodbank.evt.audio.session.ended",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.session.ended/versions/1",
+      "schemaref": "bloodbank.audio.session.ended.v1",
+      "correlationid": "7124b706-fe9c-5910-ad96-bd1edd01253f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "session_id": "capture-1",
+        "device_alias": "desk"
+      },
+      "ordering_key": "session:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "7124b706-fe9c-5910-ad96-bd1edd01253f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.session.ended",
+      "subject": "bloodbank.evt.repo.session.ended",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.session.ended/versions/1",
+      "schemaref": "bloodbank.audio.session.ended.v1",
+      "correlationid": "7124b706-fe9c-5910-ad96-bd1edd01253f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "session_id": "capture-1",
+        "device_alias": "desk"
+      },
+      "ordering_key": "session:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "7124b706-fe9c-5910-ad96-bd1edd01253f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.session.ended",
+      "subject": "bloodbank.evt.audio.session.ended",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.session.ended/versions/1",
+      "schemaref": "bloodbank.audio.session.ended.v1",
+      "correlationid": "7124b706-fe9c-5910-ad96-bd1edd01253f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "session:example"
+    }
+  },
+  "bloodbank.audio.status.updated": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "92335cc5-cff9-55dd-99c1-98731a8ba2dd",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.status.updated",
+      "subject": "bloodbank.evt.audio.status.updated",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.status.updated/versions/1",
+      "schemaref": "bloodbank.audio.status.updated.v1",
+      "correlationid": "92335cc5-cff9-55dd-99c1-98731a8ba2dd",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "pipeline_id": "wax",
+        "status": "idle"
+      },
+      "ordering_key": "status:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "92335cc5-cff9-55dd-99c1-98731a8ba2dd",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.status.updated.v1",
+      "subject": "bloodbank.evt.audio.status.updated",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.status.updated/versions/1",
+      "schemaref": "bloodbank.audio.status.updated.v1",
+      "correlationid": "92335cc5-cff9-55dd-99c1-98731a8ba2dd",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "pipeline_id": "wax",
+        "status": "idle"
+      },
+      "ordering_key": "status:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "92335cc5-cff9-55dd-99c1-98731a8ba2dd",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.status.updated",
+      "subject": "bloodbank.evt.repo.status.updated",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.status.updated/versions/1",
+      "schemaref": "bloodbank.audio.status.updated.v1",
+      "correlationid": "92335cc5-cff9-55dd-99c1-98731a8ba2dd",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "pipeline_id": "wax",
+        "status": "idle"
+      },
+      "ordering_key": "status:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "92335cc5-cff9-55dd-99c1-98731a8ba2dd",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.status.updated",
+      "subject": "bloodbank.evt.audio.status.updated",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.status.updated/versions/1",
+      "schemaref": "bloodbank.audio.status.updated.v1",
+      "correlationid": "92335cc5-cff9-55dd-99c1-98731a8ba2dd",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "status:example"
+    }
+  },
+  "bloodbank.audio.task.start": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.start",
+      "subject": "bloodbank.cmd.audio.task.start",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.start/versions/1",
+      "schemaref": "bloodbank.audio.task.start.v1",
+      "correlationid": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "pass_revision": 1
+      },
+      "command_id": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "idempotency_key": "start:task:example",
+      "delivery": "single_consumer"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.start.v1",
+      "subject": "bloodbank.cmd.audio.task.start",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.start/versions/1",
+      "schemaref": "bloodbank.audio.task.start.v1",
+      "correlationid": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "pass_revision": 1
+      },
+      "command_id": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "idempotency_key": "start:task:example",
+      "delivery": "single_consumer"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.start",
+      "subject": "bloodbank.cmd.repo.task.start",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.start/versions/1",
+      "schemaref": "bloodbank.audio.task.start.v1",
+      "correlationid": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "item_id": "item-1",
+        "task_id": "task-1",
+        "ep_slug": "summary",
+        "pass_revision": 1
+      },
+      "command_id": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "idempotency_key": "start:task:example",
+      "delivery": "single_consumer"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.audio.task.start",
+      "subject": "bloodbank.cmd.audio.task.start",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.audio.task.start/versions/1",
+      "schemaref": "bloodbank.audio.task.start.v1",
+      "correlationid": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "audio",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "command_id": "e62c7eca-4a15-5739-8dff-c675a459ceb7",
+      "idempotency_key": "start:task:example",
+      "delivery": "single_consumer"
+    }
+  },
+  "bloodbank.reporting.memory.analyzed": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "34ee05f0-a184-5808-b82d-7dad268b08f6",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.reporting.memory.analyzed",
+      "subject": "bloodbank.evt.reporting.memory.analyzed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.reporting.memory.analyzed/versions/1",
+      "schemaref": "bloodbank.reporting.memory.analyzed.v1",
+      "correlationid": "34ee05f0-a184-5808-b82d-7dad268b08f6",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "reporting",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "analysis_id": "analysis-1",
+        "bank_id": "bank-1",
+        "artifact_id": "analysis:1"
+      },
+      "ordering_key": "memory:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "34ee05f0-a184-5808-b82d-7dad268b08f6",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.reporting.memory.analyzed.v1",
+      "subject": "bloodbank.evt.reporting.memory.analyzed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.reporting.memory.analyzed/versions/1",
+      "schemaref": "bloodbank.reporting.memory.analyzed.v1",
+      "correlationid": "34ee05f0-a184-5808-b82d-7dad268b08f6",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "reporting",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "analysis_id": "analysis-1",
+        "bank_id": "bank-1",
+        "artifact_id": "analysis:1"
+      },
+      "ordering_key": "memory:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "34ee05f0-a184-5808-b82d-7dad268b08f6",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.reporting.memory.analyzed",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.reporting.memory.analyzed/versions/1",
+      "schemaref": "bloodbank.reporting.memory.analyzed.v1",
+      "correlationid": "34ee05f0-a184-5808-b82d-7dad268b08f6",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "reporting",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "analysis_id": "analysis-1",
+        "bank_id": "bank-1",
+        "artifact_id": "analysis:1"
+      },
+      "ordering_key": "memory:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "34ee05f0-a184-5808-b82d-7dad268b08f6",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.reporting.memory.analyzed",
+      "subject": "bloodbank.evt.reporting.memory.analyzed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.reporting.memory.analyzed/versions/1",
+      "schemaref": "bloodbank.reporting.memory.analyzed.v1",
+      "correlationid": "34ee05f0-a184-5808-b82d-7dad268b08f6",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "reporting",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "memory:example"
+    }
+  },
+  "bloodbank.memory.record.retained": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "480858a9-002f-5d6f-98f1-ba6195cbf66f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.record.retained",
+      "subject": "bloodbank.evt.memory.record.retained",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.record.retained/versions/1",
+      "schemaref": "bloodbank.memory.record.retained.v1",
+      "correlationid": "480858a9-002f-5d6f-98f1-ba6195cbf66f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "record:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "480858a9-002f-5d6f-98f1-ba6195cbf66f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.record.retained.v1",
+      "subject": "bloodbank.evt.memory.record.retained",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.record.retained/versions/1",
+      "schemaref": "bloodbank.memory.record.retained.v1",
+      "correlationid": "480858a9-002f-5d6f-98f1-ba6195cbf66f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "record:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "480858a9-002f-5d6f-98f1-ba6195cbf66f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.record.retained",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.record.retained/versions/1",
+      "schemaref": "bloodbank.memory.record.retained.v1",
+      "correlationid": "480858a9-002f-5d6f-98f1-ba6195cbf66f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "record:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "480858a9-002f-5d6f-98f1-ba6195cbf66f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.record.retained",
+      "subject": "bloodbank.evt.memory.record.retained",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.record.retained/versions/1",
+      "schemaref": "bloodbank.memory.record.retained.v1",
+      "correlationid": "480858a9-002f-5d6f-98f1-ba6195cbf66f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "record:example"
+    }
+  },
+  "bloodbank.memory.query.recalled": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "56eb5bee-74b2-5869-99b4-dd99b8361c94",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.query.recalled",
+      "subject": "bloodbank.evt.memory.query.recalled",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.query.recalled/versions/1",
+      "schemaref": "bloodbank.memory.query.recalled.v1",
+      "correlationid": "56eb5bee-74b2-5869-99b4-dd99b8361c94",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "query:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "56eb5bee-74b2-5869-99b4-dd99b8361c94",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.query.recalled.v1",
+      "subject": "bloodbank.evt.memory.query.recalled",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.query.recalled/versions/1",
+      "schemaref": "bloodbank.memory.query.recalled.v1",
+      "correlationid": "56eb5bee-74b2-5869-99b4-dd99b8361c94",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "query:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "56eb5bee-74b2-5869-99b4-dd99b8361c94",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.query.recalled",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.query.recalled/versions/1",
+      "schemaref": "bloodbank.memory.query.recalled.v1",
+      "correlationid": "56eb5bee-74b2-5869-99b4-dd99b8361c94",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "query:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "56eb5bee-74b2-5869-99b4-dd99b8361c94",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.query.recalled",
+      "subject": "bloodbank.evt.memory.query.recalled",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.query.recalled/versions/1",
+      "schemaref": "bloodbank.memory.query.recalled.v1",
+      "correlationid": "56eb5bee-74b2-5869-99b4-dd99b8361c94",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "query:example"
+    }
+  },
+  "bloodbank.memory.bank.consolidated": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "419b2bcd-6991-52de-a0a9-1a6163be427f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.bank.consolidated",
+      "subject": "bloodbank.evt.memory.bank.consolidated",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.bank.consolidated/versions/1",
+      "schemaref": "bloodbank.memory.bank.consolidated.v1",
+      "correlationid": "419b2bcd-6991-52de-a0a9-1a6163be427f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "bank:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "419b2bcd-6991-52de-a0a9-1a6163be427f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.bank.consolidated.v1",
+      "subject": "bloodbank.evt.memory.bank.consolidated",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.bank.consolidated/versions/1",
+      "schemaref": "bloodbank.memory.bank.consolidated.v1",
+      "correlationid": "419b2bcd-6991-52de-a0a9-1a6163be427f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "bank:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "419b2bcd-6991-52de-a0a9-1a6163be427f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.bank.consolidated",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.bank.consolidated/versions/1",
+      "schemaref": "bloodbank.memory.bank.consolidated.v1",
+      "correlationid": "419b2bcd-6991-52de-a0a9-1a6163be427f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "bank:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "419b2bcd-6991-52de-a0a9-1a6163be427f",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.bank.consolidated",
+      "subject": "bloodbank.evt.memory.bank.consolidated",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.bank.consolidated/versions/1",
+      "schemaref": "bloodbank.memory.bank.consolidated.v1",
+      "correlationid": "419b2bcd-6991-52de-a0a9-1a6163be427f",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "bank:example"
+    }
+  },
+  "bloodbank.memory.mental_model.refreshed": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "c2776991-c847-5677-9588-9dd380284bb9",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.mental_model.refreshed",
+      "subject": "bloodbank.evt.memory.mental_model.refreshed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.mental_model.refreshed/versions/1",
+      "schemaref": "bloodbank.memory.mental_model.refreshed.v1",
+      "correlationid": "c2776991-c847-5677-9588-9dd380284bb9",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "mental_model:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "c2776991-c847-5677-9588-9dd380284bb9",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.mental_model.refreshed.v1",
+      "subject": "bloodbank.evt.memory.mental_model.refreshed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.mental_model.refreshed/versions/1",
+      "schemaref": "bloodbank.memory.mental_model.refreshed.v1",
+      "correlationid": "c2776991-c847-5677-9588-9dd380284bb9",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "mental_model:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "c2776991-c847-5677-9588-9dd380284bb9",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.mental_model.refreshed",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.mental_model.refreshed/versions/1",
+      "schemaref": "bloodbank.memory.mental_model.refreshed.v1",
+      "correlationid": "c2776991-c847-5677-9588-9dd380284bb9",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "mental_model:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "c2776991-c847-5677-9588-9dd380284bb9",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.mental_model.refreshed",
+      "subject": "bloodbank.evt.memory.mental_model.refreshed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.mental_model.refreshed/versions/1",
+      "schemaref": "bloodbank.memory.mental_model.refreshed.v1",
+      "correlationid": "c2776991-c847-5677-9588-9dd380284bb9",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "mental_model:example"
+    }
+  },
+  "bloodbank.memory.record.deleted": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "1308e2c6-73d4-5526-a35f-054c6256cea0",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.record.deleted",
+      "subject": "bloodbank.evt.memory.record.deleted",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.record.deleted/versions/1",
+      "schemaref": "bloodbank.memory.record.deleted.v1",
+      "correlationid": "1308e2c6-73d4-5526-a35f-054c6256cea0",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "record:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "1308e2c6-73d4-5526-a35f-054c6256cea0",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.record.deleted.v1",
+      "subject": "bloodbank.evt.memory.record.deleted",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.record.deleted/versions/1",
+      "schemaref": "bloodbank.memory.record.deleted.v1",
+      "correlationid": "1308e2c6-73d4-5526-a35f-054c6256cea0",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "record:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "1308e2c6-73d4-5526-a35f-054c6256cea0",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.record.deleted",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.record.deleted/versions/1",
+      "schemaref": "bloodbank.memory.record.deleted.v1",
+      "correlationid": "1308e2c6-73d4-5526-a35f-054c6256cea0",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "operation_id": "op-1",
+        "bank_id": "bank-1",
+        "count": 1
+      },
+      "ordering_key": "record:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "1308e2c6-73d4-5526-a35f-054c6256cea0",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.memory.record.deleted",
+      "subject": "bloodbank.evt.memory.record.deleted",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.memory.record.deleted/versions/1",
+      "schemaref": "bloodbank.memory.record.deleted.v1",
+      "correlationid": "1308e2c6-73d4-5526-a35f-054c6256cea0",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "memory",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "record:example"
+    }
+  },
+  "bloodbank.repo.commit.recorded": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "12d3130c-9e51-57c4-8dda-4c9e61b82ce5",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.repo.commit.recorded",
+      "subject": "bloodbank.evt.repo.commit.recorded",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.repo.commit.recorded/versions/1",
+      "schemaref": "bloodbank.repo.commit.recorded.v1",
+      "correlationid": "12d3130c-9e51-57c4-8dda-4c9e61b82ce5",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "repo",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "repository": "owner/example",
+        "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "ordering_key": "commit:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "12d3130c-9e51-57c4-8dda-4c9e61b82ce5",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.repo.commit.recorded.v1",
+      "subject": "bloodbank.evt.repo.commit.recorded",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.repo.commit.recorded/versions/1",
+      "schemaref": "bloodbank.repo.commit.recorded.v1",
+      "correlationid": "12d3130c-9e51-57c4-8dda-4c9e61b82ce5",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "repo",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "repository": "owner/example",
+        "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "ordering_key": "commit:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "12d3130c-9e51-57c4-8dda-4c9e61b82ce5",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.repo.commit.recorded",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.repo.commit.recorded/versions/1",
+      "schemaref": "bloodbank.repo.commit.recorded.v1",
+      "correlationid": "12d3130c-9e51-57c4-8dda-4c9e61b82ce5",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "repo",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "repository": "owner/example",
+        "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "ordering_key": "commit:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "12d3130c-9e51-57c4-8dda-4c9e61b82ce5",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.repo.commit.recorded",
+      "subject": "bloodbank.evt.repo.commit.recorded",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.repo.commit.recorded/versions/1",
+      "schemaref": "bloodbank.repo.commit.recorded.v1",
+      "correlationid": "12d3130c-9e51-57c4-8dda-4c9e61b82ce5",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "repo",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "commit:example"
+    }
+  },
+  "bloodbank.repo.push.completed": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "f1cf8485-d29c-58bd-a3d9-5b604ee02de7",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.repo.push.completed",
+      "subject": "bloodbank.evt.repo.push.completed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.repo.push.completed/versions/1",
+      "schemaref": "bloodbank.repo.push.completed.v1",
+      "correlationid": "f1cf8485-d29c-58bd-a3d9-5b604ee02de7",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "repo",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "repository": "owner/example",
+        "push_id": "push-1",
+        "remote_alias": "origin",
+        "ref": "refs/heads/main"
+      },
+      "ordering_key": "push:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "f1cf8485-d29c-58bd-a3d9-5b604ee02de7",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.repo.push.completed.v1",
+      "subject": "bloodbank.evt.repo.push.completed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.repo.push.completed/versions/1",
+      "schemaref": "bloodbank.repo.push.completed.v1",
+      "correlationid": "f1cf8485-d29c-58bd-a3d9-5b604ee02de7",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "repo",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "repository": "owner/example",
+        "push_id": "push-1",
+        "remote_alias": "origin",
+        "ref": "refs/heads/main"
+      },
+      "ordering_key": "push:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "f1cf8485-d29c-58bd-a3d9-5b604ee02de7",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.repo.push.completed",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.repo.push.completed/versions/1",
+      "schemaref": "bloodbank.repo.push.completed.v1",
+      "correlationid": "f1cf8485-d29c-58bd-a3d9-5b604ee02de7",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "repo",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "repository": "owner/example",
+        "push_id": "push-1",
+        "remote_alias": "origin",
+        "ref": "refs/heads/main"
+      },
+      "ordering_key": "push:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "f1cf8485-d29c-58bd-a3d9-5b604ee02de7",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.repo.push.completed",
+      "subject": "bloodbank.evt.repo.push.completed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.repo.push.completed/versions/1",
+      "schemaref": "bloodbank.repo.push.completed.v1",
+      "correlationid": "f1cf8485-d29c-58bd-a3d9-5b604ee02de7",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "repo",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "push:example"
+    }
+  },
+  "bloodbank.crank.nudge.sent": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "1990a34c-c979-5b3b-9231-5c98ff988ecc",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.crank.nudge.sent",
+      "subject": "bloodbank.evt.crank.nudge.sent",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.crank.nudge.sent/versions/1",
+      "schemaref": "bloodbank.crank.nudge.sent.v1",
+      "correlationid": "1990a34c-c979-5b3b-9231-5c98ff988ecc",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "crank",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "nudge_id": "nudge-1",
+        "binding_id": "binding-1"
+      },
+      "ordering_key": "nudge:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "1990a34c-c979-5b3b-9231-5c98ff988ecc",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.crank.nudge.sent.v1",
+      "subject": "bloodbank.evt.crank.nudge.sent",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.crank.nudge.sent/versions/1",
+      "schemaref": "bloodbank.crank.nudge.sent.v1",
+      "correlationid": "1990a34c-c979-5b3b-9231-5c98ff988ecc",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "crank",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "nudge_id": "nudge-1",
+        "binding_id": "binding-1"
+      },
+      "ordering_key": "nudge:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "1990a34c-c979-5b3b-9231-5c98ff988ecc",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.crank.nudge.sent",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.crank.nudge.sent/versions/1",
+      "schemaref": "bloodbank.crank.nudge.sent.v1",
+      "correlationid": "1990a34c-c979-5b3b-9231-5c98ff988ecc",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "crank",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "nudge_id": "nudge-1",
+        "binding_id": "binding-1"
+      },
+      "ordering_key": "nudge:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "1990a34c-c979-5b3b-9231-5c98ff988ecc",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.crank.nudge.sent",
+      "subject": "bloodbank.evt.crank.nudge.sent",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.crank.nudge.sent/versions/1",
+      "schemaref": "bloodbank.crank.nudge.sent.v1",
+      "correlationid": "1990a34c-c979-5b3b-9231-5c98ff988ecc",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "crank",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "nudge:example"
+    }
+  },
+  "bloodbank.crank.nudge.refused": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "d81ff450-6fd1-5573-bd49-c94b7ccc2604",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.crank.nudge.refused",
+      "subject": "bloodbank.evt.crank.nudge.refused",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.crank.nudge.refused/versions/1",
+      "schemaref": "bloodbank.crank.nudge.refused.v1",
+      "correlationid": "d81ff450-6fd1-5573-bd49-c94b7ccc2604",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "crank",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "nudge_id": "nudge-1",
+        "binding_id": "binding-1",
+        "reason_code": "not-eligible"
+      },
+      "ordering_key": "nudge:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "d81ff450-6fd1-5573-bd49-c94b7ccc2604",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.crank.nudge.refused.v1",
+      "subject": "bloodbank.evt.crank.nudge.refused",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.crank.nudge.refused/versions/1",
+      "schemaref": "bloodbank.crank.nudge.refused.v1",
+      "correlationid": "d81ff450-6fd1-5573-bd49-c94b7ccc2604",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "crank",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "nudge_id": "nudge-1",
+        "binding_id": "binding-1",
+        "reason_code": "not-eligible"
+      },
+      "ordering_key": "nudge:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "d81ff450-6fd1-5573-bd49-c94b7ccc2604",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.crank.nudge.refused",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.crank.nudge.refused/versions/1",
+      "schemaref": "bloodbank.crank.nudge.refused.v1",
+      "correlationid": "d81ff450-6fd1-5573-bd49-c94b7ccc2604",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "crank",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "nudge_id": "nudge-1",
+        "binding_id": "binding-1",
+        "reason_code": "not-eligible"
+      },
+      "ordering_key": "nudge:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "d81ff450-6fd1-5573-bd49-c94b7ccc2604",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.crank.nudge.refused",
+      "subject": "bloodbank.evt.crank.nudge.refused",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.crank.nudge.refused/versions/1",
+      "schemaref": "bloodbank.crank.nudge.refused.v1",
+      "correlationid": "d81ff450-6fd1-5573-bd49-c94b7ccc2604",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "crank",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "nudge:example"
+    }
+  },
+  "bloodbank.system.service.failed": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.failed",
+      "subject": "bloodbank.evt.system.service.failed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+      "schemaref": "bloodbank.system.service.failed.v1",
+      "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "source": {
+          "host": "fixture-host",
+          "boot_id": "11111111-1111-4111-8111-111111111111",
+          "manager": "user",
+          "manager_uid": null
+        },
+        "batch_id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+        "mode": "initial",
+        "window": {
+          "start": "2026-11-28T12:00:00Z",
+          "end": "2026-11-28T12:05:00Z"
+        },
+        "count": 1,
+        "observations": [
+          {
+            "source_record_id": "journal:A",
+            "cursor": "cursor:A",
+            "occurred_at": "2026-11-28T12:00:01Z",
+            "unit": null,
+            "cgroup": null,
+            "incident_id": null,
+            "incident_evidence": null,
+            "result": "exit-code",
+            "exit_code": "exited",
+            "exit_status": 1,
+            "signal": null,
+            "nrestarts": null,
+            "observation_id": "a6f12ca3-0f3d-5b4b-93f3-0d2bc76eba26"
+          }
+        ],
+        "coverage": {
+          "basis": "terminal_failed_state_notifications",
+          "journal_gap": false,
+          "gap_reason": null,
+          "cursor_before": null,
+          "cursor_after": "cursor:A",
+          "late_records": 0,
+          "replay_horizon_seconds": 86400,
+          "dedup_retention_seconds": 604800
+        },
+        "context": []
+      },
+      "ordering_key": "service:fixture-host:user:unknown"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.failed.v1",
+      "subject": "bloodbank.evt.system.service.failed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+      "schemaref": "bloodbank.system.service.failed.v1",
+      "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "source": {
+          "host": "fixture-host",
+          "boot_id": "11111111-1111-4111-8111-111111111111",
+          "manager": "user",
+          "manager_uid": null
+        },
+        "batch_id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+        "mode": "initial",
+        "window": {
+          "start": "2026-11-28T12:00:00Z",
+          "end": "2026-11-28T12:05:00Z"
+        },
+        "count": 1,
+        "observations": [
+          {
+            "source_record_id": "journal:A",
+            "cursor": "cursor:A",
+            "occurred_at": "2026-11-28T12:00:01Z",
+            "unit": null,
+            "cgroup": null,
+            "incident_id": null,
+            "incident_evidence": null,
+            "result": "exit-code",
+            "exit_code": "exited",
+            "exit_status": 1,
+            "signal": null,
+            "nrestarts": null,
+            "observation_id": "a6f12ca3-0f3d-5b4b-93f3-0d2bc76eba26"
+          }
+        ],
+        "coverage": {
+          "basis": "terminal_failed_state_notifications",
+          "journal_gap": false,
+          "gap_reason": null,
+          "cursor_before": null,
+          "cursor_after": "cursor:A",
+          "late_records": 0,
+          "replay_horizon_seconds": 86400,
+          "dedup_retention_seconds": 604800
+        },
+        "context": []
+      },
+      "ordering_key": "service:fixture-host:user:unknown"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.failed",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+      "schemaref": "bloodbank.system.service.failed.v1",
+      "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "source": {
+          "host": "fixture-host",
+          "boot_id": "11111111-1111-4111-8111-111111111111",
+          "manager": "user",
+          "manager_uid": null
+        },
+        "batch_id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+        "mode": "initial",
+        "window": {
+          "start": "2026-11-28T12:00:00Z",
+          "end": "2026-11-28T12:05:00Z"
+        },
+        "count": 1,
+        "observations": [
+          {
+            "source_record_id": "journal:A",
+            "cursor": "cursor:A",
+            "occurred_at": "2026-11-28T12:00:01Z",
+            "unit": null,
+            "cgroup": null,
+            "incident_id": null,
+            "incident_evidence": null,
+            "result": "exit-code",
+            "exit_code": "exited",
+            "exit_status": 1,
+            "signal": null,
+            "nrestarts": null,
+            "observation_id": "a6f12ca3-0f3d-5b4b-93f3-0d2bc76eba26"
+          }
+        ],
+        "coverage": {
+          "basis": "terminal_failed_state_notifications",
+          "journal_gap": false,
+          "gap_reason": null,
+          "cursor_before": null,
+          "cursor_after": "cursor:A",
+          "late_records": 0,
+          "replay_horizon_seconds": 86400,
+          "dedup_retention_seconds": 604800
+        },
+        "context": []
+      },
+      "ordering_key": "service:fixture-host:user:unknown"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.failed",
+      "subject": "bloodbank.evt.system.service.failed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+      "schemaref": "bloodbank.system.service.failed.v1",
+      "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "service:fixture-host:user:unknown"
+    }
+  },
+  "bloodbank.system.service.restarted": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "685d5b2d-b955-5882-974a-b0c5c5197439",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.restarted",
+      "subject": "bloodbank.evt.system.service.restarted",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.restarted/versions/1",
+      "schemaref": "bloodbank.system.service.restarted.v1",
+      "correlationid": "5463bc61-fe1c-5a51-b6a9-dedd51cb268d",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "source": {
+          "host": "fixture-host",
+          "boot_id": "11111111-1111-4111-8111-111111111111",
+          "manager": "user",
+          "manager_uid": null
+        },
+        "batch_id": "685d5b2d-b955-5882-974a-b0c5c5197439",
+        "mode": "initial",
+        "window": {
+          "start": "2026-11-28T12:00:00Z",
+          "end": "2026-11-28T12:05:00Z"
+        },
+        "count": 1,
+        "observations": [
+          {
+            "source_record_id": "journal:A",
+            "cursor": "cursor:A",
+            "occurred_at": "2026-11-28T12:00:01Z",
+            "unit": null,
+            "cgroup": null,
+            "incident_id": null,
+            "incident_evidence": null,
+            "invocation_id": null,
+            "nrestarts": null,
+            "observation_id": "152d354a-89b1-5ed5-984c-64338e452136"
+          }
+        ],
+        "coverage": {
+          "basis": "observed_restarts",
+          "journal_gap": false,
+          "gap_reason": null,
+          "cursor_before": null,
+          "cursor_after": "cursor:A",
+          "late_records": 0,
+          "replay_horizon_seconds": 86400,
+          "dedup_retention_seconds": 604800
+        },
+        "context": []
+      },
+      "ordering_key": "service:fixture-host:user:unknown"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "685d5b2d-b955-5882-974a-b0c5c5197439",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.restarted.v1",
+      "subject": "bloodbank.evt.system.service.restarted",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.restarted/versions/1",
+      "schemaref": "bloodbank.system.service.restarted.v1",
+      "correlationid": "5463bc61-fe1c-5a51-b6a9-dedd51cb268d",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "source": {
+          "host": "fixture-host",
+          "boot_id": "11111111-1111-4111-8111-111111111111",
+          "manager": "user",
+          "manager_uid": null
+        },
+        "batch_id": "685d5b2d-b955-5882-974a-b0c5c5197439",
+        "mode": "initial",
+        "window": {
+          "start": "2026-11-28T12:00:00Z",
+          "end": "2026-11-28T12:05:00Z"
+        },
+        "count": 1,
+        "observations": [
+          {
+            "source_record_id": "journal:A",
+            "cursor": "cursor:A",
+            "occurred_at": "2026-11-28T12:00:01Z",
+            "unit": null,
+            "cgroup": null,
+            "incident_id": null,
+            "incident_evidence": null,
+            "invocation_id": null,
+            "nrestarts": null,
+            "observation_id": "152d354a-89b1-5ed5-984c-64338e452136"
+          }
+        ],
+        "coverage": {
+          "basis": "observed_restarts",
+          "journal_gap": false,
+          "gap_reason": null,
+          "cursor_before": null,
+          "cursor_after": "cursor:A",
+          "late_records": 0,
+          "replay_horizon_seconds": 86400,
+          "dedup_retention_seconds": 604800
+        },
+        "context": []
+      },
+      "ordering_key": "service:fixture-host:user:unknown"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "685d5b2d-b955-5882-974a-b0c5c5197439",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.restarted",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.restarted/versions/1",
+      "schemaref": "bloodbank.system.service.restarted.v1",
+      "correlationid": "5463bc61-fe1c-5a51-b6a9-dedd51cb268d",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "source": {
+          "host": "fixture-host",
+          "boot_id": "11111111-1111-4111-8111-111111111111",
+          "manager": "user",
+          "manager_uid": null
+        },
+        "batch_id": "685d5b2d-b955-5882-974a-b0c5c5197439",
+        "mode": "initial",
+        "window": {
+          "start": "2026-11-28T12:00:00Z",
+          "end": "2026-11-28T12:05:00Z"
+        },
+        "count": 1,
+        "observations": [
+          {
+            "source_record_id": "journal:A",
+            "cursor": "cursor:A",
+            "occurred_at": "2026-11-28T12:00:01Z",
+            "unit": null,
+            "cgroup": null,
+            "incident_id": null,
+            "incident_evidence": null,
+            "invocation_id": null,
+            "nrestarts": null,
+            "observation_id": "152d354a-89b1-5ed5-984c-64338e452136"
+          }
+        ],
+        "coverage": {
+          "basis": "observed_restarts",
+          "journal_gap": false,
+          "gap_reason": null,
+          "cursor_before": null,
+          "cursor_after": "cursor:A",
+          "late_records": 0,
+          "replay_horizon_seconds": 86400,
+          "dedup_retention_seconds": 604800
+        },
+        "context": []
+      },
+      "ordering_key": "service:fixture-host:user:unknown"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "685d5b2d-b955-5882-974a-b0c5c5197439",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.restarted",
+      "subject": "bloodbank.evt.system.service.restarted",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.restarted/versions/1",
+      "schemaref": "bloodbank.system.service.restarted.v1",
+      "correlationid": "5463bc61-fe1c-5a51-b6a9-dedd51cb268d",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "service:fixture-host:user:unknown"
+    }
+  },
+  "bloodbank.system.service.oom_killed": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "de73fa5d-eefa-5d31-95b2-3a6bdbbd946e",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.oom_killed",
+      "subject": "bloodbank.evt.system.service.oom_killed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.oom_killed/versions/1",
+      "schemaref": "bloodbank.system.service.oom_killed.v1",
+      "correlationid": "3f53dcb7-e8c6-58e2-b048-952531f71b7b",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "source": {
+          "host": "fixture-host",
+          "boot_id": "11111111-1111-4111-8111-111111111111",
+          "manager": "user",
+          "manager_uid": null
+        },
+        "batch_id": "de73fa5d-eefa-5d31-95b2-3a6bdbbd946e",
+        "mode": "initial",
+        "window": {
+          "start": "2026-11-28T12:00:00Z",
+          "end": "2026-11-28T12:05:00Z"
+        },
+        "count": 1,
+        "observations": [
+          {
+            "source_record_id": "journal:A",
+            "cursor": "cursor:A",
+            "occurred_at": "2026-11-28T12:00:01Z",
+            "unit": null,
+            "cgroup": null,
+            "incident_id": null,
+            "incident_evidence": null,
+            "killer": "kernel",
+            "kill_unit": "kernel_victim",
+            "confirmed": true,
+            "pid": null,
+            "rss_bytes": null,
+            "observation_id": "193c6eac-33fe-5fa2-bc66-05800c0049b7"
+          }
+        ],
+        "coverage": {
+          "basis": "confirmed_kill_actions",
+          "journal_gap": false,
+          "gap_reason": null,
+          "cursor_before": null,
+          "cursor_after": "cursor:A",
+          "late_records": 0,
+          "replay_horizon_seconds": 86400,
+          "dedup_retention_seconds": 604800
+        },
+        "context": []
+      },
+      "ordering_key": "service:fixture-host:user:unknown"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "de73fa5d-eefa-5d31-95b2-3a6bdbbd946e",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.oom_killed.v1",
+      "subject": "bloodbank.evt.system.service.oom_killed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.oom_killed/versions/1",
+      "schemaref": "bloodbank.system.service.oom_killed.v1",
+      "correlationid": "3f53dcb7-e8c6-58e2-b048-952531f71b7b",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "source": {
+          "host": "fixture-host",
+          "boot_id": "11111111-1111-4111-8111-111111111111",
+          "manager": "user",
+          "manager_uid": null
+        },
+        "batch_id": "de73fa5d-eefa-5d31-95b2-3a6bdbbd946e",
+        "mode": "initial",
+        "window": {
+          "start": "2026-11-28T12:00:00Z",
+          "end": "2026-11-28T12:05:00Z"
+        },
+        "count": 1,
+        "observations": [
+          {
+            "source_record_id": "journal:A",
+            "cursor": "cursor:A",
+            "occurred_at": "2026-11-28T12:00:01Z",
+            "unit": null,
+            "cgroup": null,
+            "incident_id": null,
+            "incident_evidence": null,
+            "killer": "kernel",
+            "kill_unit": "kernel_victim",
+            "confirmed": true,
+            "pid": null,
+            "rss_bytes": null,
+            "observation_id": "193c6eac-33fe-5fa2-bc66-05800c0049b7"
+          }
+        ],
+        "coverage": {
+          "basis": "confirmed_kill_actions",
+          "journal_gap": false,
+          "gap_reason": null,
+          "cursor_before": null,
+          "cursor_after": "cursor:A",
+          "late_records": 0,
+          "replay_horizon_seconds": 86400,
+          "dedup_retention_seconds": 604800
+        },
+        "context": []
+      },
+      "ordering_key": "service:fixture-host:user:unknown"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "de73fa5d-eefa-5d31-95b2-3a6bdbbd946e",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.oom_killed",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.oom_killed/versions/1",
+      "schemaref": "bloodbank.system.service.oom_killed.v1",
+      "correlationid": "3f53dcb7-e8c6-58e2-b048-952531f71b7b",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "source": {
+          "host": "fixture-host",
+          "boot_id": "11111111-1111-4111-8111-111111111111",
+          "manager": "user",
+          "manager_uid": null
+        },
+        "batch_id": "de73fa5d-eefa-5d31-95b2-3a6bdbbd946e",
+        "mode": "initial",
+        "window": {
+          "start": "2026-11-28T12:00:00Z",
+          "end": "2026-11-28T12:05:00Z"
+        },
+        "count": 1,
+        "observations": [
+          {
+            "source_record_id": "journal:A",
+            "cursor": "cursor:A",
+            "occurred_at": "2026-11-28T12:00:01Z",
+            "unit": null,
+            "cgroup": null,
+            "incident_id": null,
+            "incident_evidence": null,
+            "killer": "kernel",
+            "kill_unit": "kernel_victim",
+            "confirmed": true,
+            "pid": null,
+            "rss_bytes": null,
+            "observation_id": "193c6eac-33fe-5fa2-bc66-05800c0049b7"
+          }
+        ],
+        "coverage": {
+          "basis": "confirmed_kill_actions",
+          "journal_gap": false,
+          "gap_reason": null,
+          "cursor_before": null,
+          "cursor_after": "cursor:A",
+          "late_records": 0,
+          "replay_horizon_seconds": 86400,
+          "dedup_retention_seconds": 604800
+        },
+        "context": []
+      },
+      "ordering_key": "service:fixture-host:user:unknown"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "de73fa5d-eefa-5d31-95b2-3a6bdbbd946e",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.service.oom_killed",
+      "subject": "bloodbank.evt.system.service.oom_killed",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.service.oom_killed/versions/1",
+      "schemaref": "bloodbank.system.service.oom_killed.v1",
+      "correlationid": "3f53dcb7-e8c6-58e2-b048-952531f71b7b",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "service:fixture-host:user:unknown"
+    }
+  },
+  "bloodbank.system.event.dead_lettered": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "83e963ef-c4f0-5fc0-9393-c36e51079a88",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.event.dead_lettered",
+      "subject": "bloodbank.evt.system.event.dead_lettered",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.event.dead_lettered/versions/1",
+      "schemaref": "bloodbank.system.event.dead_lettered.v1",
+      "correlationid": "83e963ef-c4f0-5fc0-9393-c36e51079a88",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "original_event_id": "11111111-1111-4111-8111-111111111111",
+        "original_type": "bloodbank.audio.task.started",
+        "reason_code": "invalid-payload",
+        "dead_letter_id": "dlq-1",
+        "destination_alias": "dead-letter-store"
+      },
+      "ordering_key": "event:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "83e963ef-c4f0-5fc0-9393-c36e51079a88",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.event.dead_lettered.v1",
+      "subject": "bloodbank.evt.system.event.dead_lettered",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.event.dead_lettered/versions/1",
+      "schemaref": "bloodbank.system.event.dead_lettered.v1",
+      "correlationid": "83e963ef-c4f0-5fc0-9393-c36e51079a88",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "original_event_id": "11111111-1111-4111-8111-111111111111",
+        "original_type": "bloodbank.audio.task.started",
+        "reason_code": "invalid-payload",
+        "dead_letter_id": "dlq-1",
+        "destination_alias": "dead-letter-store"
+      },
+      "ordering_key": "event:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "83e963ef-c4f0-5fc0-9393-c36e51079a88",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.event.dead_lettered",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.event.dead_lettered/versions/1",
+      "schemaref": "bloodbank.system.event.dead_lettered.v1",
+      "correlationid": "83e963ef-c4f0-5fc0-9393-c36e51079a88",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "original_event_id": "11111111-1111-4111-8111-111111111111",
+        "original_type": "bloodbank.audio.task.started",
+        "reason_code": "invalid-payload",
+        "dead_letter_id": "dlq-1",
+        "destination_alias": "dead-letter-store"
+      },
+      "ordering_key": "event:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "83e963ef-c4f0-5fc0-9393-c36e51079a88",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.system.event.dead_lettered",
+      "subject": "bloodbank.evt.system.event.dead_lettered",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.system.event.dead_lettered/versions/1",
+      "schemaref": "bloodbank.system.event.dead_lettered.v1",
+      "correlationid": "83e963ef-c4f0-5fc0-9393-c36e51079a88",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "system",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "event:example"
+    }
+  },
+  "bloodbank.project.artifact.published": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "8dfc3fb3-ce61-5b0d-8f15-3db3f2448ef1",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.project.artifact.published",
+      "subject": "bloodbank.evt.project.artifact.published",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.project.artifact.published/versions/1",
+      "schemaref": "bloodbank.project.artifact.published.v1",
+      "correlationid": "8dfc3fb3-ce61-5b0d-8f15-3db3f2448ef1",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "project",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "project": {
+          "slug": "example"
+        },
+        "artifact_id": "artifact-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "application/pdf",
+        "publication_id": "receipt-1",
+        "destination_alias": "deliverables",
+        "verified": true
+      },
+      "ordering_key": "project:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "8dfc3fb3-ce61-5b0d-8f15-3db3f2448ef1",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.project.artifact.published.v1",
+      "subject": "bloodbank.evt.project.artifact.published",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.project.artifact.published/versions/1",
+      "schemaref": "bloodbank.project.artifact.published.v1",
+      "correlationid": "8dfc3fb3-ce61-5b0d-8f15-3db3f2448ef1",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "project",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "project": {
+          "slug": "example"
+        },
+        "artifact_id": "artifact-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "application/pdf",
+        "publication_id": "receipt-1",
+        "destination_alias": "deliverables",
+        "verified": true
+      },
+      "ordering_key": "project:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "8dfc3fb3-ce61-5b0d-8f15-3db3f2448ef1",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.project.artifact.published",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.project.artifact.published/versions/1",
+      "schemaref": "bloodbank.project.artifact.published.v1",
+      "correlationid": "8dfc3fb3-ce61-5b0d-8f15-3db3f2448ef1",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "project",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "project": {
+          "slug": "example"
+        },
+        "artifact_id": "artifact-1",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "media_type": "application/pdf",
+        "publication_id": "receipt-1",
+        "destination_alias": "deliverables",
+        "verified": true
+      },
+      "ordering_key": "project:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "8dfc3fb3-ce61-5b0d-8f15-3db3f2448ef1",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.project.artifact.published",
+      "subject": "bloodbank.evt.project.artifact.published",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.project.artifact.published/versions/1",
+      "schemaref": "bloodbank.project.artifact.published.v1",
+      "correlationid": "8dfc3fb3-ce61-5b0d-8f15-3db3f2448ef1",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "project",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "project:example"
+    }
+  },
+  "bloodbank.agent.attention.raised": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "72e48149-b850-5384-9c84-4786546d7a73",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.agent.attention.raised",
+      "subject": "bloodbank.evt.agent.attention.raised",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.agent.attention.raised/versions/1",
+      "schemaref": "bloodbank.agent.attention.raised.v1",
+      "correlationid": "72e48149-b850-5384-9c84-4786546d7a73",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "agent",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "attention_id": "attention-1",
+        "scope": "agent:p:123.1",
+        "reason_code": "needs-input",
+        "severity": "warning"
+      },
+      "ordering_key": "attention:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "72e48149-b850-5384-9c84-4786546d7a73",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.agent.attention.raised.v1",
+      "subject": "bloodbank.evt.agent.attention.raised",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.agent.attention.raised/versions/1",
+      "schemaref": "bloodbank.agent.attention.raised.v1",
+      "correlationid": "72e48149-b850-5384-9c84-4786546d7a73",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "agent",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "attention_id": "attention-1",
+        "scope": "agent:p:123.1",
+        "reason_code": "needs-input",
+        "severity": "warning"
+      },
+      "ordering_key": "attention:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "72e48149-b850-5384-9c84-4786546d7a73",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.agent.attention.raised",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.agent.attention.raised/versions/1",
+      "schemaref": "bloodbank.agent.attention.raised.v1",
+      "correlationid": "72e48149-b850-5384-9c84-4786546d7a73",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "agent",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "attention_id": "attention-1",
+        "scope": "agent:p:123.1",
+        "reason_code": "needs-input",
+        "severity": "warning"
+      },
+      "ordering_key": "attention:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "72e48149-b850-5384-9c84-4786546d7a73",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.agent.attention.raised",
+      "subject": "bloodbank.evt.agent.attention.raised",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.agent.attention.raised/versions/1",
+      "schemaref": "bloodbank.agent.attention.raised.v1",
+      "correlationid": "72e48149-b850-5384-9c84-4786546d7a73",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "agent",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "attention:example"
+    }
+  },
+  "bloodbank.agent.state.transitioned": {
+    "wrong_kind": {
+      "specversion": "1.0",
+      "id": "a7aa8aa3-fd41-5124-b9e7-a8de44a1fea4",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.agent.state.transitioned",
+      "subject": "bloodbank.evt.agent.state.transitioned",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.agent.state.transitioned/versions/1",
+      "schemaref": "bloodbank.agent.state.transitioned.v1",
+      "correlationid": "a7aa8aa3-fd41-5124-b9e7-a8de44a1fea4",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "agent",
+      "kind": "command",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "transition_id": "redis-stream:1-0",
+        "scope": "agent:p:123.1",
+        "from_state": "working",
+        "to_state": "idle",
+        "signal": "turn_ended",
+        "observed_at": "2026-11-28T12:00:01Z"
+      },
+      "ordering_key": "state:example"
+    },
+    "wrong_type": {
+      "specversion": "1.0",
+      "id": "a7aa8aa3-fd41-5124-b9e7-a8de44a1fea4",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.agent.state.transitioned.v1",
+      "subject": "bloodbank.evt.agent.state.transitioned",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.agent.state.transitioned/versions/1",
+      "schemaref": "bloodbank.agent.state.transitioned.v1",
+      "correlationid": "a7aa8aa3-fd41-5124-b9e7-a8de44a1fea4",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "agent",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "transition_id": "redis-stream:1-0",
+        "scope": "agent:p:123.1",
+        "from_state": "working",
+        "to_state": "idle",
+        "signal": "turn_ended",
+        "observed_at": "2026-11-28T12:00:01Z"
+      },
+      "ordering_key": "state:example"
+    },
+    "wrong_subject": {
+      "specversion": "1.0",
+      "id": "a7aa8aa3-fd41-5124-b9e7-a8de44a1fea4",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.agent.state.transitioned",
+      "subject": "bloodbank.evt.audio.task.started",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.agent.state.transitioned/versions/1",
+      "schemaref": "bloodbank.agent.state.transitioned.v1",
+      "correlationid": "a7aa8aa3-fd41-5124-b9e7-a8de44a1fea4",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "agent",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {
+        "schema_version": 1,
+        "transition_id": "redis-stream:1-0",
+        "scope": "agent:p:123.1",
+        "from_state": "working",
+        "to_state": "idle",
+        "signal": "turn_ended",
+        "observed_at": "2026-11-28T12:00:01Z"
+      },
+      "ordering_key": "state:example"
+    },
+    "invalid_payload": {
+      "specversion": "1.0",
+      "id": "a7aa8aa3-fd41-5124-b9e7-a8de44a1fea4",
+      "source": "urn:33god:test:bb53",
+      "type": "bloodbank.agent.state.transitioned",
+      "subject": "bloodbank.evt.agent.state.transitioned",
+      "time": "2026-11-28T12:05:00Z",
+      "datacontenttype": "application/json",
+      "dataschema": "apicurio://holyfields/bloodbank.agent.state.transitioned/versions/1",
+      "schemaref": "bloodbank.agent.state.transitioned.v1",
+      "correlationid": "a7aa8aa3-fd41-5124-b9e7-a8de44a1fea4",
+      "causationid": null,
+      "producer": "bb53-offline-fixture",
+      "service": "bb53-offline-fixture",
+      "domain": "agent",
+      "kind": "event",
+      "actor": {
+        "type": "service",
+        "agent_id": "bb53-fixture"
+      },
+      "data": {},
+      "ordering_key": "state:example"
+    }
+  }
+}

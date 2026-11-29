@@ -1,4 +1,14 @@
 {
+  "bloodbank.project.artifact.published": {
+    "schema_version": 1,
+    "project": {"slug": "example"},
+    "artifact_id": "artifact-1",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "media_type": "application/pdf",
+    "publication_id": "receipt-1",
+    "destination_alias": "deliverables",
+    "verified": true
+  },
   "bloodbank.project.activity.recorded": {
     "internal": {
       "schema_version": 1,

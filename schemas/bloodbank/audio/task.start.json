@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/audio/task.start.json",
+  "title": "AudioTaskStart",
+  "description": "Command to start one audio enrichment task; not a transcription.start command.",
+  "x-bb53-requested": "bloodbank.cmd.audio.task.start",
+  "x-schema-revision": 1,
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../../_common/cloudevent_base.v1.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "bloodbank.audio.task.start"
+    },
+    "kind": {
+      "const": "command"
+    },
+    "domain": {
+      "const": "audio"
+    },
+    "subject": {
+      "const": "bloodbank.cmd.audio.task.start"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "schemaref": {
+      "const": "bloodbank.audio.task.start.v1"
+    },
+    "dataschema": {
+      "const": "apicurio://holyfields/bloodbank.audio.task.start/versions/1"
+    },
+    "causationid": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "command_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "delivery": {
+      "const": "single_consumer"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "item_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "ep_slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "pass_revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "schema_version",
+        "item_id",
+        "task_id",
+        "ep_slug",
+        "pass_revision"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "schemaref",
+    "correlationid",
+    "causationid",
+    "producer",
+    "service",
+    "domain",
+    "kind",
+    "actor",
+    "data",
+    "command_id",
+    "idempotency_key",
+    "delivery"
+  ]
+}

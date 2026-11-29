@@ -335,7 +335,7 @@ Segment 3 of `type` MUST be one of:
 | `approval`     | Human-in-the-loop gates: a service is waiting on the operator (`approval_request.created`) and how it ended (`approval_request.resolved`). First producer: Voxxy's consent review queue. | active   |
 | `workspace`    | Working directory / git state mutations.                           | reserved |
 | `workflow`     | Multi-step workflow orchestration: scheduled agent workflows such as the gateway's daily free-provider scout (`account.expired`, `task.completed`, `task.failed`), and the n8n ticket lifecycle lanes — Ticket Grooming (`ticket-grooming`), Ticket Delegation (`ticket-delegation`), Ticket Delegation — Groomed in Todo (`ticket-delegation-groomed`) and the Pickup Chip (`ticket-pickup-chip`) — which report a run that died as `task.failed` (typed lane, ticket, owner, error class and recovery in `data`; the lane's slug is `data.workflow`). | active   |
-| `memory`       | Persistent agent memory writes/reads.                              | reserved |
+| `memory`       | Provider-neutral persistent memory operation completions (BB-53 source contracts; producer adoption pending). | active |
 
 `reserved` means the domain is registered but not yet emitted. Producers
 MUST NOT invent domains; add them to this table in a PR before emitting.
@@ -436,6 +436,25 @@ Segment 4 of `type` MUST be one of:
 | `app_launch`       | `project`                | Candidate: `recorded`, first actual native app startup per persisted installation + native bundle/version/final iOS build (§11.5). |
 | `concept_pool`     | `game`                   | Candidate: `breached` projects an existing complete low-water episode; never a competing threshold evaluator. |
 | `item`             | `game`                   | Candidate: `created` once per new ready Thing landed in content main; registry status remains explicit and separate. |
+| `memory`           | `reporting`              | Completed memory analysis report (`analyzed`), not a database operation. |
+| `record`           | `memory`                 | Memory records retained or deleted by one operation. |
+| `query`            | `memory`                 | Memory query recalled (returned results, never query content). |
+| `bank`             | `memory`                 | Memory bank consolidated. |
+| `mental_model`     | `memory`                 | A mental model refreshed. |
+| `commit`           | `repo`                   | One locally recorded commit. |
+| `push`             | `repo`                   | One remote-acknowledged push operation completed. |
+| `nudge`            | `crank`                  | One session nudge sent or refused. |
+| `service`          | `system`                 | Source-observed failure, restart, or confirmed OOM kill (§11.6). |
+| `event`            | `system`                 | One message durably dead-lettered, not an inferred silent loss. |
+| `attention`        | `agent`                  | One attention alert raised; BB-47 owns emission. |
+| `state`            | `agent`                  | An authoritative ASM edge transitioned; BB-51 owns emission. |
+
+BB-53 additionally pairs existing `task`, `session`, and `status` with `audio`,
+including `audio.task.start`; `artifact` with project also admits `published`
+(a verified publication receipt, distinct from the existing `created` capture).
+The finite mappings and payload meanings are [schema-derived inventory](../sdk/bb53/inventory.json).
+New entities above have closed domain/action pairs in `BB53_PAIR_ACTIONS`;
+`memory` is closed to its four registered entities.
 
 Entity additions follow the same PR-first rule as domains. A domain may not
 emit an entity not paired with it here.
@@ -491,6 +510,10 @@ turn still runs), `voiced` (`audio.memo.voiced`: one sentence-chunk of the reply
 uploaded, so the car starts speaking before the whole reply is rendered; a reply short enough for one
 file publishes one, chunk 1 of 1, when that file is up), `mirrored`
 (`audio.memo.mirrored`: the phone's Earshot copy of the reply was dropped late, after `replied`)), `routed` (`audio.memo.routed`: the fast in-car conversation layer decided one turn; payload names `conv_id` and `action`), `delegated` (`audio.memo.delegated`: a confirmed brief from that layer was dispatched to an agent; payload names `brief_id`, `brief_sha256`, `command_id`).
+
+BB-53 adds event actions `analyzed`, `retained`, `recalled`, `consolidated`,
+`refreshed`, `deleted`, `refused`, `restarted`, `oom_killed`, `dead_lettered`,
+`transitioned`. These are source contract registrations, not producer activation.
 
 ### 8.2 Command actions (imperative present)
 
@@ -853,6 +876,29 @@ zero nor rearms. Bloodbank projects that fact, never adds a second detector.
 The direct infra ntfy cutover prohibits dual pushes and retroactive notifications
 for delivered/uncertain episodes. The topic `tolt` is PM-selected, but monitoring
 acceptance/configuration/wake are pending. No publication is authorized here.
+
+---
+
+### 11.6 BB-53 bounded emitter contracts
+
+The [finite schema-derived inventory](../sdk/bb53/inventory.json) records all
+29 requested facts, exact types, subjects, kinds, meanings, schema revisions and
+SDK exports. [Owner adoption and monitoring obligations](contracts/bb-53-emitters.md)
+are part of this contract. No wildcard is an address. Hindsight operation names
+map to provider-neutral `memory.record.retained`, `memory.query.recalled`,
+`memory.bank.consolidated`, `memory.mental_model.refreshed`, and
+`memory.record.deleted` (all prefixed `bloodbank.`). ASM maps to
+`bloodbank.agent.state.transitioned`: an authoritative edge, not a second fold.
+Existing `audio.task.exhausted`, `project.artifact.created` and
+`system.multiplexer.failed` are different facts and remain unchanged, not aliases.
+
+`system.service.*` counts distinct source observations, with 1–100 members per
+batch, positive half-open source windows of at most 300 seconds, and at most
+5 fixed redacted context lines of at most 200 characters each. Context is not
+counted. Unknown attribution is explicit null; neither NRestarts nor archive
+rows establish represented counts. The linked contract specifies disjoint
+initial/summary membership, kernel victim versus oomd action units, durable
+cursor/dedup/replay obligations, incident evidence and bounded privacy rules.
 
 ---
 

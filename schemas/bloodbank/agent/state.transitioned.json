@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/agent/state.transitioned.json",
+  "title": "AgentStateTransitioned",
+  "description": "An actual edge returned by the authoritative ASM arbiter, including sweep-proposed stale/gone edges. Never a second fold of hook traffic.",
+  "x-bb53-requested": "ASM transition",
+  "x-schema-revision": 1,
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../../_common/cloudevent_base.v1.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "bloodbank.agent.state.transitioned"
+    },
+    "kind": {
+      "const": "event"
+    },
+    "domain": {
+      "const": "agent"
+    },
+    "subject": {
+      "const": "bloodbank.evt.agent.state.transitioned"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "schemaref": {
+      "const": "bloodbank.agent.state.transitioned.v1"
+    },
+    "dataschema": {
+      "const": "apicurio://holyfields/bloodbank.agent.state.transitioned/versions/1"
+    },
+    "causationid": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "ordering_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "transition_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "from_state": {
+          "enum": [
+            "starting",
+            "working",
+            "tool_running",
+            "delegating",
+            "awaiting_human",
+            "failed",
+            "stale",
+            "gone",
+            "idle",
+            "unknown"
+          ]
+        },
+        "to_state": {
+          "enum": [
+            "starting",
+            "working",
+            "tool_running",
+            "delegating",
+            "awaiting_human",
+            "failed",
+            "stale",
+            "gone",
+            "idle",
+            "unknown"
+          ]
+        },
+        "signal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "schema_version",
+        "transition_id",
+        "scope",
+        "from_state",
+        "to_state",
+        "signal",
+        "observed_at"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "schemaref",
+    "correlationid",
+    "causationid",
+    "producer",
+    "service",
+    "domain",
+    "kind",
+    "actor",
+    "data",
+    "ordering_key"
+  ]
+}

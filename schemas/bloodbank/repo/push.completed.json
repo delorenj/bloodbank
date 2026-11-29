@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/repo/push.completed.json",
+  "title": "RepoPushCompleted",
+  "description": "One successful push operation acknowledged by the remote; not one event per commit.",
+  "x-bb53-requested": "repo.push.completed",
+  "x-schema-revision": 1,
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../../_common/cloudevent_base.v1.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "bloodbank.repo.push.completed"
+    },
+    "kind": {
+      "const": "event"
+    },
+    "domain": {
+      "const": "repo"
+    },
+    "subject": {
+      "const": "bloodbank.evt.repo.push.completed"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "schemaref": {
+      "const": "bloodbank.repo.push.completed.v1"
+    },
+    "dataschema": {
+      "const": "apicurio://holyfields/bloodbank.repo.push.completed/versions/1"
+    },
+    "causationid": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "ordering_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9_.-]+/[a-z0-9_.-]+$"
+        },
+        "push_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "remote_alias": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "schema_version",
+        "repository",
+        "push_id",
+        "remote_alias",
+        "ref"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "schemaref",
+    "correlationid",
+    "causationid",
+    "producer",
+    "service",
+    "domain",
+    "kind",
+    "actor",
+    "data",
+    "ordering_key"
+  ]
+}

@@ -1,0 +1,626 @@
+{
+  "failure_A": {
+    "specversion": "1.0",
+    "id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+    "source": "urn:33god:test:bb53",
+    "type": "bloodbank.system.service.failed",
+    "subject": "bloodbank.evt.system.service.failed",
+    "time": "2026-11-28T12:05:00Z",
+    "datacontenttype": "application/json",
+    "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+    "schemaref": "bloodbank.system.service.failed.v1",
+    "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+    "causationid": null,
+    "producer": "bb53-offline-fixture",
+    "service": "bb53-offline-fixture",
+    "domain": "system",
+    "kind": "event",
+    "actor": {
+      "type": "service",
+      "agent_id": "bb53-fixture"
+    },
+    "data": {
+      "schema_version": 1,
+      "source": {
+        "host": "fixture-host",
+        "boot_id": "11111111-1111-4111-8111-111111111111",
+        "manager": "user",
+        "manager_uid": null
+      },
+      "batch_id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+      "mode": "initial",
+      "window": {
+        "start": "2026-11-28T12:00:00Z",
+        "end": "2026-11-28T12:05:00Z"
+      },
+      "count": 1,
+      "observations": [
+        {
+          "source_record_id": "journal:A",
+          "cursor": "cursor:A",
+          "occurred_at": "2026-11-28T12:00:01Z",
+          "unit": null,
+          "cgroup": null,
+          "incident_id": null,
+          "incident_evidence": null,
+          "result": "exit-code",
+          "exit_code": "exited",
+          "exit_status": 1,
+          "signal": null,
+          "nrestarts": null,
+          "observation_id": "a6f12ca3-0f3d-5b4b-93f3-0d2bc76eba26"
+        }
+      ],
+      "coverage": {
+        "basis": "terminal_failed_state_notifications",
+        "journal_gap": false,
+        "gap_reason": null,
+        "cursor_before": null,
+        "cursor_after": "cursor:A",
+        "late_records": 0,
+        "replay_horizon_seconds": 86400,
+        "dedup_retention_seconds": 604800
+      },
+      "context": []
+    },
+    "ordering_key": "service:fixture-host:user:unknown"
+  },
+  "failure_BC": {
+    "specversion": "1.0",
+    "id": "3a950d23-7a00-52ba-9cc7-758edc6edf30",
+    "source": "urn:33god:test:bb53",
+    "type": "bloodbank.system.service.failed",
+    "subject": "bloodbank.evt.system.service.failed",
+    "time": "2026-11-28T12:05:00Z",
+    "datacontenttype": "application/json",
+    "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+    "schemaref": "bloodbank.system.service.failed.v1",
+    "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+    "causationid": null,
+    "producer": "bb53-offline-fixture",
+    "service": "bb53-offline-fixture",
+    "domain": "system",
+    "kind": "event",
+    "actor": {
+      "type": "service",
+      "agent_id": "bb53-fixture"
+    },
+    "data": {
+      "schema_version": 1,
+      "source": {
+        "host": "fixture-host",
+        "boot_id": "11111111-1111-4111-8111-111111111111",
+        "manager": "user",
+        "manager_uid": null
+      },
+      "batch_id": "3a950d23-7a00-52ba-9cc7-758edc6edf30",
+      "mode": "summary",
+      "window": {
+        "start": "2026-11-28T12:00:00Z",
+        "end": "2026-11-28T12:05:00Z"
+      },
+      "count": 2,
+      "observations": [
+        {
+          "source_record_id": "journal:B",
+          "cursor": "cursor:B",
+          "occurred_at": "2026-11-28T12:00:01Z",
+          "unit": null,
+          "cgroup": null,
+          "incident_id": null,
+          "incident_evidence": null,
+          "result": "exit-code",
+          "exit_code": "exited",
+          "exit_status": 1,
+          "signal": null,
+          "nrestarts": null,
+          "observation_id": "cb4c5687-1be9-5f0e-aeb5-e979f37adc12"
+        },
+        {
+          "source_record_id": "journal:C",
+          "cursor": "cursor:C",
+          "occurred_at": "2026-11-28T12:00:02Z",
+          "unit": null,
+          "cgroup": null,
+          "incident_id": null,
+          "incident_evidence": null,
+          "result": "exit-code",
+          "exit_code": "exited",
+          "exit_status": 1,
+          "signal": null,
+          "nrestarts": null,
+          "observation_id": "cb858ef1-f5fc-5b4d-8603-061c1f8745cb"
+        }
+      ],
+      "coverage": {
+        "basis": "terminal_failed_state_notifications",
+        "journal_gap": false,
+        "gap_reason": null,
+        "cursor_before": null,
+        "cursor_after": "cursor:C",
+        "late_records": 0,
+        "replay_horizon_seconds": 86400,
+        "dedup_retention_seconds": 604800
+      },
+      "context": []
+    },
+    "ordering_key": "service:fixture-host:user:unknown"
+  },
+  "duplicate_A": {
+    "specversion": "1.0",
+    "id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+    "source": "urn:33god:test:bb53",
+    "type": "bloodbank.system.service.failed",
+    "subject": "bloodbank.evt.system.service.failed",
+    "time": "2026-11-28T12:05:00Z",
+    "datacontenttype": "application/json",
+    "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+    "schemaref": "bloodbank.system.service.failed.v1",
+    "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+    "causationid": null,
+    "producer": "bb53-offline-fixture",
+    "service": "bb53-offline-fixture",
+    "domain": "system",
+    "kind": "event",
+    "actor": {
+      "type": "service",
+      "agent_id": "bb53-fixture"
+    },
+    "data": {
+      "schema_version": 1,
+      "source": {
+        "host": "fixture-host",
+        "boot_id": "11111111-1111-4111-8111-111111111111",
+        "manager": "user",
+        "manager_uid": null
+      },
+      "batch_id": "e7e43c1c-d874-5bea-94b0-a4998d33683a",
+      "mode": "initial",
+      "window": {
+        "start": "2026-11-28T12:00:00Z",
+        "end": "2026-11-28T12:05:00Z"
+      },
+      "count": 1,
+      "observations": [
+        {
+          "source_record_id": "journal:A",
+          "cursor": "cursor:A",
+          "occurred_at": "2026-11-28T12:00:01Z",
+          "unit": null,
+          "cgroup": null,
+          "incident_id": null,
+          "incident_evidence": null,
+          "result": "exit-code",
+          "exit_code": "exited",
+          "exit_status": 1,
+          "signal": null,
+          "nrestarts": null,
+          "observation_id": "a6f12ca3-0f3d-5b4b-93f3-0d2bc76eba26"
+        }
+      ],
+      "coverage": {
+        "basis": "terminal_failed_state_notifications",
+        "journal_gap": false,
+        "gap_reason": null,
+        "cursor_before": null,
+        "cursor_after": "cursor:A",
+        "late_records": 0,
+        "replay_horizon_seconds": 86400,
+        "dedup_retention_seconds": 604800
+      },
+      "context": []
+    },
+    "ordering_key": "service:fixture-host:user:unknown"
+  },
+  "oom": {
+    "specversion": "1.0",
+    "id": "c9a199a6-edd5-540a-b791-60bb02290b95",
+    "source": "urn:33god:test:bb53",
+    "type": "bloodbank.system.service.oom_killed",
+    "subject": "bloodbank.evt.system.service.oom_killed",
+    "time": "2026-11-28T12:05:00Z",
+    "datacontenttype": "application/json",
+    "dataschema": "apicurio://holyfields/bloodbank.system.service.oom_killed/versions/1",
+    "schemaref": "bloodbank.system.service.oom_killed.v1",
+    "correlationid": "3f53dcb7-e8c6-58e2-b048-952531f71b7b",
+    "causationid": null,
+    "producer": "bb53-offline-fixture",
+    "service": "bb53-offline-fixture",
+    "domain": "system",
+    "kind": "event",
+    "actor": {
+      "type": "service",
+      "agent_id": "bb53-fixture"
+    },
+    "data": {
+      "schema_version": 1,
+      "source": {
+        "host": "fixture-host",
+        "boot_id": "11111111-1111-4111-8111-111111111111",
+        "manager": "user",
+        "manager_uid": null
+      },
+      "batch_id": "c9a199a6-edd5-540a-b791-60bb02290b95",
+      "mode": "initial",
+      "window": {
+        "start": "2026-11-28T12:00:00Z",
+        "end": "2026-11-28T12:05:00Z"
+      },
+      "count": 1,
+      "observations": [
+        {
+          "source_record_id": "journal:OOM1",
+          "cursor": "cursor:OOM1",
+          "occurred_at": "2026-11-28T12:00:01Z",
+          "unit": null,
+          "cgroup": null,
+          "incident_id": "incident-1",
+          "incident_evidence": "execution:abc:oom-result",
+          "killer": "kernel",
+          "kill_unit": "kernel_victim",
+          "confirmed": true,
+          "pid": null,
+          "rss_bytes": null,
+          "observation_id": "d798c24f-11e7-5195-a85f-9ce709998f4c"
+        }
+      ],
+      "coverage": {
+        "basis": "confirmed_kill_actions",
+        "journal_gap": false,
+        "gap_reason": null,
+        "cursor_before": null,
+        "cursor_after": "cursor:OOM1",
+        "late_records": 0,
+        "replay_horizon_seconds": 86400,
+        "dedup_retention_seconds": 604800
+      },
+      "context": []
+    },
+    "ordering_key": "service:fixture-host:user:unknown"
+  },
+  "onfailure": {
+    "specversion": "1.0",
+    "id": "14b6f045-9323-5968-a26f-1681355750d9",
+    "source": "urn:33god:test:bb53",
+    "type": "bloodbank.system.service.failed",
+    "subject": "bloodbank.evt.system.service.failed",
+    "time": "2026-11-28T12:05:00Z",
+    "datacontenttype": "application/json",
+    "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+    "schemaref": "bloodbank.system.service.failed.v1",
+    "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+    "causationid": null,
+    "producer": "bb53-offline-fixture",
+    "service": "bb53-offline-fixture",
+    "domain": "system",
+    "kind": "event",
+    "actor": {
+      "type": "service",
+      "agent_id": "bb53-fixture"
+    },
+    "data": {
+      "schema_version": 1,
+      "source": {
+        "host": "fixture-host",
+        "boot_id": "11111111-1111-4111-8111-111111111111",
+        "manager": "user",
+        "manager_uid": null
+      },
+      "batch_id": "14b6f045-9323-5968-a26f-1681355750d9",
+      "mode": "initial",
+      "window": {
+        "start": "2026-11-28T12:00:00Z",
+        "end": "2026-11-28T12:05:00Z"
+      },
+      "count": 1,
+      "observations": [
+        {
+          "source_record_id": "journal:FAIL1",
+          "cursor": "cursor:FAIL1",
+          "occurred_at": "2026-11-28T12:00:01Z",
+          "unit": null,
+          "cgroup": null,
+          "incident_id": "incident-1",
+          "incident_evidence": "execution:abc:oom-result",
+          "result": "exit-code",
+          "exit_code": "exited",
+          "exit_status": 1,
+          "signal": null,
+          "nrestarts": null,
+          "observation_id": "ef516601-15e7-5a8f-b163-a81d53a6cec7"
+        }
+      ],
+      "coverage": {
+        "basis": "terminal_failed_state_notifications",
+        "journal_gap": false,
+        "gap_reason": null,
+        "cursor_before": null,
+        "cursor_after": "cursor:FAIL1",
+        "late_records": 0,
+        "replay_horizon_seconds": 86400,
+        "dedup_retention_seconds": 604800
+      },
+      "context": []
+    },
+    "ordering_key": "service:fixture-host:user:unknown"
+  },
+  "oomd": {
+    "specversion": "1.0",
+    "id": "df589190-fd48-5ca1-b85c-6911ec572832",
+    "source": "urn:33god:test:bb53",
+    "type": "bloodbank.system.service.oom_killed",
+    "subject": "bloodbank.evt.system.service.oom_killed",
+    "time": "2026-11-28T12:05:00Z",
+    "datacontenttype": "application/json",
+    "dataschema": "apicurio://holyfields/bloodbank.system.service.oom_killed/versions/1",
+    "schemaref": "bloodbank.system.service.oom_killed.v1",
+    "correlationid": "3f53dcb7-e8c6-58e2-b048-952531f71b7b",
+    "causationid": null,
+    "producer": "bb53-offline-fixture",
+    "service": "bb53-offline-fixture",
+    "domain": "system",
+    "kind": "event",
+    "actor": {
+      "type": "service",
+      "agent_id": "bb53-fixture"
+    },
+    "data": {
+      "schema_version": 1,
+      "source": {
+        "host": "fixture-host",
+        "boot_id": "11111111-1111-4111-8111-111111111111",
+        "manager": "user",
+        "manager_uid": null
+      },
+      "batch_id": "df589190-fd48-5ca1-b85c-6911ec572832",
+      "mode": "initial",
+      "window": {
+        "start": "2026-11-28T12:00:00Z",
+        "end": "2026-11-28T12:05:00Z"
+      },
+      "count": 1,
+      "observations": [
+        {
+          "source_record_id": "journal:OOMD1",
+          "cursor": "cursor:OOMD1",
+          "occurred_at": "2026-11-28T12:00:01Z",
+          "unit": null,
+          "cgroup": "/user.slice/app.slice/example.service",
+          "incident_id": null,
+          "incident_evidence": null,
+          "killer": "oomd",
+          "kill_unit": "oomd_cgroup",
+          "confirmed": true,
+          "pid": null,
+          "rss_bytes": null,
+          "observation_id": "5e2a5b7f-6f80-5872-ad49-744636a47541"
+        }
+      ],
+      "coverage": {
+        "basis": "confirmed_kill_actions",
+        "journal_gap": false,
+        "gap_reason": null,
+        "cursor_before": null,
+        "cursor_after": "cursor:OOMD1",
+        "late_records": 0,
+        "replay_horizon_seconds": 86400,
+        "dedup_retention_seconds": 604800
+      },
+      "context": []
+    },
+    "ordering_key": "service:fixture-host:user:unknown"
+  },
+  "new_boot_A": {
+    "specversion": "1.0",
+    "id": "ea5a8be5-a8e0-5394-8d4c-72dec425058e",
+    "source": "urn:33god:test:bb53",
+    "type": "bloodbank.system.service.failed",
+    "subject": "bloodbank.evt.system.service.failed",
+    "time": "2026-11-28T12:05:00Z",
+    "datacontenttype": "application/json",
+    "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+    "schemaref": "bloodbank.system.service.failed.v1",
+    "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+    "causationid": null,
+    "producer": "bb53-offline-fixture",
+    "service": "bb53-offline-fixture",
+    "domain": "system",
+    "kind": "event",
+    "actor": {
+      "type": "service",
+      "agent_id": "bb53-fixture"
+    },
+    "data": {
+      "schema_version": 1,
+      "source": {
+        "host": "fixture-host",
+        "boot_id": "22222222-2222-4222-8222-222222222222",
+        "manager": "user",
+        "manager_uid": null
+      },
+      "batch_id": "ea5a8be5-a8e0-5394-8d4c-72dec425058e",
+      "mode": "initial",
+      "window": {
+        "start": "2026-11-28T12:00:00Z",
+        "end": "2026-11-28T12:05:00Z"
+      },
+      "count": 1,
+      "observations": [
+        {
+          "source_record_id": "journal:A",
+          "cursor": "cursor:A",
+          "occurred_at": "2026-11-28T12:00:01Z",
+          "unit": null,
+          "cgroup": null,
+          "incident_id": null,
+          "incident_evidence": null,
+          "result": "exit-code",
+          "exit_code": "exited",
+          "exit_status": 1,
+          "signal": null,
+          "nrestarts": null,
+          "observation_id": "bf3b68e9-5d10-5348-8a8d-17c57b2802e9"
+        }
+      ],
+      "coverage": {
+        "basis": "terminal_failed_state_notifications",
+        "journal_gap": false,
+        "gap_reason": null,
+        "cursor_before": null,
+        "cursor_after": "cursor:A",
+        "late_records": 0,
+        "replay_horizon_seconds": 86400,
+        "dedup_retention_seconds": 604800
+      },
+      "context": []
+    },
+    "ordering_key": "service:fixture-host:user:unknown"
+  },
+  "late_gap": {
+    "specversion": "1.0",
+    "id": "9b06ba80-4593-5cb1-841e-fd0f1b6b33c3",
+    "source": "urn:33god:test:bb53",
+    "type": "bloodbank.system.service.failed",
+    "subject": "bloodbank.evt.system.service.failed",
+    "time": "2026-11-28T13:00:00Z",
+    "datacontenttype": "application/json",
+    "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+    "schemaref": "bloodbank.system.service.failed.v1",
+    "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+    "causationid": null,
+    "producer": "bb53-offline-fixture",
+    "service": "bb53-offline-fixture",
+    "domain": "system",
+    "kind": "event",
+    "actor": {
+      "type": "service",
+      "agent_id": "bb53-fixture"
+    },
+    "data": {
+      "schema_version": 1,
+      "source": {
+        "host": "fixture-host",
+        "boot_id": "11111111-1111-4111-8111-111111111111",
+        "manager": "user",
+        "manager_uid": null
+      },
+      "batch_id": "9b06ba80-4593-5cb1-841e-fd0f1b6b33c3",
+      "mode": "initial",
+      "window": {
+        "start": "2026-11-28T12:00:00Z",
+        "end": "2026-11-28T12:05:00Z"
+      },
+      "count": 1,
+      "observations": [
+        {
+          "source_record_id": "journal:LATE1",
+          "cursor": "cursor:LATE1",
+          "occurred_at": "2026-11-28T12:00:01Z",
+          "unit": null,
+          "cgroup": null,
+          "incident_id": null,
+          "incident_evidence": null,
+          "result": "exit-code",
+          "exit_code": "exited",
+          "exit_status": 1,
+          "signal": null,
+          "nrestarts": null,
+          "observation_id": "d2a45e5e-d9a7-578a-8873-b6e1b511b48b"
+        }
+      ],
+      "coverage": {
+        "basis": "terminal_failed_state_notifications",
+        "journal_gap": true,
+        "gap_reason": "journal-rotation",
+        "cursor_before": null,
+        "cursor_after": "cursor:LATE1",
+        "late_records": 1,
+        "replay_horizon_seconds": 86400,
+        "dedup_retention_seconds": 604800
+      },
+      "context": []
+    },
+    "ordering_key": "service:fixture-host:user:unknown"
+  },
+  "overlapping_AB": {
+    "specversion": "1.0",
+    "id": "a740a141-aba7-5cf6-8ea4-1f511b55d632",
+    "source": "urn:33god:test:bb53",
+    "type": "bloodbank.system.service.failed",
+    "subject": "bloodbank.evt.system.service.failed",
+    "time": "2026-11-28T12:05:00Z",
+    "datacontenttype": "application/json",
+    "dataschema": "apicurio://holyfields/bloodbank.system.service.failed/versions/1",
+    "schemaref": "bloodbank.system.service.failed.v1",
+    "correlationid": "303648cc-e4b1-5c28-a5a2-529ef4fead45",
+    "causationid": null,
+    "producer": "bb53-offline-fixture",
+    "service": "bb53-offline-fixture",
+    "domain": "system",
+    "kind": "event",
+    "actor": {
+      "type": "service",
+      "agent_id": "bb53-fixture"
+    },
+    "data": {
+      "schema_version": 1,
+      "source": {
+        "host": "fixture-host",
+        "boot_id": "11111111-1111-4111-8111-111111111111",
+        "manager": "user",
+        "manager_uid": null
+      },
+      "batch_id": "a740a141-aba7-5cf6-8ea4-1f511b55d632",
+      "mode": "summary",
+      "window": {
+        "start": "2026-11-28T12:00:00Z",
+        "end": "2026-11-28T12:05:00Z"
+      },
+      "count": 2,
+      "observations": [
+        {
+          "source_record_id": "journal:A",
+          "cursor": "cursor:A",
+          "occurred_at": "2026-11-28T12:00:01Z",
+          "unit": null,
+          "cgroup": null,
+          "incident_id": null,
+          "incident_evidence": null,
+          "result": "exit-code",
+          "exit_code": "exited",
+          "exit_status": 1,
+          "signal": null,
+          "nrestarts": null,
+          "observation_id": "a6f12ca3-0f3d-5b4b-93f3-0d2bc76eba26"
+        },
+        {
+          "source_record_id": "journal:B",
+          "cursor": "cursor:B",
+          "occurred_at": "2026-11-28T12:00:02Z",
+          "unit": null,
+          "cgroup": null,
+          "incident_id": null,
+          "incident_evidence": null,
+          "result": "exit-code",
+          "exit_code": "exited",
+          "exit_status": 1,
+          "signal": null,
+          "nrestarts": null,
+          "observation_id": "cb4c5687-1be9-5f0e-aeb5-e979f37adc12"
+        }
+      ],
+      "coverage": {
+        "basis": "terminal_failed_state_notifications",
+        "journal_gap": false,
+        "gap_reason": null,
+        "cursor_before": null,
+        "cursor_after": "cursor:B",
+        "late_records": 0,
+        "replay_horizon_seconds": 86400,
+        "dedup_retention_seconds": 604800
+      },
+      "context": []
+    },
+    "ordering_key": "service:fixture-host:user:unknown"
+  }
+}
