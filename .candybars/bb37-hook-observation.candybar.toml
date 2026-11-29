@@ -1,0 +1,13 @@
+[candybar]
+name = "bb37-hook-observation"
+description = "BB-37 bounded private receipt retention and AC6 evidence gates; not activated"
+schedule = "*/10 * * * *"
+timezone = "UTC"
+enabled = false
+tags = ["ops", "evidence"]
+noise = true
+
+[candybar.runner]
+kind = "exec"
+argv = ["/usr/bin/python3", "-I", ".candybars/bb37-hook-observation/check.py", "run", "--no-release"]
+timeout_s = 90
