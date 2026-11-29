@@ -14,9 +14,10 @@ readback/resume and a real Candybar manual invocation succeeded on 2026-11-29.
 The single job `01a22776-8cbf-7379-8b7b-9987a30209b1` is **enabled**, every ten
 minutes UTC. `enabled = false` in source remains creation-only metadata.
 **AC6 is false**: the defined day ends 2026-11-30T13:22:49.317Z; complete natural
-all-five coverage and a fresh joined graph witness are still unproven. No board
-write, restart, synthetic hook traffic or new window was performed. `AUDIT.md`
-records the exact invocation, retained sample effect, gates and external warnings.
+all-five coverage is still unproven. The first actual scheduled fire also succeeded
+at 14:00 UTC and retained a valid fresh graph witness. No board write, restart,
+synthetic hook traffic or new window was performed. `AUDIT.md` records exact
+invocations, retained sample effects, timestamped gates and external warnings.
 
 ## Interpreter identity and paused-run diagnosis
 
@@ -252,8 +253,9 @@ and the absolute pinned interpreter. Runner argv omits `--no-release` so future
 invocations may release only the bound hold after every gate passes.
 `enabled = false` remains creation metadata, not its current API state.
 No new window, pin edit, binding edit or board mutation was needed. Existing
-raw captures and samples remain private and append-only. The real manual terminal
-success proves executor sampling, not the first scheduled fire or daily AC6.
+raw captures and samples remain private and append-only. The first scheduled
+fire also succeeded (14:00:03–14:00:17 UTC), retaining sample 4 and a fresh graph
+witness. Both actual terminal runs prove executor sampling, not daily AC6.
 
 Read-only live handle: `candybar show 01a22776-8cbf-7379-8b7b-9987a30209b1 -n 5 --json`.
 Use the exact interpreter above for `report`; ambient/system Python intentionally

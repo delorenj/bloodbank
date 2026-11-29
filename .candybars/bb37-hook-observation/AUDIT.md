@@ -248,10 +248,46 @@ unit/loaded-timer and crontab probes found no BB-37 competitors; registry query
 found one enabled BB-37 job. No new timer, cron entry, polling process, duplicate
 schedule, service restart or synthetic hook traffic was created.
 
-**Remaining:** sustained sampling is now scheduled, but this manual terminal
-proof is not a first scheduled-fire claim or AC6 acceptance. Preserve the existing
-window/evidence. At/after **2026-11-30T13:22:49.317Z** measure full-window gates
-with the exact manifest interpreter and `report`; only all gates plus fresh bound
-live guards permit the supported one-label release. Missing natural Codex traffic,
-unresolved invocations or absent graph witness must remain false, not a new empty
-hold/reclassified success. No ticket closure is authorized by this audit.
+**Remaining at the manual-run snapshot:** sustained sampling is now scheduled,
+but manual terminal proof is not a first scheduled-fire claim or AC6 acceptance.
+Preserve the existing window/evidence. At/after **2026-11-30T13:22:49.317Z** measure
+full-window gates with the exact manifest interpreter and `report`; only all gates
+plus fresh bound live guards permit the supported one-label release. Missing
+natural Codex traffic, unresolved invocations or absent graph witness must remain
+false, not a new empty hold/reclassified success. No ticket closure is authorized.
+
+### First scheduled fire — retained while activation audit was published
+
+The existing single Candybar clock fired naturally at 14:00 UTC; no additional
+manual invocation, polling loop or schedule was created to obtain this evidence.
+API readback:
+
+| Field | Observed value |
+| --- | --- |
+| Invocation | `28a861a0-e23e-5469-a723-0b7a4338b3aa` |
+| Trigger / result / exit | scheduled / success / 0 |
+| Started UTC | `2026-11-29T14:00:03.097332+00:00` |
+| Finished UTC | `2026-11-29T14:00:17.825377+00:00` |
+| Runtime | 14,727 ms |
+| New immutable sample | `samples/000004.json` |
+| Sampled UTC | `2026-11-29T14:00:11.659Z` |
+| Settled interval | `[2026-11-29T13:53:13.571Z, 2026-11-29T13:58:11.659Z)` |
+| Target-handler rows / pending invocations | 289 / 409 |
+| Index / invalidation | `invocation_recent` / `[]` |
+
+Read-only post-fire report: **fresh_joined_graph_waybill=true** and
+**zero_handler_binary_missing=true (0)**. The other four gates remain false:
+exact elapsed day, full interval coverage, all in-window invocations terminal,
+and all five proven natural non-test terminal handlers. Joined counts are now
+codegraph-prompt 6, code-review-graph-status 1, code-review-graph-update 52;
+claude-notify/codex-turn-notify still have zero proven natural terminal rows.
+Codex raw terminal count is also zero. **AC6=false**; no release intent/receipt.
+This later valid graph witness does not relabel the earlier absent-witness
+snapshot or erase retained graph timeouts.
+
+The canonical doc fast-forward encountered a newly created unrelated
+`runtime/bb72-activation/activation-result.json` from concurrent work. The older
+whole-status guard consequently reported status/file-set drift. A focused
+byte comparison confirmed **all original 16 WIP paths unchanged**, with that one
+new unrelated path added. It was not read into source, edited, ignored, staged,
+or removed. All activation publication remains scoped to the BB-37 desk.
