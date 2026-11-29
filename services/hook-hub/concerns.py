@@ -160,8 +160,10 @@ def invoke(command: list[str], payload: dict, *, context: bool = False,
     if not binary:
         return outcome("skipped", "handler_binary_missing")
     try:
-        process = subprocess.run([binary, *command[1:]], input=json.dumps(payload),
-                                 capture_output=True, text=True, errors="replace", timeout=timeout,
+        process = subprocess.run([binary, *command[1:]],
+                                 input=json.dumps(payload).encode("utf-8") if child_diagnostics else json.dumps(payload),
+                                 capture_output=True, timeout=timeout,
+                                 **({} if child_diagnostics else {"text": True, "errors": "replace"}),
                                  env=environment or os.environ.copy())
     except subprocess.TimeoutExpired:
         return outcome("failed", "handler_deadline_exceeded", exit_code=1, state="wrapper_deadline")
@@ -189,6 +191,54 @@ def invoke(command: list[str], payload: dict, *, context: bool = False,
     return result("succeeded", "handler_completed", process.stdout if context else "")
 
 
+CANDYSTORE_OUTCOME_MAX_BYTES = 1 << 20
+
+
+def decode_candystore_outcome(raw: bytes | str) -> dict:
+    """Decode the flat private protocol, never diagnostic text or partial JSON."""
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8", errors="strict")
+    if not isinstance(raw, bytes) or len(raw) > CANDYSTORE_OUTCOME_MAX_BYTES:
+        raise ValueError("invalid_candystore_outcome")
+    text = raw.decode("utf-8", errors="strict")
+    # Every supported outcome is a flat string-valued object. Reject nested
+    # containers before json.loads can recurse, ignoring brackets inside strings.
+    depth, quoted, escaped = 0, False, False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > 1:
+                raise ValueError("invalid_candystore_outcome")
+        elif char in "]}":
+            depth -= 1
+
+    def unique_strings(pairs):
+        outcome = {}
+        for key, value in pairs:
+            if key in outcome or not isinstance(value, str):
+                raise ValueError("invalid_candystore_outcome")
+            # JSON escapes can encode lone surrogates even in strictly decoded
+            # UTF-8. Reject them before native-context serialization/printing.
+            key.encode("utf-8", errors="strict")
+            value.encode("utf-8", errors="strict")
+            outcome[key] = value
+        return outcome
+
+    outcome = json.loads(text, object_pairs_hook=unique_strings)
+    if not isinstance(outcome, dict):
+        raise ValueError("invalid_candystore_outcome")
+    return outcome
+
+
 def candystore_outcome(output: dict, cli: str, native: str) -> dict:
     """Accept only the private CLI contract, never stderr or nested hub metadata."""
     meta = output["_hook_hub"]
@@ -202,8 +252,9 @@ def candystore_outcome(output: dict, cli: str, native: str) -> dict:
         return response
 
     try:
-        outcome = json.loads(output["stdout"])
-    except (ValueError, TypeError):
+        outcome = decode_candystore_outcome(output["stdout"])
+    except (ValueError, TypeError, RecursionError):
+        # Keep parser failure local: invoke already captured the real exit.
         outcome = None
     if meta["status"] != "succeeded":
         category = "unknown"

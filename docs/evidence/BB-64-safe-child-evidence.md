@@ -66,6 +66,23 @@ object is an invalid outcome, classified as directly observed
 `skipped/no_project`, `skipped/no_history` and populated `succeeded/context`
 objects remain unchanged.
 
+Objects are decoded as **strict UTF-8**, with no replacement of malformed
+bytes. Every object member name must be unique, and values must be strings;
+nested containers are invalid because this protocol is flat. Parsing accepts at
+most 1 MiB of stdout, including whitespace, and rejects nested containers before
+recursive JSON parsing. Any remaining `RecursionError` is contained at this
+boundary so it cannot erase the already measured returncode. Escaped lone
+surrogates are rejected before native serialization; valid U+FFFD and valid
+Unicode scalar values remain accepted. These checks apply to success, skip and
+failure objects equally. Malformed zero-exit output is failed/
+`malformed_response`; malformed nonzero output is failed/`unknown`, with the
+measured child exit retained in either case and no injected context.
+
+The parse limit is **not** a subprocess buffering limit: the inherited
+`subprocess.run(capture_output=True)` still buffers child stdout/stderr before
+this validation. That independently reported resource risk remains outside this
+bounded decoder repair. No whole-process memory-bound claim is made.
+
 CandyStore's owner must preserve typed information at the exception/validation
 site, not classify its rendered stderr: e.g. connection errors vs client HTTP
 read/deadline timeouts, HTTP server rejection vs request validation, JSON/size
@@ -118,25 +135,61 @@ fixture records. The existing full hook-hub gate has a reproduced baseline
 failure in `CrankKeysGuard.test_alias_unwrapping` (the `33god hermes cron create`
 case); do not weaken it or call the full gate green.
 
-## Verified source results
+## Review repair and source results
 
-The final candidate's disposable runs returned:
+Independent specification and quality reviews of the **prior** candidate
+`91401f9dc130340d5b1f3b8d683152c7c4c19fb4` both returned
+**REQUEST_CHANGES**. Those historical verdicts and complete private reproducer
+logs remain unchanged. They identified embedded invalid UTF-8 accepted as
+context, duplicate JSON categories accepted as precise causes, and deep parsing
+that erased measured child exits. The quality review also reproduced inherited
+lone-surrogate serialization and unbounded subprocess buffering risks.
+
+This revision repairs the narrow decoder issues, including lone-surrogate
+rejection. It adds 46 regressions: both actual native adapter processes and the
+real hub runner/journal path retain measured 23 **and** zero, suppress malformed
+context, and read back exact invocation/handler evidence through the existing
+schema. Committed outbox bytes are compared using SQLite `CAST(envelope AS BLOB)`
+after retry/reopen. Controls accept valid UTF-8 U+FFFD, astral scalar escapes and
+quoted brackets. No old receipt or historical finding is reclassified.
+
+The revised candidate's disposable runs returned:
 
 | Gate | Actual exit | Result |
 | --- | ---: | --- |
-| New child-evidence regressions, explicit read-only real CLI source | 0 | 78 passed |
-| Existing affected context/receipt/observation suites | 0 | 49 passed, 23 subtests passed |
-| Full unchanged hook-hub suite, real CLI boundary enabled | 1 | 438 passed, 1 reproduced baseline failure, 212 subtests passed |
-| Baseline full unchanged hook-hub suite | 1 | 360 passed, the same 1 failure, 212 subtests passed |
-| Schema tree / schema-contract consistency / naming | 0 each | Passed |
-| Hook generated-config drift check / doctor / bootstrap / CLI tests | 0 each | Passed |
-| Old-decoder scratch negative control | 0 | Confirmed old source loses child exit/category while wrapper exit stays zero |
+| Child-evidence regressions, explicit read-only real CLI source | 0 | 124 passed (78 prior + 46 added) |
+| Affected context/concerns/receipt/observation/child suites | 0 | 187 passed, 23 subtests passed |
+| Full unchanged hook-hub suite, final isolated run | 1 | 477 passed, 1 known baseline failure, 7 skipped, 212 subtests passed |
+| Specification review's acceptance-control reproducer, separate scratch copy | 0 | Both adapters reject embedded malformed bytes and duplicate categories |
+| Quality review's deep/surrogate reproducer, separate scratch copy | 0 | Measured child 23/0 retained; wrappers exit zero; no context |
+| Exact prior-candidate negative controls | 0 | Ten adapter/case pairs reproduce old defects and assert repaired behavior |
+| Schema tree / schema-contract consistency / naming / hook drift check | 0 each | Passed |
+| Final source diff whitespace check | 0 | Passed |
 
-These are source/disposable outcomes, not installed or production acceptance.
-All complete gate stdout/stderr, actual exits, commands/cwd, baseline attribution
-and candidate hashes are retained in restricted active-profile scratch for the
-owning PM. No private invocation/session identity or raw diagnostic is included
-in this document.
+The full suite is **not green**: the unchanged
+`CrankKeysGuard.test_alias_unwrapping` failure was previously reproduced on the
+unchanged baseline. That baseline was not rerun for this decoder-only revision.
+The seven unchanged Orca tests skip because their operator adapters are absent
+from the intentionally private test HOME. The existing notifier fixture can
+fetch a public npm package; this full suite is not represented as fully offline.
+No live application credentials were supplied.
+
+All earlier runs are retained, not overwritten: the initial full run also hit
+an AF_UNIX path-length error; shortening only pytest basetemp does not shorten
+fixtures allocated directly from TMPDIR. A subsequent run had contention between
+an enabled observation worker and an existing single-connection broker fixture.
+With short basetemp **and** TMPDIR and explicit disposable observation-publishing
+disablement, the unchanged full suite returned the single baseline failure above.
+No assertion or production setting was weakened to obtain that result.
+
+These are implementation-side source/disposable results, **not independent
+review approval**, installed behavior or production acceptance. Both reviewers
+must recheck the exact new commit/manifest; the old FAIL verdicts are not
+superseded by these gates. The CandyStore typed-producer dependency above still
+blocks genuine typed-classification coverage. Complete gate stdout/stderr,
+actual numeric exits, argv/cwd, historical reviews and candidate hashes remain
+in restricted active-profile scratch for the owning PM; raw diagnostic/private
+fixture records are not published here.
 
 ## Supported owner activation procedure (not executed)
 

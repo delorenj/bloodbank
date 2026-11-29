@@ -90,6 +90,10 @@ def readback(root, result, cli, native):
     handler = mock.Mock(id="candystore-context")
     with mock.patch("hub.run_handler", new=mock.AsyncMock(return_value=result)):
         asyncio.run(server.execute(handler, {"invocation_id": iid}, "session_start", b"{}", 5))
+    return settled_readback(root, store, iid)
+
+
+def settled_readback(root, store, iid):
     restarted = ReceiptStore(store.path)
     detail = restarted.detail(iid)
     assert detail is not None
@@ -104,9 +108,19 @@ def readback(root, result, cli, native):
     assert observed["session_id"] == detail["session_id"]
     assert observed["executions"][0] == execution
     assert execution["handler_id"] == "candystore-context"
+    with sqlite3.connect(store.path) as db:
+        [frozen_bytes] = db.execute(
+            "SELECT CAST(envelope AS BLOB) FROM observation_outbox WHERE sequence=?",
+            (pending["sequence"],),
+        ).fetchone()
     # Reopen/failure/retry must not rewrite committed immutable event bytes.
     restarted.observation_failed(pending["sequence"], "ConnectionError")
     assert ReceiptStore(store.path).pending_observations()[0]["envelope"] == frozen
+    with sqlite3.connect(store.path) as db:
+        assert db.execute(
+            "SELECT CAST(envelope AS BLOB) FROM observation_outbox WHERE sequence=?",
+            (pending["sequence"],),
+        ).fetchone()[0] == frozen_bytes
     assert all(value not in json.dumps(detail) + frozen for value in PRIVATE_VALUES)
     for path in root.glob("receipts.sqlite3*"):
         assert all(value.encode() not in path.read_bytes() for value in PRIVATE_VALUES)
@@ -280,6 +294,113 @@ def test_malformed_zero_exit_protocol_preserves_measured_zero(sandbox, body):
     execution = readback(sandbox, result, "claude", "SessionStart")
     assert execution["status"] == "failed" and result.stdout == ""
     assert execution["child_exit_code"] == 0 and execution["failure_category"] == "malformed_response"
+
+
+@pytest.mark.parametrize("cli,native", [("claude", "SessionStart"), ("hermes", "pre_llm_call")])
+@pytest.mark.parametrize("child_code", [0, 23])
+@pytest.mark.parametrize("body", [
+    b'{"status":"succeeded","context":"' + PRIVATE.encode() + b'-\xff"}',
+    b'{"status":"failed","failure_category":"validation","failure_category":"connection"}',
+    b'{"status":"failed","failure_category":"connection","failure_category":"validation"}',
+    b'{"status":"failed","context":"' + PRIVATE.encode() + b'","status":"succeeded"}',
+    b'{"status":"skipped","reason":"no_project","reason":"no_history"}',
+    b"[" * 20000 + b"]" * 20000,
+    b'{"status":"succeeded","context":"' + PRIVATE.encode() + b'-\\ud800"}',
+    b'{"status":"succeeded","context":"' + PRIVATE.encode() + b'-\\udfff"}',
+    b" " * (1 << 20) + b'{"status":"failed","failure_category":"server"}',
+], ids=["embedded-invalid-utf8", "duplicate-category-forward", "duplicate-category-reverse",
+        "duplicate-status", "duplicate-skip", "deep-20000", "high-surrogate", "low-surrogate",
+        "oversize-protocol"])
+def test_strict_protocol_actual_adapters_and_exact_readback(sandbox, cli, native, child_code, body):
+    binary(sandbox, f"import sys\nsys.stdout.buffer.write({body!r})\n"
+           f"sys.stderr.buffer.write({str(PRIVATE_VALUES).encode()!r})\nsys.exit({child_code})\n")
+    # Check the process boundary itself, including serialization, then execute
+    # the real hub runner/journal path (no mocked child or result mapping).
+    process = adapter(sandbox, cli, native)
+    assert process.returncode == 0 and process.stderr == ""
+    direct = json.loads(process.stdout)
+    category = "unknown" if child_code else "malformed_response"
+    assert direct["stdout"] == ""
+    assert direct["_hook_hub"]["child_exit_code"] == child_code
+    assert direct["_hook_hub"]["child_state"] == "exited"
+    assert direct["_hook_hub"]["status"] == "failed"
+    assert direct["_hook_hub"]["failure_category"] == category
+    assert all(value not in process.stdout for value in PRIVATE_VALUES)
+    store = ReceiptStore(sandbox / "receipts.sqlite3")
+    iid = f"fixture-strict-{cli}"
+    store.claim({"invocation_id": iid, "cli": cli, "native": native, "role": "session_start",
+                 "event_type": None, "session_id": "fixture-native-session",
+                 "identity_kind": "provided", "received_at": now_iso()})
+    store.select(iid, "candystore-context", "sync")
+    server = Server.__new__(Server)
+    server.store = store
+    async def journal(method, *args, **kwargs):
+        return getattr(store, method)(*args, **kwargs)
+    server.journal = journal
+    handler = Handler({"id": "candystore-context", "mode": "sync", "on_native": [native],
+                       "command": [sys.executable, str(HUB / "concerns.py"), "candystore-context"],
+                       "timeout_ms": 6000})
+    req = {"cli": cli, "native": native, "cwd": str(sandbox), "env": {}, "invocation_id": iid}
+    payload = json.dumps({"cwd": str(sandbox), "session_id": "fixture-native-session",
+                          "extra": {"is_first_turn": True}, "prompt": PRIVATE,
+                          "tool_input": {"command": PRIVATE}}).encode()
+    with mock.patch.dict(os.environ, environment(sandbox, cli, native), clear=True):
+        result = asyncio.run(server.execute(handler, req, "session_start", payload, 6))
+    assert result.stdout == result.stderr == "" and result.exit_code == 0
+    execution = settled_readback(sandbox, store, iid)
+    assert execution["status"] == "failed" and execution["exit_code"] == 0
+    assert execution["child_state"] == "exited" and execution["child_exit_code"] == child_code
+    assert execution["failure_category"] == category
+    assert execution["reason"] == ("handler_exit_nonzero" if child_code else "handler_invalid_outcome")
+
+
+@pytest.mark.parametrize("cli,native", [("claude", "SessionStart"), ("hermes", "pre_llm_call")])
+@pytest.mark.parametrize("context", [
+    "valid U+FFFD \ufffd",
+    'brackets [] {} and escaped quotes " \\ stay within context',
+    "valid astral scalar \U0001f600",
+])
+def test_strict_protocol_accepts_valid_unicode_and_quoted_brackets(sandbox, cli, native, context):
+    body = json.dumps({"status": "succeeded", "context": context},
+                      ensure_ascii=context.startswith("valid astral")).encode()
+    binary(sandbox, f"import sys\nsys.stdout.buffer.write({body!r})\n")
+    process = adapter(sandbox, cli, native)
+    assert process.returncode == 0 and process.stderr == ""
+    result = decode_result(process.stdout.encode(), b"", 0)
+    execution = readback(sandbox, result, cli, native)
+    assert execution["status"] == "succeeded" and execution["child_exit_code"] == 0
+    assert execution["failure_category"] is None
+    injected = json.loads(result.stdout)
+    assert (injected["hookSpecificOutput"]["additionalContext"] if cli == "claude" else injected["context"]) == context
+
+
+@pytest.mark.parametrize("child_code", [0, 23])
+def test_parser_recursion_failure_is_local_and_retains_measured_exit(sandbox, child_code):
+    output = concerns.result("failed" if child_code else "succeeded", "handler_exit_nonzero" if child_code else "handler_completed", "{}")
+    output["_hook_hub"].update(child_exit_code=child_code, child_state="exited", failure_category=None)
+    with mock.patch.object(concerns.json, "loads", side_effect=RecursionError(PRIVATE)):
+        response = concerns.candystore_outcome(output, "claude", "SessionStart")
+    assert response["stdout"] == "" and PRIVATE not in json.dumps(response)
+    execution = readback(sandbox, decode_result(json.dumps(response).encode(), b"", 0), "claude", "SessionStart")
+    assert execution["child_exit_code"] == child_code and execution["child_state"] == "exited"
+    assert execution["status"] == "failed" and execution["exit_code"] == 0
+    assert execution["failure_category"] == ("unknown" if child_code else "malformed_response")
+
+
+def test_strict_protocol_parse_limit_is_inclusive():
+    body = b'{"status":"failed","failure_category":"server"}'
+    limit = concerns.CANDYSTORE_OUTCOME_MAX_BYTES
+    exact = b" " * (limit - len(body)) + body
+    assert concerns.decode_candystore_outcome(exact) == {"status": "failed", "failure_category": "server"}
+    with pytest.raises(ValueError):
+        concerns.decode_candystore_outcome(b" " + exact)
+
+
+def test_unrelated_invoke_keeps_legacy_text_decoding(sandbox):
+    path = binary(sandbox, "import sys\nsys.stdout.buffer.write(b'legacy-\\xff')\n")
+    response = concerns.invoke([str(path)], {}, context=True, environment=environment(sandbox))
+    assert response["stdout"] == "legacy-\ufffd" and response["_hook_hub"]["status"] == "succeeded"
+    assert "child_exit_code" not in response["_hook_hub"]
 
 
 def test_journal_and_fact_boundaries_independently_filter_values(sandbox):
