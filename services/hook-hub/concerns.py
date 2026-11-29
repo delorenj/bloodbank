@@ -23,6 +23,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from child_evidence import FAILURE_CATEGORIES
+
 SERVICE_DIR = Path(__file__).resolve().parent
 WRITE_TOOLS = re.compile(r"^(Write|Edit|MultiEdit|apply_patch|write_file|edit_file|replace|replace_in_file|insert_code_at|write|edit|patch|str_replace_editor|write_to_file|replace_file_content|multi_replace_file_content)$", re.I)
 ALIASES = {"skill-reminder": "skill-check-reminder", "merge-forward": "merge-forward-session-rebalance"}
@@ -145,18 +147,33 @@ def executable(name: str) -> str | None:
 
 
 def invoke(command: list[str], payload: dict, *, context: bool = False,
-           timeout: float = 10, environment: dict[str, str] | None = None) -> dict:
+           timeout: float = 10, environment: dict[str, str] | None = None,
+           child_diagnostics: bool = False) -> dict:
+    def outcome(status, reason, stdout="", exit_code=0, *, state="not_started", code=None):
+        output = result(status, reason, stdout, exit_code)
+        if child_diagnostics:
+            output["_hook_hub"].update(child_state=state, child_exit_code=code,
+                                       failure_category="unknown" if status == "failed" else None)
+        return output
+
     binary = executable(command[0])
     if not binary:
-        return result("skipped", "handler_binary_missing")
+        return outcome("skipped", "handler_binary_missing")
     try:
         process = subprocess.run([binary, *command[1:]], input=json.dumps(payload),
-                                 capture_output=True, text=True, timeout=timeout,
+                                 capture_output=True, text=True, errors="replace", timeout=timeout,
                                  env=environment or os.environ.copy())
     except subprocess.TimeoutExpired:
-        return result("failed", "handler_deadline_exceeded", exit_code=1)
+        return outcome("failed", "handler_deadline_exceeded", exit_code=1, state="wrapper_deadline")
     except OSError:
-        return result("failed", "handler_spawn_failed", exit_code=1)
+        return outcome("failed", "handler_spawn_failed", exit_code=1, state="spawn_failed")
+    if child_diagnostics:
+        # Only the measured returncode is exit evidence. Do not trust a child's
+        # nested hub metadata, stderr, or a failure code 2 as native blocking.
+        return outcome("failed" if process.returncode else "succeeded",
+                       "handler_exit_nonzero" if process.returncode else "handler_completed",
+                       process.stdout if context else "", 1 if process.returncode else 0,
+                       state="terminated" if process.returncode < 0 else "exited", code=process.returncode)
     if process.returncode:
         return result("failed", "handler_exit_nonzero", process.stdout if context else "", process.returncode)
     try:
@@ -170,6 +187,42 @@ def invoke(command: list[str], payload: dict, *, context: bool = False,
     if "project-notebook" in " ".join(command) and any(word in process.stderr.lower() for word in ("failed open", "skipped;", "timed out")):
         return result("failed", "notebook_handler_failed_open", exit_code=1)
     return result("succeeded", "handler_completed", process.stdout if context else "")
+
+
+def candystore_outcome(output: dict, cli: str, native: str) -> dict:
+    """Accept only the private CLI contract, never stderr or nested hub metadata."""
+    meta = output["_hook_hub"]
+    evidence = {key: meta[key] for key in ("child_state", "child_exit_code", "failure_category") if key in meta}
+
+    def finish(status, reason, stdout="", category=None):
+        response = result(status, reason, stdout, 1 if status == "failed" else 0)
+        response["_hook_hub"].update(evidence)
+        if evidence:
+            response["_hook_hub"]["failure_category"] = category
+        return response
+
+    try:
+        outcome = json.loads(output["stdout"])
+    except (ValueError, TypeError):
+        outcome = None
+    if meta["status"] != "succeeded":
+        category = "unknown"
+        # Legacy CLI errors have no structured failure. They remain unknown.
+        # Even a valid-looking stderr JSON is never a protocol message.
+        if (meta.get("child_state") == "exited"
+                and isinstance(outcome, dict)
+                and set(outcome) == {"status", "failure_category"}
+                and outcome.get("status") == "failed"
+                and isinstance(outcome.get("failure_category"), str)
+                and outcome["failure_category"] in FAILURE_CATEGORIES):
+            category = outcome["failure_category"]
+        return finish(meta["status"], meta["reason"], category=category if meta["status"] == "failed" else None)
+    if isinstance(outcome, dict):
+        if outcome.get("status") == "skipped" and isinstance(outcome.get("reason"), str) and outcome["reason"] in {"no_project", "no_history"} and set(outcome) == {"status", "reason"}:
+            return finish("skipped", outcome["reason"])
+        if outcome.get("status") == "succeeded" and set(outcome) == {"status", "context"} and isinstance(outcome.get("context"), str) and outcome["context"].strip():
+            return finish("succeeded", "handler_completed", context_output(outcome["context"], cli, native))
+    return finish("failed", "handler_invalid_outcome", category="malformed_response")
 
 
 def file_edits(payload: dict) -> list[tuple[str, str]]:
@@ -329,21 +382,8 @@ def dispatch(concern: str, raw: dict) -> dict:
             pass
         if session_id:
             command.extend(["--exclude-session", session_id])
-        output = invoke(command, payload, context=True, timeout=4.5)
-        if output["_hook_hub"]["status"] != "succeeded":
-            output["stdout"] = ""
-            return output
-        try:
-            outcome = json.loads(output["stdout"])
-            if not isinstance(outcome, dict) or outcome.get("status") not in {"skipped", "succeeded"}:
-                raise ValueError("invalid startup outcome")
-            if outcome["status"] == "skipped" and outcome.get("reason") in {"no_project", "no_history"} and set(outcome) == {"status", "reason"}:
-                return result("skipped", outcome["reason"])
-            if outcome["status"] == "succeeded" and set(outcome) == {"status", "context"} and isinstance(outcome["context"], str) and outcome["context"].strip():
-                return result("succeeded", "handler_completed", context_output(outcome["context"], cli, native))
-        except (ValueError, TypeError):
-            pass
-        return result("failed", "handler_invalid_outcome", exit_code=1)
+        output = invoke(command, payload, context=True, timeout=4.5, child_diagnostics=True)
+        return candystore_outcome(output, cli, native)
     if concern.startswith("hindsight-"):
         from hindsight import dispatch as memory_dispatch
         return memory_dispatch(concern, payload, cli, native)
@@ -457,6 +497,10 @@ def main() -> int:
         output = dispatch(args.concern, raw if isinstance(raw, dict) else {})
     except Exception:
         output = result("failed", "handler_exception", exit_code=1)
+        if args.concern == "candystore-context":
+            output["_hook_hub"].update(child_state="unknown", child_exit_code=None, failure_category="unknown")
+    if args.concern == "candystore-context" and "child_state" not in output["_hook_hub"]:
+        output["_hook_hub"].update(child_state="not_started", child_exit_code=None, failure_category=None)
     print(json.dumps(output, ensure_ascii=False))
     return 0  # The structured result carries failures; the hub fails open.
 

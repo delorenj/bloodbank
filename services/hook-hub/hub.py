@@ -44,6 +44,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from receipts import (SCHEMA_VERSION, ReceiptStore, invocation_identity,
                       native_session_id, now_iso)
+from child_evidence import child_evidence
 from facts import configuration_fingerprint
 from dependencies import missing_dependencies
 from observations import OutboxWorker
@@ -358,6 +359,9 @@ class HandlerResult:
     event_id: str | None = None
     event_type: str | None = None
     publish_status: str | None = None
+    child_exit_code: int | None = None
+    child_state: str | None = None
+    failure_category: str | None = None
 
 
 def decode_result(out: bytes, err: bytes, code: int, *, publisher: bool = False) -> HandlerResult:
@@ -387,6 +391,10 @@ def decode_result(out: bytes, err: bytes, code: int, *, publisher: bool = False)
         result.stdout = value.get("stdout", "") if isinstance(value.get("stdout", ""), str) else ""
         # Only deliberate native blocking (2) is propagated. Other subprocess
         # failures remain fail-open, regardless of the wrapper's metadata.
+        evidence = child_evidence(meta)
+        result.child_exit_code = evidence["child_exit_code"]
+        result.child_state = evidence["child_state"]
+        result.failure_category = evidence["failure_category"]
         if meta.get("exit_code") == 2:
             result.exit_code = 2
     return result
@@ -661,6 +669,8 @@ class Server:
             result = await run_handler(h, req, role, stdin_bytes, budget_s)
             await self.journal("update", iid, h.id, result.status, reason=result.reason,
                                duration_ms=result.duration_ms, exit_code=result.exit_code,
+                               child_exit_code=result.child_exit_code, child_state=result.child_state,
+                               failure_category=result.failure_category,
                                event_id=result.event_id, event_type=result.event_type,
                                publish_status=result.publish_status)
         except asyncio.CancelledError:

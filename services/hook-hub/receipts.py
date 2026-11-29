@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from child_evidence import child_evidence
 from facts import (INVOCATION_TYPE, SNAPSHOT_TYPE, MAX_TIMELINE, HEARTBEAT_KEYS, envelope,
                    expires_at, serialize, snapshot_projection)
 
@@ -157,7 +158,16 @@ class ReceiptStore:
                         if "duplicate column" not in str(exc):
                             raise
             db.execute("CREATE INDEX IF NOT EXISTS outbox_coalesce ON observation_outbox(coalesce_key)")
-            db.execute("PRAGMA user_version = 3")
+            # Nullable additions do not classify or rewrite historical evidence.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(executions)")}
+            for name, kind in (("child_exit_code", "INTEGER"), ("child_state", "TEXT"), ("failure_category", "TEXT")):
+                if name not in columns:
+                    try:
+                        db.execute(f"ALTER TABLE executions ADD COLUMN {name} {kind}")
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc):
+                            raise
+            db.execute("PRAGMA user_version = 4")
             db.execute("INSERT OR IGNORE INTO observation_metadata(key,value) VALUES('hub_id',?)", (str(uuid.uuid4()),))
             self.hub_id = db.execute("SELECT value FROM observation_metadata WHERE key='hub_id'").fetchone()[0]
         self.path.chmod(0o600)
@@ -222,18 +232,23 @@ class ReceiptStore:
     def update(self, iid: str, handler_id: str, status: str, *, reason: str | None = None,
                duration_ms: float | None = None, exit_code: int | None = None,
                event_id: str | None = None, event_type: str | None = None,
-               publish_status: str | None = None) -> None:
+               publish_status: str | None = None, child_exit_code: int | None = None,
+               child_state: str | None = None, failure_category: str | None = None) -> None:
         if status != "started" and status not in TERMINAL:
             raise ValueError("invalid execution status")
+        evidence = child_evidence({"child_exit_code": child_exit_code, "child_state": child_state,
+                                   "failure_category": failure_category})
         at = now_iso()
         with self.connect() as db:
             db.execute("""UPDATE executions SET status=?, reason=?,
                 started_at=CASE WHEN ?='started' THEN ? ELSE started_at END,
                 finished_at=CASE WHEN ?='started' THEN NULL ELSE ? END,
-                duration_ms=?,exit_code=?,event_id=?,event_type=?,publish_status=?
+                duration_ms=?,exit_code=?,event_id=?,event_type=?,publish_status=?,
+                child_exit_code=?,child_state=?,failure_category=?
                 WHERE invocation_id=? AND handler_id=?""",
                 (status, reason, status, at, status, at, duration_ms, exit_code,
-                 event_id, event_type, publish_status, iid, handler_id))
+                 event_id, event_type, publish_status, evidence["child_exit_code"],
+                 evidence["child_state"], evidence["failure_category"], iid, handler_id))
             db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,?,?,?)", (iid, handler_id, status, reason, at))
             self._finish(db, iid, at)
             self._observe(db, iid, at)

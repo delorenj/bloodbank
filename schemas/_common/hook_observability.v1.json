@@ -54,7 +54,22 @@
             "null"
           ]
         },
+        "child_exit_code": {
+          "description": "Measured nested child returncode, independent of the fail-open wrapper exit; null when unavailable. Negative codes denote POSIX signal termination.",
+          "type": ["integer", "null"],
+          "minimum": -255,
+          "maximum": 255
+        },
+        "child_state": {
+          "description": "Observed child boundary, not a cause inferred from duration. Null for legacy/uninstrumented executions.",
+          "enum": [null, "exited", "terminated", "wrapper_deadline", "spawn_failed", "not_started", "unknown"]
+        },
+        "failure_category": {
+          "description": "Allowlisted CLI failure outcome or directly observed malformed outcome. Never derived from stderr; null for successful/skipped or legacy executions.",
+          "enum": [null, "connection", "timeout", "server", "malformed_response", "validation", "unknown"]
+        },
         "exit_code": {
+          "description": "Existing handler wrapper exit/native blocking verdict; not the nested retrieval child exit.",
           "type": [
             "integer",
             "null"
