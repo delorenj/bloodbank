@@ -5,43 +5,44 @@ another one-off missing-binary counter (`belsky-doctrine`). Bloodbank owns recei
 Waybill owns native-turn discovery/capture; Pilot owns ticket access; Candybar is
 the only clock. This desk does not restart anything or generate hook traffic.
 
-**Readiness:** working bounded sampler and acceptance evaluator, not an autonomous
-hold releaser. `enabled = false`; manifest also passes `--no-release`. No API
+**Readiness:** bounded sampler, autonomous native-turn provenance and supported
+one-label hold release are implemented and tested in isolation. `enabled = false`;
+the manifest retains `--no-release` until parent-authorized activation. No API
 registration/resume, board write, or acceptance window was installed in development.
-The focused tests use disposable SQLite and fake px only. See `AUDIT.md`.
+The focused tests use disposable SQLite and private fake executables. See `AUDIT.md`.
 
-## Why automatic hold removal is intentionally unavailable
+## Supported release and its limits
 
-The installed `px label remove BB-37 lifecycle:blocked` performs a fresh-read
-label delta, but has **no expected-revision or commit-time human-absence guard**.
-Pilot `src/commands/label.js:139–161` calls Board edit; `src/plane.js:255–265`
-re-reads, builds the replacement label array, then PATCHes. A human/native writer
-can change state, comment, assignment or labels after any read. The shared
-board-driver lease only coordinates participating agents; it does not fence that
-writer. Pilot's existing protected-PM adapter is refusal-only.
+When all six evidence gates pass, `release_hold` acquires the shared primary
+board-driver lease with one invocation-unique exact owner (120s). Two fresh
+project-scoped ticket reads must agree on the bound hold identity, state,
+assignment and labels/revision. Immediately after the last eligible read it
+verifies the lease and invokes **only** the installed supported delta:
+`px --workspace 33god --board 10d06f8d-c110-4ce5-beaa-0914534b090a label remove BB-37 lifecycle:blocked --json`.
+No close, move, review, assignment, agent dispatch, full-label rewrite or HTTP
+bypass is implemented. False evidence does not acquire a board lease or wake PM.
 
-Consequently `release_hold` checks readiness, acquires the shared primary board
-lease under one invocation-unique exact owner (120s), reads the project-scoped
-ticket twice, validates both, compares snapshots, checks its lease and **refuses
-without sending a mutation**. It reports
-`operator_not_person_needed:px_atomic_label_guard_unavailable`. The lease is
-released in `finally`. No support flag, untrusted row, fake evidence, fallback
-HTTP write or guessed CLI option can override that refusal. This is an operator/
-provider integration gate, **not a question for Jarad**, not `needs-input`, and not
-permission to call readiness delivery. Never close, mark review, change state,
-assign, launch an agent or rewrite labels here.
+Readback must prove the same comment ID/actor/exact body, In Progress/started,
+unassigned, triaged, unarchived/nonterminal, no human/needs-input/review/failed or
+unknown lifecycle hold, and precisely the previous label names/IDs minus blocked.
+Only then does an immutable `released.json` record the effect; later runs stop.
+A pre-write immutable intent permits exact read-only reconciliation after a lost
+response/crash but **never a second write**. Inconclusive readback retains the
+intent, reports refusal, releases its exact lease and neither retries nor rolls
+back another writer's changes.
 
-For eventual integration the *only* proposed effect is Pilot's one-label removal
-of `lifecycle:blocked` on BB-37. Before wiring it, the owning provider must support
-an atomic condition on the exact validated revision/marker, In Progress state,
-unassigned people and human/needs-input/agentfailed/review absence. Then prove a
-concurrent native change refuses and read back the effect. Do not activate this
-source as if that integration already exists. This task does not change Pilot.
+This is ordinary supported Pilot behavior: **not CAS, not atomic human exclusion**.
+The lease coordinates participating agents only; a native human/API writer can
+race between final GET and Pilot's GET/PATCH, or after readback. Detected changes
+refuse/report without a success receipt; undetected native races remain possible.
+No nonexistent provider capability is required or claimed. The parent must
+review this residual risk before enabling release, and re-review this source
+before any landing. Development executes that argv only against private fakes.
 
 ## One invocation and complete-window rules
 
 `check.py` uses stdlib only, no installs, loops, daemons, timers or bus writes.
-An invocation has finite budgets: 90s Candybar timeout; SQLite progress deadline
+An invocation has finite budgets: 180s Candybar timeout; SQLite progress deadline
 12s per snapshot, busy timeout 2s; main range/continuity/overlap each at most
 20,000 rows, combined 20,000; one hour maximum watermark advance; 1,200 immutable
 samples / 128 MiB ledger budget. Budgets refuse, never truncate-and-pass. At the
@@ -79,6 +80,10 @@ Candybar cost until a scheduled invocation exists. Zero LLM tokens are used.
   tampering is not cryptographically authenticated; this protects accidental
   rewrite/reordering, not a malicious owner with filesystem access.
 
+Raw Waybills remain private 0600 in 0700 directories. A local malicious writer
+can forge either original native data or imported Waybill files; this is not
+cryptographic attestation. Unknown collector/native metadata never passes.
+
 Tracked files are source only. Default runtime is ignored `runtime/`, directories
 0700, files 0600; raw Waybill never leaves there. Sample fields are allowlisted
 status/reason/native/CLI/timestamp/exit metadata and hashed identities, not prompts,
@@ -94,14 +99,25 @@ are excluded from natural counts using original safe receipt metadata. The
 all-origin zero-missing-binary check remains conservative and includes them.
 
 An arbitrary unmarked synthetic invocation can have the same CLI/session metadata
-as real traffic. **Absence of a test prefix is not proof of natural use.** Thus
-unattested receipts stay unknown. A trusted observation owner must verify a native
-non-test session outside the raw receipt text and attest the exact CLI, session
-and time range with the command below. The assertion's provenance is retained;
-it is not magically inferred by this desk or imported from Waybill prompt text.
-No auto-attestation, regex on prompts or fixture-to-natural switch exists.
+as real traffic. **Absence of a test prefix is not proof of natural use.** Installed
+Waybill reads the native transcript/rollout. Both transcript and hookhub sources
+must be `ok`, and its prompt must join exactly to a sampled original
+UserPromptSubmit invocation, CLI, session and timestamp (≤5s native write skew).
+Claude requires `promptSource=typed`, `turnOrigin=human`, `entrypoint=cli`,
+`surface=claude-code`, main-thread transcript evidence. Codex requires CLI rollout
+prompt evidence with `turn_trigger=user` and joined `user_message_t`; exec,
+automation, sidechain and unknown origin are excluded. Prompt text, receipt
+reason text and list `turn_source=transcript` alone grant no provenance.
 
-Conservatively supported natural routes are Claude UserPromptSubmit for prompt,
+A valid turn retains a private raw hash, native basis and narrow original
+turn/pre-roll interval, plus **only exact joined invocation+handler identities**.
+Each must join its original hook native/CLI/time and handler status/finish/exit.
+It never attests an entire session/day. Durable native origin is revalidated
+against raw capture and retained rows even after capture freshness expires;
+freshness is separately required for a graph witness. Operator assertion and
+`attest-session` flags were removed. Unknowns remain unknown.
+
+Conservatively supported natural routes are Claude/Codex UserPromptSubmit for prompt,
 SessionStart for graph status, PostToolUse for update, Claude/Codex Notification or
 PermissionRequest for claude-notify, and **Codex Stop** for codex-turn-notify.
 Other routes remain unknown; no fabricated Codex turn can fill the gap.
@@ -114,9 +130,10 @@ All six must be true at once:
 2. Continuous immutable interval coverage reaches end with no invalidation.
 3. Every observed in-window invocation and all target executions are terminal.
 4. Zero `handler_binary_missing` for the five named handlers, all origins.
-5. Each of all five has >0 terminal receipts in explicitly attested native
+5. Each of all five has >0 terminal receipts in machine-verified native
    non-test traffic, with retained finish time.
-6. A **fresh** capture (recorded and turn ended within the last hour), joined by
+6. A **fresh** capture (recorded within the last hour; original turn anywhere in
+   the pinned day, no final-hour traffic requirement), joined by
    original invocation+handler+session+CLI to retained rows, has **all three**
    graph handlers. Every graph span in that capture must be either exact
    `succeeded/handler_completed` with Waybill `ok`, or exact
@@ -131,19 +148,23 @@ separate valid fresh witness. No nearby-log historical reclassification occurs.
 
 ## Read-only Waybill path
 
-Once provenance exists, one pass calls installed `waybill list --cli claude
---limit 12 --json` (15s process bound), selects at most one recent attested native
-transcript turn, then installed `waybill capture --session … --at … --cli claude
---profile public --only hookhub --timeout 5 -o PRIVATE_FILE` (25s whole-process
-bound). All `WAYBILL_*` overrides are removed, output suppressed, process group
-killed on timeout. No `record`, `--deep`, `publish`, transcript reader or session
-lookup reimplementation. Raw public-profile output can contain private text and
-is **still kept 0600 in a 0700 directory**, never committed/published. Captures
-that lack graph status remain failed evidence, not readiness.
+One pass calls installed `waybill list --cli claude|codex --limit 12 --json`
+(8s process bound per CLI), merges those with original sampled prompt PK lookups,
+and rotates **at most three** candidates using an immutable hashed attempt cursor.
+Unseen/least-recently-attempted candidates lead, with missing-handler session
+coverage as a bounded tie-breaker. Incomplete first turns do not stop the pass or
+repeat forever ahead of older candidates. Earlier retained original turns remain
+eligible even if no longer in the recent list; only sampled original prompt PKs
+are recovered, never a new transcript/fleet scanner.
 
-If no safely attested candidate exists it returns the explicit operator evidence
-gate. Manual import validates the same source, time and exact returned span/row
-joins; it is not an alternative to provenance or complete sampling:
+Each uses installed `waybill capture --session … --at … --cli … --profile public
+--only hookhub,transcript --timeout 5 -o PRIVATE_FILE` (18s whole-process bound).
+All `WAYBILL_*` overrides are removed, output suppressed, process group killed on
+timeout. Raw capture and failed validation stay private; file/byte/process and
+attempt budgets refuse rather than truncate/pass. No `record`, `--deep`, `publish`
+or private clock. A valid transcript turn can prove terminal native rows without
+being a passing graph witness; the runner keeps acquiring missing provenance
+even when a graph witness already exists. Manual import applies identical gates:
 
 ```sh
 # All commands from the reviewed owning checkout; examples, not executed setup.
@@ -151,11 +172,9 @@ DESK=.candybars/bb37-hook-observation/check.py
 python3 -I "$DESK" init --hold-actor NATIVE_PM_ACTOR_UUID
 python3 -I "$DESK" hold-comment
 # PM later places EXACT returned text as latest comment, from EXACT actor, and
-# applies its evidence hold. This worker has done neither.
-python3 -I "$DESK" attest-session --cli claude --session REAL_NATIVE_SESSION \
-  --start WINDOW_START_UTC --end SESSION_ATTESTED_END_UTC --verified-native-non-test
-python3 -I "$DESK" attest-session --cli codex --session REAL_CODEX_SESSION \
-  --start SESSION_ATTESTED_START_UTC --end SESSION_ATTESTED_END_UTC --verified-native-non-test
+# applies its evidence hold. Read back and bind that exact native comment ID:
+python3 -I "$DESK" bind-hold --comment-id PM_CREATED_NATIVE_COMMENT_ID
+# This worker did none of that live setup. No provenance assertion is needed.
 python3 -I "$DESK" run --no-release
 python3 -I "$DESK" capture
 python3 -I "$DESK" import-waybill /private/0600/capture.waybill.json
@@ -165,8 +184,11 @@ python3 -I "$DESK" report
 `--runtime` before subcommand selects a distinct private ignored runtime for a
 new reviewed window; do not delete old evidence to turn red into green. The
 printed `BB37_OBSERVATION_HOLD <config_sha256>` binds desk/window/source/policy to
-owner. Future release preflight requires that exact text in the **latest** live
-comment from configured native actor, created after window start, plus live
+owner. Release requires immutable `bind-hold` readback of the exact comment ID,
+actor and full native text/body. Only one anchored `[px-agent:hermes[:session]] `
+prefix is recognized, followed by the entire exact config marker; arbitrary tags,
+other prefixes, appended hold text and a replacement comment ID refuse. The bound
+comment must remain **latest**, created after window start, plus live
 In Progress/started, triaged+blocked, no human/needs-input/review/agentfailed,
 unassigned, unarchived/nonterminal. A newer unrelated comment/hold refuses.
 
@@ -182,6 +204,8 @@ owns any later registration (`-n` scopes only this job), readback and activation
 Do not register/resume while the source is under review; no native clock is
 created. Do not park another empty repeating hold: evidence preserves the exact
 reason for each false gate, no board comments or agent wake are sent on false,
-and provider refusal stays visible. When human-held the runner stops before
+and exact false gates remain visible. When human-held the runner stops before
 sampling, capture or lease. Terminal/state/review/needs-input/assignment changes
-also stop. Successful provider release is **not implemented or claimed**.
+also stop. Only after re-review and parent authorization remove `--no-release`
+and enable/register this one manifest. A disabled manifest is not observation;
+source/fixture proof is not live daily acceptance or a live hold-release receipt.

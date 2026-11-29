@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sqlite3
 import subprocess
@@ -183,22 +184,37 @@ def hold_text(config):
     return "BB37_OBSERVATION_HOLD " + digest(config)
 
 
-def eligible(ticket, config):
+def hold_comment(ticket, config):
+    comments = ticket.get("comments")
+    require(isinstance(comments, list) and comments, "hold_comment_absent")
+    latest = max(comments, key=lambda c: (stamp(c["created_at"]), c.get("id", "")))
+    text = latest.get("text")
+    require(isinstance(text, str), "hold_owner_or_marker_changed")
+    # Pilot's single leading native stamp only. No arbitrary tag/HTML stripping,
+    # substring match, trailing whitespace or appended hold can authorize a write.
+    body = re.sub(r"\A\[px-agent:hermes(?::[A-Za-z0-9_.-]{1,48})?\] ", "", text, count=1)
+    require(body == hold_text(config) and latest.get("actor_id") == config["hold_actor"]
+            and isinstance(latest.get("id"), str) and latest["id"], "hold_owner_or_marker_changed")
+    require(stamp(latest["created_at"]) >= stamp(config["start"]), "stale_hold_comment")
+    return {k: latest.get(k) for k in ("id", "actor_id", "text", "created_at", "comment_html")}
+
+
+def eligible(ticket, config, *, blocked=True):
+    require(ticket.get("ref") == "BB-37" and ticket.get("project") == BOARD
+            and ticket.get("sequence_id") == 37 and ticket.get("id"), "ticket_route_mismatch")
     names = set(ticket.get("label_names", []))
     require(not human(ticket), "human_hold")
     require(ticket.get("state_name") == "In Progress" and ticket.get("state_group") == "started"
             and not ticket.get("completed_at") and not ticket.get("archived_at")
             and not ticket.get("deleted_at") and ticket.get("is_draft") is False, "ticket_state_changed")
-    require({"lifecycle:triaged", "lifecycle:blocked"} <= names, "evidence_hold_absent")
+    require("lifecycle:triaged" in names and ("lifecycle:blocked" in names) == blocked, "evidence_hold_absent")
     require(not (names & {"lifecycle:needs-input", "lifecycle:review", "agent:failed", "agentfailed",
                           "lifecycle:agentfailed", "lifecycle:agent-failed"}), "protected_label")
+    # Unknown lifecycle labels may be another hold, not ours to interpret.
+    require(not any(n.startswith("lifecycle:") and n not in {"lifecycle:triaged", "lifecycle:blocked"}
+                    for n in names), "other_lifecycle_label")
     require(ticket.get("assignees") == [], "assignment_changed")
-    comments = ticket.get("comments")
-    require(isinstance(comments, list) and comments, "hold_comment_absent")
-    latest = max(comments, key=lambda c: stamp(c["created_at"]))
-    require(latest.get("text") == hold_text(config) and latest.get("actor_id") == config["hold_actor"],
-            "hold_owner_or_marker_changed")
-    require(stamp(latest["created_at"]) >= stamp(config["start"]), "stale_hold_comment")
+    return hold_comment(ticket, config)
 
 
 @contextmanager
@@ -265,7 +281,7 @@ def initialize(runtime, db_path, hold_actor, *, source_pin=None, start=None):
                   "anchor": high[0], "anchor_id": identity(high[1]),
                   "desk_code": code_hash(), "python": sys.version.split()[0],
                   "sqlite": sqlite3.sqlite_version, "settle_s": SETTLE_S,
-                  "provenance_policy": "explicit-native-session-attestation-v1"}
+                  "provenance_policy": "waybill-native-turn-exact-receipt-joins-v2"}
     immutable(runtime / "config.json", config)
     return config
 
@@ -419,41 +435,7 @@ def sample_once(runtime, config, *, at=None, source_pin=None):
     return sample
 
 
-def attest(runtime, config, cli, session, start, end):
-    require(isinstance(session, str) and 0 < len(session) <= 256 and
-            not session.lower().startswith(FIXTURE_PREFIXES) and cli in {"claude", "codex"}, "invalid_attestation")
-    require(stamp(config["start"]) <= stamp(start) < stamp(end) <= stamp(config["end"]), "attestation_outside_window")
-    value = {"config": digest(config), "cli": cli, "session": identity(session), "start": iso(stamp(start)),
-             "end": iso(stamp(end)), "basis": "operator_verified_native_non_test_session",
-             "recorded_at": iso(now())}
-    immutable(runtime / "provenance" / f"{digest(value)}.json", value)
-    return value
-
-
-def attestations(runtime, config):
-    paths = list((runtime / "provenance").glob("*.json"))
-    require(len(paths) <= 200, "provenance_budget")
-    result = [read_json(p) for p in paths]
-    require(all(p.get("config") == digest(config) and p.get("basis") ==
-                "operator_verified_native_non_test_session" for p in result), "provenance_config_mismatch")
-    return result
-
-
-def natural(row, provenance):
-    native_handler = {
-        "codegraph-prompt": {("claude", "UserPromptSubmit")},
-        "code-review-graph-status": {("claude", "SessionStart")},
-        "code-review-graph-update": {("claude", "PostToolUse")},
-        "claude-notify": {("claude", "Notification"), ("claude", "PermissionRequest"),
-                          ("codex", "Notification"), ("codex", "PermissionRequest")},
-        "codex-turn-notify": {("codex", "Stop")},
-    }
-    return (not row["fixture"] and (row["cli"], row["native"]) in native_handler[row["handler"]] and
-            any(p["session"] == row["session"] and p["cli"] == row["cli"] and
-                p["start"] <= row["received_at"] < p["end"] for p in provenance))
-
-
-def validate_waybill(value, config, state, provenance, at):
+def capture_header(value, config, at):
     require(value.get("format") == "33god.waybill" and value.get("version") == 1, "waybill_format")
     recorder = value.get("recorder", {})
     require(recorder.get("name") == "waybill" and recorder.get("mode") == "capture", "waybill_not_capture")
@@ -461,45 +443,144 @@ def validate_waybill(value, config, state, provenance, at):
             "waybill_version_absent")
     recorded = stamp(value["recorded_at"])
     require(timedelta(0) <= at - recorded <= timedelta(hours=1), "waybill_not_fresh")
-    clock = value["clock"]
-    t0, t_end = stamp(clock["t0"]), stamp(clock["t_end"])
+    t0, t_end = stamp(value["clock"]["t0"]), stamp(value["clock"]["t_end"])
     require(stamp(config["start"]) <= t0 <= t_end <= recorded + timedelta(seconds=5), "waybill_clock")
     require(t0 < stamp(config["end"]) and recorded >= stamp(config["start"]), "waybill_window")
-    require(timedelta(0) <= recorded - t_end <= timedelta(hours=1), "waybill_old_turn")
-    sources = [s for s in value["sources"] if s.get("id") == "hookhub"]
-    require(len(sources) == 1 and sources[0].get("status") == "ok" and
-            sources[0].get("error") is None, "waybill_hookhub_unavailable")
+    for name in ("hookhub", "transcript"):
+        sources = [s for s in value["sources"] if s.get("id") == name]
+        require(len(sources) == 1 and sources[0].get("status") == "ok" and
+                sources[0].get("error") is None, "waybill_" + name + "_unavailable")
+    return recorded, t0, t_end
+
+
+def joined_row(span, value, state):
+    require(span.get("component") == "hook-hub" and "hookhub" in span.get("evidence", []), "waybill_span_source")
+    attrs, refs = span["attrs"], span["refs"]
+    row = state["rows"].get((identity(refs.get("invocation_id")), span["name"]))
+    require(row is not None, "waybill_receipt_join_missing")
+    if row is None:
+        raise Refusal("waybill_receipt_join_missing")
+    require(row["session"] == identity(value["origin"].get("session_id")) and
+            row["cli"] == value["origin"].get("cli") and not row["fixture"], "waybill_receipt_join_missing")
+    require(refs.get("handler_id") == row["handler"] and attrs.get("receipt_status") == row["status"]
+            and attrs.get("finished_at") == row["finished_at"] and attrs.get("exit_code") == row["wrapper_exit"]
+            and attrs.get("selected_at") is not None, "waybill_receipt_mismatch")
+    hooks = [h for h in value["spans"] if h.get("kind") == "hook" and h.get("component") == "hook-hub"
+             and "hookhub" in h.get("evidence", []) and h.get("refs", {}).get("invocation_id") == refs["invocation_id"]]
+    require(len(hooks) == 1, "waybill_hook_join_missing")
+    hook = hooks[0]["attrs"]
+    require(hook.get("native") == row["native"] and hook.get("cli") == row["cli"] and
+            hook.get("at") == row["received_at"] and not hook.get("synthetic"), "waybill_hook_mismatch")
+    return row
+
+
+def native_provenance(value, config, state, at):
+    recorded, t0, t_end = capture_header(value, config, at)
     origin = value["origin"]
-    session = identity(origin.get("session_id"))
-    cli = origin.get("cli")
-    require(any(p["session"] == session and p["cli"] == cli for p in provenance), "waybill_provenance_unverified")
+    session, cli = origin.get("session_id"), origin.get("cli")
+    require(isinstance(session, str) and 0 < len(session) <= 256 and
+            not session.lower().startswith(FIXTURE_PREFIXES) and cli in {"claude", "codex"}, "native_origin_unknown")
+    prompts = [s for s in value["spans"] if s.get("kind") == "prompt"]
+    require(len(prompts) == 1 and "transcript" in prompts[0].get("evidence", []), "native_prompt_not_transcript")
+    prompt = prompts[0]
+    attrs = prompt["attrs"]
+    require(not any(attrs.get(k) for k in ("subagent", "agent_id", "isSidechain", "sidechain", "automation")),
+            "native_automation_or_sidechain")
+    if cli == "claude":
+        require(prompt.get("component") == "ext:claude-code" and
+                all(attrs.get(k) == v for k, v in {"promptSource": "typed", "turnOrigin": "human",
+                    "entrypoint": "cli", "surface": "claude-code"}.items()), "native_claude_origin_unknown")
+        basis = "waybill_claude_typed_human_transcript"
+    else:
+        require(prompt.get("component") == "ext:codex-cli" and attrs.get("surface") == "codex-cli"
+                and attrs.get("turn_trigger") == "user" and type(attrs.get("user_message_t")) in (int, float),
+                "native_codex_origin_unknown")
+        basis = "waybill_codex_user_rollout"
+    offset = prompt.get("t0")
+    require(type(offset) in (int, float) and 0 <= offset <= (t_end - t0).total_seconds() * 1000,
+            "native_prompt_clock")
+    prompt_at = t0 + timedelta(milliseconds=offset)
+    if cli == "codex":
+        require(abs(attrs["user_message_t"] - prompt_at.timestamp() * 1000) <= 5000, "native_prompt_clock")
+    prompt_iid = identity(prompt.get("refs", {}).get("invocation_id"))
+    rows = []
+    for span in value["spans"]:
+        if span.get("kind") != "handler" or span.get("name") not in HANDLERS:
+            continue
+        # Nonterminal work can be recaptured later; never pin a mutable pending
+        # row into durable natural provenance.
+        if span.get("attrs", {}).get("receipt_status") not in TERMINAL:
+            continue
+        row = joined_row(span, value, state)
+        require(row["finished_at"] and stamp(row["received_at"]) <= stamp(row["finished_at"]) <= recorded,
+                "native_terminal_clock")
+        received = stamp(row["received_at"])
+        # SessionStart may precede this exact typed turn by Waybill's 30s pre-roll.
+        if not (max(stamp(config["start"]), t0 - timedelta(seconds=30)) <= received <=
+                min(t_end, stamp(config["end"]) - timedelta(milliseconds=1))):
+            continue
+        rows.append(row)
+    prompt_rows = [r for r in rows if r["invocation"] == prompt_iid and r["handler"] == "codegraph-prompt"
+                   and r["native"] == "UserPromptSubmit"]
+    require(len(prompt_rows) == 1 and abs((stamp(prompt_rows[0]["received_at"]) - prompt_at).total_seconds()) <= 5,
+            "native_prompt_receipt_join_missing")
+    return {"config": digest(config), "session": identity(session), "cli": cli, "basis": basis,
+            "start": iso(max(stamp(config["start"]), t0 - timedelta(seconds=30))),
+            "end": iso(min(t_end, stamp(config["end"]))), "recorded_at": iso(recorded),
+            "raw_sha256": digest(canonical(value)),
+            "rows": sorted([[r["invocation"], r["handler"]] for r in rows])}
+
+
+def attestations(runtime, config):
+    """Derive durable exact native-turn provenance; no operator assertions."""
+    paths = list((runtime / "provenance").glob("*.json"))
+    require(len(paths) <= MAX_FILES, "provenance_budget")
+    result = []
+    state = view(config, load_samples(runtime, config))
+    for path in paths:
+        proof = read_json(path)
+        raw = read_json(runtime / "waybills" / f"{proof['raw_sha256']}.waybill.json")
+        # Natural origin remains durable; freshness is independently required for
+        # the graph witness. Never extend one verified turn to the entire session.
+        check = native_provenance(raw, config, state, stamp(raw["recorded_at"]))
+        require(proof == check, "provenance_changed")
+        result.append(proof)
+    return result
+
+
+def natural(row, provenance):
+    native_handler = {
+        "codegraph-prompt": {("claude", "UserPromptSubmit"), ("codex", "UserPromptSubmit")},
+        "code-review-graph-status": {("claude", "SessionStart"), ("codex", "SessionStart")},
+        "code-review-graph-update": {("claude", "PostToolUse"), ("codex", "PostToolUse")},
+        "claude-notify": {("claude", "Notification"), ("claude", "PermissionRequest"),
+                          ("codex", "Notification"), ("codex", "PermissionRequest")},
+        "codex-turn-notify": {("codex", "Stop")},
+    }
+    return (not row["fixture"] and (row["cli"], row["native"]) in native_handler[row["handler"]] and
+            any(p["session"] == row["session"] and p["cli"] == row["cli"] and
+                [row["invocation"], row["handler"]] in p["rows"] for p in provenance))
+
+
+def validate_waybill(value, config, state, provenance, at):
+    recorded, t0, t_end = capture_header(value, config, at)
     spans = [s for s in value["spans"] if s.get("kind") == "handler" and s.get("name") in GRAPH]
     require({s["name"] for s in spans} == set(GRAPH), "waybill_graph_coverage_missing")
     evidence = []
     for span in spans:
-        require(span.get("component") == "hook-hub" and "hookhub" in span.get("evidence", []), "waybill_span_source")
-        attrs, refs = span["attrs"], span["refs"]
-        key = (identity(refs.get("invocation_id")), span["name"])
-        row = state["rows"].get(key)
-        if row is None:
-            raise Refusal("waybill_receipt_join_missing")
-        require(row["session"] == session and row["cli"] == cli and
-                natural(row, provenance), "waybill_receipt_join_missing")
-        require(refs.get("handler_id") == row["handler"] and attrs.get("receipt_status") == row["status"]
-                and attrs.get("finished_at") == row["finished_at"] and attrs.get("exit_code") == row["wrapper_exit"]
-                and attrs.get("selected_at") is not None, "waybill_receipt_mismatch")
-        require(stamp(row["finished_at"]) <= recorded and
+        row = joined_row(span, value, state)
+        require(natural(row, provenance), "waybill_provenance_unverified")
+        require(row["finished_at"] and stamp(row["finished_at"]) <= recorded and
                 t0 - timedelta(seconds=30) <= stamp(row["received_at"]) <= t_end, "waybill_receipt_clock")
         ok = (row["status"], row["reason"], span.get("status"), span.get("reason"))
         require(ok in {("succeeded", "handler_completed", "ok", "handler_completed"),
                        ("skipped", "repository_not_indexed", "skipped", "repository_not_indexed")},
                 "waybill_graph_not_success_or_legitimate_skip")
-        # Wrapper zero alone is NEVER promoted to a native child success claim.
         evidence.append({"invocation": row["invocation"], "handler": row["handler"],
                          "status": row["status"], "reason": row["reason"], "finished_at": row["finished_at"]})
     return {"config": digest(config), "recorded_at": iso(recorded), "clock": {"t0": iso(t0), "t_end": iso(t_end)},
-            "raw_sha256": digest(canonical(value)), "waybill_version": recorder["version"],
-            "graph": evidence, "provenance": "explicit_native_session_attestation"}
+            "raw_sha256": digest(canonical(value)), "waybill_version": value["recorder"]["version"],
+            "graph": evidence, "provenance": "native_transcript_exact_receipt_joins"}
 
 
 def import_waybill(runtime, config, path):
@@ -507,52 +588,103 @@ def import_waybill(runtime, config, path):
     require(path.parent.stat().st_mode & 0o077 == 0, "waybill_directory_must_be_private_0700")
     value = read_json(path)
     state = view(config, load_samples(runtime, config))
-    result = validate_waybill(value, config, state, attestations(runtime, config), now())
-    # Keep the full source private, even a public-profile capture. Never publish it.
-    raw = runtime / "waybills" / f"{result['raw_sha256']}.waybill.json"
+    provenance = native_provenance(value, config, state, now())
+    raw = runtime / "waybills" / f"{provenance['raw_sha256']}.waybill.json"
     if not raw.exists():
         immutable(raw, value)
-    proof = runtime / "witnesses" / f"{digest(result)}.json"
+    proof = runtime / "provenance" / f"{digest(provenance)}.json"
     if not proof.exists():
-        immutable(proof, result)
+        immutable(proof, provenance)
+    # A valid typed/rollout turn can prove some handlers without being a graph
+    # witness (e.g. a Codex Stop). Keep that provenance even if graph is absent.
+    result = validate_waybill(value, config, state, [provenance], now())
+    witness = runtime / "witnesses" / f"{digest(result)}.json"
+    if not witness.exists():
+        immutable(witness, result)
     return result
 
 
 def capture_candidate(runtime, config, px=None):
-    # Native turn discovery belongs to Waybill, not a new transcript/session scanner.
-    # Refuse disk growth as well as per-file size; failed captures stay private
-    # evidence, but cannot accumulate indefinitely under a future schedule.
     private_dir(runtime / "waybills")
     captures = list((runtime / "waybills").glob("*.json"))
-    require(len(captures) < 200 and sum(p.stat().st_size for p in captures) < MAX_LEDGER_BYTES,
+    require(len(captures) < MAX_FILES and sum(p.stat().st_size for p in captures) < MAX_LEDGER_BYTES,
             "private_capture_budget")
-    env = dict(os.environ)
-    for key in list(env):
-        if key.startswith("WAYBILL_"):
-            env.pop(key)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("WAYBILL_")}
     exe = str(Path.home() / ".local/bin/waybill")
-    candidates = json.loads(command([exe, "list", "--cli", "claude", "--limit", "12", "--json"], env=env, timeout=15))
-    require(isinstance(candidates, list) and len(candidates) <= 12, "candidate_budget")
+    candidates = []
+    for cli in ("claude", "codex"):
+        found = json.loads(command([exe, "list", "--cli", cli, "--limit", "12", "--json"], env=env, timeout=8))
+        require(isinstance(found, list) and len(found) <= 12, "candidate_budget")
+        candidates.extend(c for c in found if c.get("turn_source") == "transcript" and c.get("cli") == cli)
+    state = view(config, load_samples(runtime, config))
+    # List is recent-only. Recover only already sampled prompt identities by
+    # integer PK so an earlier in-window turn cannot disappear behind new load.
+    with source_db(Path(config["journal_path"])) as db:
+        for row in state["rows"].values():
+            if row["handler"] != "codegraph-prompt" or row["fixture"]:
+                continue
+            inv = db.execute(f"SELECT {INV_COLUMNS} FROM invocations WHERE rowid=?", (row["rowid"],)).fetchone()
+            if inv and identity(inv["invocation_id"]) == row["invocation"]:
+                candidates.append(dict(inv))
+    unique = {}
+    for c in candidates:
+        sid, cli = c.get("session_id"), c.get("cli")
+        if (not isinstance(sid, str) or sid.lower().startswith(FIXTURE_PREFIXES) or cli not in {"claude", "codex"}
+                or c.get("invocation_id") in FIXTURE_IDS):
+            continue
+        timestamp = stamp(c["received_at"])
+        key = digest([cli, sid, iso(timestamp)])
+        if (config["start"] <= iso(timestamp) < config["end"] and
+                now() - timestamp >= timedelta(seconds=SETTLE_S)):
+            unique[key] = {"session_id": sid, "cli": cli, "received_at": iso(timestamp)}
+    attempts = sorted((runtime / "attempts").glob("*.json"))
+    require(len(attempts) < MAX_FILES, "attempt_budget")
+    history = {}
+    for path in attempts:
+        require(read_json(path)["config"] == digest(config), "attempt_config_mismatch")
+        for item in read_json(path)["attempts"]:
+            history[item["candidate"]] = item
+    # Oldest attempted first; unseen turns lead. This persistent cursor is
+    # bounded to three candidates, including rejected ones, per invocation.
     provenance = attestations(runtime, config)
-    for candidate in candidates:
-        if (candidate.get("turn_source") != "transcript" or candidate.get("cli") != "claude" or
-                not isinstance(candidate.get("session_id"), str)):
-            continue
-        timestamp = stamp(candidate["received_at"])
-        if not (stamp(config["start"]) <= timestamp < stamp(config["end"]) and
-                timedelta(seconds=SETTLE_S) <= now() - timestamp <= timedelta(hours=1)):
-            continue
-        if not any(p["session"] == identity(candidate["session_id"]) and p["start"] <= iso(timestamp) < p["end"]
-                   and p["cli"] == "claude" for p in provenance):
-            continue
+    needed = {h for h in HANDLERS if not any(natural(r, provenance) and r["status"] in TERMINAL
+                                           for r in state["rows"].values() if r["handler"] == h)}
+    by_session = {}
+    for row in state["rows"].values():
+        by_session.setdefault(row["session"], set()).add(row["handler"])
+    priorities = {key: -len(needed & by_session.get(identity(c["session_id"]), set()))
+                  for key, c in unique.items()}
+    ordered = sorted(unique, key=lambda k: (history.get(k, {}).get("at", ""), priorities[k],
+                                            unique[k]["received_at"], k))
+    outcomes = []
+    witness = False
+    for key in ordered[:3]:
+        files = list((runtime / "waybills").glob("*.json"))
+        require(len(files) + 2 <= MAX_FILES and sum(p.stat().st_size for p in files) + 2 * MAX_FILE_BYTES <= MAX_LEDGER_BYTES,
+                "private_capture_budget")
+        c = unique[key]
         path = runtime / "waybills" / f"capture-{uuid.uuid4().hex}.waybill.json"
-        private_dir(path.parent)
-        command([exe, "capture", "--session", candidate["session_id"], "--at", iso(timestamp),
-                 "--cli", "claude", "--profile", "public", "--only", "hookhub", "--timeout", "5",
-                 "-o", str(path)], env=env, timeout=25)
-        path.chmod(0o600)
-        return import_waybill(runtime, config, path)
-    raise Refusal("operator_evidence_needed_no_attested_native_candidate")
+        outcome = "validated"
+        try:
+            command([exe, "capture", "--session", c["session_id"], "--at", c["received_at"],
+                     "--cli", c["cli"], "--profile", "public", "--only", "hookhub,transcript", "--timeout", "5",
+                     "-o", str(path)], env=env, timeout=18)
+            path.chmod(0o600)
+            value = read_json(path)
+            require(value.get("origin", {}).get("session_id") == c["session_id"] and
+                    value.get("origin", {}).get("cli") == c["cli"], "native_candidate_mismatch")
+            prompts = [s for s in value.get("spans", []) if s.get("kind") == "prompt"]
+            require(len(prompts) == 1, "native_candidate_mismatch")
+            row = state["rows"].get((identity(prompts[0].get("refs", {}).get("invocation_id")), "codegraph-prompt"))
+            require(row is not None and row["received_at"] == c["received_at"], "native_candidate_mismatch")
+            import_waybill(runtime, config, path)
+            witness = True
+        except (Refusal, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+            outcome = str(error) if isinstance(error, Refusal) else type(error).__name__
+        outcomes.append({"candidate": key, "at": iso(now()), "result": outcome})
+    if outcomes:
+        immutable(runtime / "attempts" / f"{len(attempts)+1:06d}.json", {"attempts": outcomes, "config": digest(config)})
+    return {"attempted": len(outcomes), "graph_witness": witness, "outcomes": [o["result"] for o in outcomes]}
 
 
 def report(runtime, config, at=None):
@@ -574,7 +706,7 @@ def report(runtime, config, at=None):
             real[row["handler"]] += 1
     witness = False
     paths = list((runtime / "witnesses").glob("*.json"))
-    require(len(paths) <= 200, "witness_budget")
+    require(len(paths) <= MAX_FILES, "witness_budget")
     for path in paths:
         proof = read_json(path)
         raw = runtime / "waybills" / f"{proof['raw_sha256']}.waybill.json"
@@ -594,34 +726,89 @@ def report(runtime, config, at=None):
             "config_sha256": digest(config), "gates": gates, "ac6_ready": all(gates.values()),
             "counts": {h: dict(c) for h, c in counts.items()}, "attested_native_terminal": dict(real),
             "invalid": sorted(set(state["invalid"])), "missing_binary": missing,
-            "provenance": "unattested_receipts_remain_unknown_not_natural",
+            "provenance": "unjoined_receipts_remain_unknown_not_natural",
             "release": "not_attempted",
-            "release_capability": "unavailable_no_atomic_revision_human_absence_guard"}
+            "release_capability": "supported_px_single_label_delta_not_atomic"}
+
+
+def bind_hold(runtime, config, px, comment_id):
+    comment = eligible(px.show(), config)
+    require(comment["id"] == comment_id, "hold_comment_identity_changed")
+    value = {"config": digest(config), "comment_sha256": digest(comment)}
+    immutable(runtime / "hold-binding.json", value)
+    return {"bound": True, "config": digest(config), "comment_sha256": digest(comment)}
+
+
+def release_snapshot(ticket, config, *, blocked=True):
+    comment = eligible(ticket, config, blocked=blocked)
+    require(isinstance(ticket.get("labels"), list) and len(ticket["labels"]) == len(ticket["label_names"])
+            and all(isinstance(v, str) for v in ticket["labels"]), "label_ids_unavailable")
+    mapping = dict(zip(ticket["label_names"], ticket["labels"]))
+    require(len(mapping) == len(ticket["labels"]) and len(set(ticket["labels"])) == len(ticket["labels"]),
+            "duplicate_label_identity")
+    return {"ticket": ticket["id"], "state": ticket.get("state"), "assignees": ticket["assignees"],
+            "labels": sorted(ticket["label_names"]), "label_ids": sorted(ticket["labels"]),
+            "blocked_id": mapping.get("lifecycle:blocked"), "hold_comment_sha256": digest(comment)}
+
+
+def verify_release(ticket, config, before):
+    after = release_snapshot(ticket, config, blocked=False)
+    require(after["ticket"] == before["ticket"] and after["state"] == before["state"]
+            and after["assignees"] == before["assignees"]
+            and after["hold_comment_sha256"] == before["hold_comment_sha256"], "release_readback_guard_changed")
+    require(after["labels"] == sorted(n for n in before["labels"] if n != "lifecycle:blocked") and
+            after["label_ids"] == sorted(i for i in before["label_ids"] if i != before["blocked_id"]) and
+            len(before["label_ids"]) - len(after["label_ids"]) == 1, "release_readback_labels_changed")
+    return after
 
 
 def release_hold(runtime, config, px, readiness):
     if not readiness["ac6_ready"]:
         return "evidence_not_ready"
+    if (runtime / "released.json").exists():
+        return "already_released"
+    binding = read_json(runtime / "hold-binding.json")
+    require(binding.get("config") == digest(config), "hold_binding_config_changed")
     owner = "candybar:bb37-hook-observation:" + uuid.uuid4().hex
     lease_script = ROOT / "agents/hermes/pm/.scripts/board-lease.py"
-    # Resolve the shared primary runtime through git-common-dir, never create a
-    # second worktree-local board lease.
     common = Path(command(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).decode().strip())
     lock = common.parent / "agents/hermes/pm/runtime/wip-driver.lock"
     lease = [sys.executable, "-I", str(lease_script)]
     command([*lease, "acquire", str(lock), owner, "--ttl", "120"], timeout=5)
     try:
-        first = px.show()
-        eligible(first, config)
-        second = px.show()
-        eligible(second, config)
-        require(first == second, "concurrent_ticket_change")
+        intent_path = runtime / "release-intent.json"
+        if intent_path.exists():
+            # A crash/lost response never authorizes a second write. Only exact
+            # readback of the already intended one-label effect may reconcile it.
+            intent = read_json(intent_path)
+            require(intent["config"] == digest(config) and
+                    intent["before"]["hold_comment_sha256"] == binding["comment_sha256"], "release_intent_config_changed")
+            after = verify_release(px.show(), config, intent["before"])
+            reconciled = True
+        else:
+            first = px.show()
+            before = release_snapshot(first, config)
+            require(before["hold_comment_sha256"] == binding["comment_sha256"], "hold_comment_identity_changed")
+            second = px.show()
+            require(release_snapshot(second, config) == before and first.get("updated_at") == second.get("updated_at"),
+                    "concurrent_ticket_change")
+            command([*lease, "held", str(lock), owner], timeout=5)
+            immutable(intent_path, {"config": digest(config), "before": before,
+                                    "at": iso(now()), "lease_owner": owner})
+            reconciled = False
+            try:
+                reply = px.call("label", "remove", "BB-37", "lifecycle:blocked")["label"]
+                require(reply.get("ref") == "BB-37" and reply.get("id") == before["ticket"] and
+                        reply.get("op") == "remove" and reply.get("label") == "lifecycle:blocked" and
+                        reply.get("dry_run") is False, "release_reply_mismatch")
+            except (Refusal, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+                reconciled = True
+            after = verify_release(px.show(), config, before)
         command([*lease, "held", str(lock), owner], timeout=5)
-        # px's legacy Plane label command currently has NO expected-revision /
-        # atomic human-absence guard. A lease does not fence humans or webhooks.
-        # Never trade the requested fail-closed boundary for an optimistic PATCH.
-        # No invented flag, API bypass, full-label rewrite or pretend release.
-        return "operator_not_person_needed:px_atomic_label_guard_unavailable"
+        immutable(runtime / "released.json", {"config": digest(config), "at": iso(now()), "after": after,
+                  "effect": "removed_only_lifecycle:blocked", "reconciled": reconciled,
+                  "semantics": "supported_px_delta_advisory_lease_not_atomic"})
+        return "released_verified" if not reconciled else "released_verified_reconciled"
     finally:
         command([*lease, "release", str(lock), owner], timeout=5)
 
@@ -649,10 +836,9 @@ def run(runtime, *, no_release=False):
     capture_status = "existing_fresh_valid_witness" if result["gates"]["fresh_joined_graph_waybill"] else "not_attempted"
     # Failed/incomplete candidates remain private without aborting receipt
     # retention. Their validation error is surfaced; never pass them.
-    if not result["gates"]["fresh_joined_graph_waybill"]:
+    if not result["gates"]["fresh_joined_graph_waybill"] or not result["gates"]["all_five_native_non_test_terminal"]:
         try:
-            capture_candidate(runtime, config)
-            capture_status = "validated"
+            capture_status = capture_candidate(runtime, config)
         except (Refusal, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
             capture_status = str(error) if isinstance(error, Refusal) else type(error).__name__
         result = report(runtime, config)
@@ -674,13 +860,9 @@ def main():
     r.add_argument("--no-release", action="store_true")
     sub.add_parser("report")
     sub.add_parser("hold-comment")
+    binding = sub.add_parser("bind-hold", help="read back the exact PM-created hold; no board write")
+    binding.add_argument("--comment-id", required=True)
     sub.add_parser("capture")
-    p = sub.add_parser("attest-session", help="trusted operator assertion, NEVER feed from receipt text")
-    p.add_argument("--cli", choices=["claude", "codex"], required=True)
-    p.add_argument("--session", required=True)
-    p.add_argument("--start", required=True)
-    p.add_argument("--end", required=True)
-    p.add_argument("--verified-native-non-test", action="store_true", required=True)
     imp = sub.add_parser("import-waybill")
     imp.add_argument("path", type=Path)
     args = parser.parse_args()
@@ -699,9 +881,8 @@ def main():
                 result = report(runtime, config)
             elif args.action == "hold-comment":
                 result = {"text": hold_text(config), "actor": config["hold_actor"]}
-            elif args.action == "attest-session":
-                attest(runtime, config, args.cli, args.session, args.start, args.end)
-                result = {"attested": True, "basis": "operator_verified_native_non_test_session"}
+            elif args.action == "bind-hold":
+                result = bind_hold(runtime, config, Px(), args.comment_id)
             elif args.action == "capture":
                 require(not human(Px().show()), "human_hold")
                 result = capture_candidate(runtime, config)

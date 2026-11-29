@@ -10,4 +10,4 @@ noise = true
 [candybar.runner]
 kind = "exec"
 argv = ["/usr/bin/python3", "-I", ".candybars/bb37-hook-observation/check.py", "run", "--no-release"]
-timeout_s = 90
+timeout_s = 180

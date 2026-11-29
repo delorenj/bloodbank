@@ -1,5 +1,10 @@
 # BB-37 observation desk audit
 
+## Historical baseline — first candidate, superseded by corrections below
+
+The following baseline findings are retained rather than rewritten as successes.
+The current implementation and focused re-verification are recorded afterward.
+
 Development result: bounded evidence collection/evaluation works; **AC6 is not
 proven and autonomous hold release is unavailable**. No schedule registration,
 resume, board mutation, restart, synthetic live hook, or acceptance-window init
@@ -74,3 +79,70 @@ refusal; real subprocess timeout.
 This branch is reviewable source, not a delivered autonomous unblocker. Keep the
 manifest disabled and `--no-release`; do not create another unowned empty hold
 under the claim that automatic removal has been installed.
+
+## Corrected candidate — independent findings F1–F5 addressed
+
+The historical candidate and its failures above are preserved. The independent
+review's five findings were valid; the former CAS and operator-attestation
+requirements were implementation mistakes, not external blockers. This correction
+is on the same isolated BB-37 branch; independent re-review is still required.
+
+- **F1:** Implemented the installed, explicitly scoped `px label remove` delta,
+  shared-primary advisory lease (unique owner, 120s), two fresh eligible snapshots,
+  lease-owner verification, exact state/assignment/label-name+ID readback and
+  immutable release intent/verified receipt. False readiness takes no lease or
+  write. A lost response can reconcile exact effect; an existing intent never
+  authorizes another write. Only the blocked label is removed. Private actual-CLI
+  tests exercise supported mutation argv, idempotence, lease contention, exact
+  owner release, changed marker, terminal/foreign/assigned/human/review/other hold
+  refusal, postwrite human change and lost-response readback. No native writer
+  exclusion/CAS is claimed; the ordinary GET/PATCH race remains and is documented.
+- **F2:** Narrowly accepts one anchored Hermes Pilot stamp before the entire
+  exact config marker; arbitrary prefixes, appended text and double stamps fail.
+  Added read-only `bind-hold --comment-id` to retain the exact PM-established
+  comment ID, actor and body digest. A copied replacement marker cannot release.
+- **F3:** Removed operator assertion/`attest-session`. Installed bounded Waybill
+  captures use `hookhub,transcript`, and successful native collector metadata
+  must join original prompt invocation/session/CLI/time and terminal handler
+  rows. Claude typed-human main-thread and Codex user-rollout/real Stop rules
+  stay explicit; unknown/automation/fixtures/unjoined rows cannot count. Private
+  raw hashes and exact-turn identity sets do not attest a session or full day.
+- **F4:** Capture freshness remains one hour, but the original turn can occur
+  anywhere in the pinned day. The actual CLI accepts a freshly captured hour-one
+  turn. No final-hour production-traffic prerequisite remains. Already retained
+  prompt PKs supplement recent-only list discovery when source retention permits.
+- **F5:** At most three capture attempts per invocation, with durable hashed
+  attempt history, unseen/oldest-first rotation and bounded missing-handler
+  session tie priority. Actual-CLI tests prove an incomplete candidate cannot
+  starve later valid Claude/Codex turns across two invocations. Failed captures
+  remain private and visible as safe reason codes, never passing evidence.
+
+### Focused re-verification
+
+- Stdlib suite: **34 tests passed twice**, in 34.809s and 32.801s, actual
+  `test_check.py -q` executions.
+  Disposable DB, private fake px/git/Waybill and private status endpoint; no live
+  board write path in release tests. The additional candidate fixture exposed a
+  hash-tie-order assumption in the test; it now asserts unseen-candidate progress
+  and both CLI proofs rather than an arbitrary CLI order.
+- Latest ephemeral live read-only smoke: **860 target rows**, indexed
+  `invocation_recent`, `mode_ro_enforced=true`, `invalid=[]`, private permissions
+  true. Exactly three capture attempts produced **two typed-human native-turn
+  proofs and one valid graph witness**. Safe outcomes: `native_claude_origin_unknown`,
+  `validated`, `waybill_graph_coverage_missing`. **AC6 remained false**: no full
+  elapsed/complete window, unresolved invocations, and not all five natural
+  terminal handlers proved. Zero missing binary in this short probe is not a
+  daily acceptance claim. No raw session/prompt/capture output is published here.
+- The disabled manifest retains `--no-release`; timeout is 180s. Installed
+  Candybar dry-run reported one planned registration only. No API registration,
+  resume, live hold/marker binding, board write, persistent acceptance-window
+  initialization, restart, forced traffic, or merge was performed.
+
+### Remaining delivery boundary
+
+Source is ready for **independent re-review**, not activation or ticket closure.
+Parent must review/land/read back canonical source, establish a new pinned window
+and exact owned hold binding, then explicitly authorize registration and release.
+No live complete-day all-five proof or live release receipt exists. Continuity,
+source-memory and malicious-local-writer limitations in the historical findings
+still apply; none is relabeled successful by the correction.

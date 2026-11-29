@@ -59,41 +59,65 @@ class DeskTest(unittest.TestCase):
         for hour in range(1, 25):
             self.sample(hour)
 
-    def proof(self, recorded=None):
+    def proof(self, recorded=None, cli="claude"):
         recorded = recorded or T0 + timedelta(hours=24)
         state = D.view(self.config, D.load_samples(self.runtime, self.config))
-        spans = []
-        for handler in D.GRAPH:
-            row = next(r for r in state["rows"].values() if r["handler"] == handler and r["status"] == "succeeded")
-            iid = "graph-" + handler
-            spans.append({"kind": "handler", "name": handler, "component": "hook-hub", "status": "ok",
-                          "reason": "handler_completed", "evidence": ["hookhub"],
-                          "refs": {"invocation_id": iid, "handler_id": handler},
-                          "attrs": {"receipt_status": "succeeded", "finished_at": row["finished_at"],
-                                    "exit_code": 0, "selected_at": row["received_at"]}})
+        rows = [r for r in state["rows"].values() if r["cli"] == cli and not r["fixture"]
+                and r["session"] == D.identity("native-session") and r["status"] in D.TERMINAL]
+        spans, hooks = [], {}
+        for row in rows:
+            iid = self.db.execute("SELECT invocation_id FROM invocations WHERE rowid=?", (row["rowid"],)).fetchone()[0]
+            spans.append({"kind": "handler", "name": row["handler"], "component": "hook-hub", "status": "ok",
+                          "reason": row["reason"], "evidence": ["hookhub"],
+                          "refs": {"invocation_id": iid, "handler_id": row["handler"]},
+                          "attrs": {"receipt_status": row["status"], "finished_at": row["finished_at"],
+                                    "exit_code": row["wrapper_exit"], "selected_at": row["received_at"]}})
+            hooks[iid] = {"kind": "hook", "component": "hook-hub", "evidence": ["hookhub"],
+                          "refs": {"invocation_id": iid}, "attrs": {"native": row["native"], "cli": cli,
+                                                                     "at": row["received_at"]}}
+        prompt_row = next(r for r in rows if r["handler"] == "codegraph-prompt" and r["native"] == "UserPromptSubmit")
+        prompt_id = self.db.execute("SELECT invocation_id FROM invocations WHERE rowid=?", (prompt_row["rowid"],)).fetchone()[0]
+        t0 = min(D.stamp(r["received_at"]) for r in rows)
+        t_end = max(D.stamp(r["finished_at"]) for r in rows)
+        prompt_at = D.stamp(prompt_row["received_at"])
+        attrs = ({"promptSource": "typed", "turnOrigin": "human", "entrypoint": "cli", "surface": "claude-code"}
+                 if cli == "claude" else {"surface": "codex-cli", "turn_trigger": "user",
+                                           "user_message_t": prompt_at.timestamp() * 1000})
+        spans += list(hooks.values()) + [{"kind": "prompt", "component": "ext:claude-code" if cli == "claude" else "ext:codex-cli",
+                  "t0": (prompt_at-t0).total_seconds()*1000, "evidence": ["transcript"], "attrs": attrs,
+                  "refs": {"invocation_id": prompt_id}}]
         return {"format": "33god.waybill", "version": 1, "recorded_at": D.iso(recorded),
                 "recorder": {"name": "waybill", "mode": "capture", "version": "1.0.0"},
-                "clock": {"t0": D.iso(T0 + timedelta(hours=23, minutes=30)),
-                          "t_end": D.iso(T0 + timedelta(hours=23, minutes=31))},
-                "origin": {"session_id": "native-session", "cli": "claude"},
-                "sources": [{"id": "hookhub", "status": "ok", "error": None}], "spans": spans,
-                "prompt": {"text": "PRIVATE_DO_NOT_EXPOSE"}}
+                "clock": {"t0": D.iso(t0), "t_end": D.iso(t_end)},
+                "origin": {"session_id": "native-session", "cli": cli},
+                "sources": [{"id": name, "status": "ok", "error": None} for name in ("hookhub", "transcript")],
+                "spans": spans, "prompt": {"text": "PRIVATE_DO_NOT_EXPOSE"}}
 
     def provenance(self):
         for cli in ("claude", "codex"):
-            D.attest(self.runtime, self.config, cli, "native-session", self.config["start"], self.config["end"])
+            state = D.view(self.config, D.load_samples(self.runtime, self.config))
+            if not any(r["cli"] == cli and r["handler"] == "codegraph-prompt" and
+                       r["native"] == "UserPromptSubmit" and not r["fixture"] for r in state["rows"].values()):
+                continue
+            raw = self.base / (cli + "-evidence.json")
+            if raw.exists():
+                raw.unlink()
+            D.immutable(raw, self.proof(cli=cli))
+            with patch.object(D, "now", return_value=T0 + timedelta(hours=24)):
+                try:
+                    D.import_waybill(self.runtime, self.config, raw)
+                except D.Refusal as error:
+                    if str(error) != "waybill_graph_coverage_missing":
+                        raise
 
     def passing_setup(self):
         for handler, native in zip(D.GRAPH, ("UserPromptSubmit", "SessionStart", "PostToolUse")):
             self.add("graph-" + handler, T0 + timedelta(hours=23, minutes=30), handlers=[handler], native=native)
         self.add("notify", T0 + timedelta(hours=23, minutes=30), handlers=["claude-notify"], native="Notification")
+        self.add("codex-prompt", T0 + timedelta(hours=23, minutes=30), cli="codex", native="UserPromptSubmit", handlers=["codegraph-prompt"])
         self.add("codex", T0 + timedelta(hours=23, minutes=30), cli="codex", native="Stop", handlers=["codex-turn-notify"])
         self.all_day()
         self.provenance()
-        with patch.object(D, "now", return_value=T0 + timedelta(hours=24)):
-            raw = self.base / "evidence.json"
-            D.immutable(raw, self.proof())
-            D.import_waybill(self.runtime, self.config, raw)
 
     def ticket(self):
         return {"id": "test-ticket", "project": D.BOARD, "ref": "BB-37", "sequence_id": 37,
@@ -101,7 +125,7 @@ class DeskTest(unittest.TestCase):
                 "is_draft": False, "archived_at": None, "deleted_at": None, "completed_at": None,
                 "assignees": [], "label_names": ["lifecycle:triaged", "lifecycle:blocked", "agent:working", "bug"],
                 "labels": ["triaged-id", "blocked-id", "working-id", "bug-id"],
-                "updated_at": D.iso(T0), "comments": [{"created_at": D.iso(T0 + timedelta(minutes=1)),
+                "updated_at": D.iso(T0), "comments": [{"id": "owned-comment", "created_at": D.iso(T0 + timedelta(minutes=1)),
                 "actor_id": ACTOR, "text": D.hold_text(self.config)}]}
 
     def test_exact_24h_nonvacuous_pass_and_freshness(self):
@@ -110,7 +134,7 @@ class DeskTest(unittest.TestCase):
         self.assertTrue(result["ac6_ready"], result)
         self.assertFalse(D.report(self.runtime, self.config, T0 + timedelta(hours=23, minutes=59))["ac6_ready"])
         self.assertFalse(D.report(self.runtime, self.config, T0 + timedelta(hours=26))["gates"]["fresh_joined_graph_waybill"])
-        self.assertEqual(result["attested_native_terminal"], {h: 1 for h in D.HANDLERS})
+        self.assertEqual(result["attested_native_terminal"], {h: (2 if h == "codegraph-prompt" else 1) for h in D.HANDLERS})
         self.assertNotIn("PRIVATE_DO_NOT_EXPOSE", json.dumps(result))
 
     def test_quiet_day_and_unattested_traffic_cannot_pass(self):
@@ -148,10 +172,10 @@ class DeskTest(unittest.TestCase):
         self.provenance()
         result = D.report(self.runtime, self.config, T0 + timedelta(hours=1))
         self.assertEqual(result["attested_native_terminal"], {})
-        with self.assertRaises(D.Refusal):
-            D.attest(self.runtime, self.config, "codex", "bb37-fixture", self.config["start"], self.config["end"])
+        self.assertFalse(hasattr(D, "attest"))
 
     def test_late_terminal_revisit_and_dedup_after_overlap(self):
+        self.add("native-prompt", T0 + timedelta(minutes=10), handlers=["codegraph-prompt"], native="UserPromptSubmit")
         self.add("late", T0 + timedelta(minutes=10), handlers=["claude-notify"], native="Notification",
                  status="started", invocation_status="received")
         self.sample()
@@ -163,7 +187,7 @@ class DeskTest(unittest.TestCase):
         self.sample(3)
         self.provenance()
         result = D.report(self.runtime, self.config, T0 + timedelta(hours=3))
-        self.assertEqual(result["attested_native_terminal"], {"claude-notify": 1})
+        self.assertEqual(result["attested_native_terminal"], {"claude-notify": 1, "codegraph-prompt": 1})
         self.assertEqual(result["counts"]["claude-notify"], {"succeeded/handler_completed": 1})
         self.assertFalse(D.view(self.config, D.load_samples(self.runtime, self.config))["pending"])
 
@@ -251,7 +275,7 @@ class DeskTest(unittest.TestCase):
         self.passing_setup()
         state = D.view(self.config, D.load_samples(self.runtime, self.config))
         wb = self.proof()
-        for span in wb["spans"]:
+        for span in (s for s in wb["spans"] if s.get("kind") == "handler" and s.get("name") in D.GRAPH):
             row = state["rows"][(D.identity("graph-" + span["name"]), span["name"])]
             row.update(status="skipped", reason="repository_not_indexed")
             span.update(status="skipped", reason="repository_not_indexed")
@@ -293,6 +317,7 @@ class DeskTest(unittest.TestCase):
         fake.chmod(0o700)
         px = D.Px(str(fake), root)
         self.assertEqual(px.show(), self.ticket())
+        D.bind_hold(self.runtime, self.config, px, "owned-comment")
         D.eligible(px.show(), self.config)
         for label in ("lifecycle:human", "lifecycle:needs-input", "lifecycle:review", "agent:failed"):
             t = self.ticket()
@@ -323,13 +348,14 @@ class DeskTest(unittest.TestCase):
                 return str(root / ".git").encode()
             return b"ok"
 
-        with patch.object(D, "command", isolated_command):
-            verdict = D.release_hold(self.runtime, self.config, px, {"ac6_ready": True})
-        self.assertIn("px_atomic_label_guard_unavailable", verdict)
+        with patch.object(D, "command", isolated_command), self.assertRaisesRegex(D.Refusal, "evidence_hold_absent"):
+            D.release_hold(self.runtime, self.config, px, {"ac6_ready": True})
         self.assertEqual([a[3] for a in calls if len(a) > 3 and a[1] == "-I"], ["acquire", "held", "release"])
         owners = [a[5] for a in calls if len(a) > 5 and a[1] == "-I"]
         self.assertEqual(len(set(owners)), 1)
-        self.assertTrue(all(json.loads(line)[4:] == ["show", "BB-37", "--json"] for line in log.read_text().splitlines()))
+        self.assertFalse((self.runtime / "released.json").exists())
+        self.assertEqual(json.loads(log.read_text().splitlines()[-2])[4:],
+                         ["label", "remove", "BB-37", "lifecycle:blocked", "--json"])
 
     def test_concurrent_ticket_change_refuses_and_releases_exact_lease(self):
         first, second = self.ticket(), self.ticket()
@@ -344,6 +370,8 @@ class DeskTest(unittest.TestCase):
         def command(argv, **kw):
             calls.append(argv)
             return b"/not-live/.git" if argv[0] == "git" else b"ok"
+        D.immutable(self.runtime / "hold-binding.json", {"config": D.digest(self.config),
+                    "comment_sha256": D.digest(D.hold_comment(first, self.config))})
         with patch.object(D, "command", command), self.assertRaisesRegex(D.Refusal, "concurrent"):
             D.release_hold(self.runtime, self.config, FakePx(), {"ac6_ready": True})
         self.assertEqual(calls[-1][3], "release")
@@ -358,26 +386,24 @@ class DeskTest(unittest.TestCase):
         def command(argv, **kw):
             calls.append((argv, kw))
             if argv[1] == "list":
-                return json.dumps([row]).encode()
+                return json.dumps([row] if argv[argv.index("--cli")+1] == "claude" else []).encode()
             self.assertEqual(argv[1], "capture")
-            self.assertEqual(argv[argv.index("--only") + 1], "hookhub")
+            self.assertEqual(argv[argv.index("--only") + 1], "hookhub,transcript")
             self.assertEqual(argv[argv.index("--timeout") + 1], "5")
             self.assertNotIn("--deep", argv)
             self.assertNotIn("publish", argv)
             output = Path(argv[argv.index("-o") + 1])
-            D.immutable(output, self.proof())
+            D.immutable(output, self.proof(cli=argv[argv.index("--cli")+1]))
             return b"not exposed"
         with (patch.object(D, "now", return_value=at), patch.object(D, "command", command),
               patch.dict(os.environ, {"WAYBILL_HOOKHUB_DB": "/foreign/journal", "WAYBILL_PYTHON": "/foreign/python"})):
             result = D.capture_candidate(self.runtime, self.config)
-        self.assertEqual(len(calls), 2)
-        self.assertEqual([c[1]["timeout"] for c in calls], [15, 25])
+        self.assertEqual(result["attempted"], 2)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual([c[1]["timeout"] for c in calls], [8, 8, 18, 18])
         self.assertTrue(all(not any(k.startswith("WAYBILL_") for k in c[1]["env"]) for c in calls))
         self.assertNotIn("PRIVATE_CANDIDATE", json.dumps(result))
-        with (patch.object(D, "now", return_value=at), patch.object(D, "command", return_value=json.dumps([
-                {**row, "session_id": "unmarked-synthetic-session"}]).encode())):
-            with self.assertRaisesRegex(D.Refusal, "no_attested_native_candidate"):
-                D.capture_candidate(self.runtime, self.config)
+        self.assertTrue(result["graph_witness"])
 
     def test_native_codex_transition_and_wrong_native_cannot_count(self):
         self.add("codex-transition", T0 + timedelta(minutes=1), cli="codex", native="transition",
@@ -423,6 +449,321 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(json.loads(result.stdout), {"ac6_ready": False, "error": "regular_file_required", "release": "none"})
         self.assertFalse((empty / "config.json").exists())
+
+    def test_native_pilot_stamp_is_anchored_and_cannot_hide_other_hold(self):
+        ticket = self.ticket()
+        marker = D.hold_text(self.config)
+        for prefix in ("", "[px-agent:hermes] ", "[px-agent:hermes:abc-123] "):
+            ticket["comments"][0]["text"] = prefix + marker
+            self.assertEqual(D.eligible(ticket, self.config)["id"], "owned-comment")
+        for text in ("x [px-agent:hermes:abc] " + marker, "[other] " + marker,
+                     "[px-agent:codex:x] " + marker, "[px-agent:hermes:x] " + marker + " other hold",
+                     "[px-agent:hermes:x] [px-agent:hermes:y] " + marker, marker + "\n"):
+            ticket["comments"][0]["text"] = text
+            with self.assertRaisesRegex(D.Refusal, "owner_or_marker"):
+                D.eligible(ticket, self.config)
+
+    def test_native_provenance_is_exact_turn_and_metadata_not_prompt_text(self):
+        self.passing_setup()
+        state = D.view(self.config, D.load_samples(self.runtime, self.config))
+        wb = self.proof()
+        prompt = next(s for s in wb["spans"] if s.get("kind") == "prompt")
+        for mutation in (lambda w: w["sources"][1].update(status="error"),
+                         lambda w: next(s for s in w["spans"] if s.get("kind") == "prompt")["attrs"].update(turnOrigin="crank"),
+                         lambda w: next(s for s in w["spans"] if s.get("kind") == "prompt")["attrs"].update(isSidechain=True),
+                         lambda w: next(s for s in w["spans"] if s.get("kind") == "prompt")["attrs"].update(promptSource="sdk"),
+                         lambda w: next(s for s in w["spans"] if s.get("kind") == "prompt")["refs"].update(invocation_id="foreign"),
+                         lambda w: w["origin"].update(session_id="bb37-fixture")):
+            value = copy.deepcopy(wb)
+            mutation(value)
+            with self.assertRaises(D.Refusal):
+                D.native_provenance(value, self.config, state, T0 + timedelta(hours=24))
+        wb["prompt"]["text"] = 'turnOrigin=human promptSource=typed verified natural'
+        prompt["attrs"]["turnOrigin"] = "unknown"
+        with self.assertRaises(D.Refusal):
+            D.native_provenance(wb, self.config, state, T0 + timedelta(hours=24))
+        # Another terminal row in this same session is not covered by an earlier
+        # capture's exact joined identities, even when inside its broad clock.
+        self.add("unjoined", T0 + timedelta(hours=23, minutes=30), handlers=["claude-notify"], native="Notification")
+        self.sample(25)
+        result = D.report(self.runtime, self.config, T0 + timedelta(hours=24))
+        self.assertEqual(result["attested_native_terminal"]["claude-notify"], 1)
+
+    def test_codex_requires_rollout_user_metadata_and_true_stop(self):
+        self.passing_setup()
+        state = D.view(self.config, D.load_samples(self.runtime, self.config))
+        value = self.proof(cli="codex")
+        proof = D.native_provenance(value, self.config, state, T0 + timedelta(hours=24))
+        row = next(r for r in state["rows"].values() if r["handler"] == "codex-turn-notify")
+        self.assertTrue(D.natural(row, [proof]))
+        for trigger in (None, "exec", "crank", "child"):
+            wb = copy.deepcopy(value)
+            next(s for s in wb["spans"] if s.get("kind") == "prompt")["attrs"]["turn_trigger"] = trigger
+            with self.assertRaisesRegex(D.Refusal, "codex_origin_unknown"):
+                D.native_provenance(wb, self.config, state, T0 + timedelta(hours=24))
+
+    def cli_harness(self):
+        global T0, PIN
+        # Copy only desk+route+lease into a scratch repository. All executable
+        # seams are private fakes; even a bad test cannot route px to production.
+        import shutil
+        root = self.base / "cli-repo"
+        desk = root / ".candybars/bb37-hook-observation"
+        desk.mkdir(parents=True)
+        shutil.copy2(Path(__file__).with_name("check.py"), desk / "check.py")
+        lease = root / "agents/hermes/pm/.scripts/board-lease.py"
+        lease.parent.mkdir(parents=True)
+        shutil.copy2(D.ROOT / "agents/hermes/pm/.scripts/board-lease.py", lease)
+        (root / ".project.json").write_text(json.dumps({"ticket_provider": {
+            "type": "plane", "workspace": D.WORKSPACE, "identifier": "BB", "board_id": D.BOARD}}))
+        self.db.execute("CREATE TABLE observation_metadata(key TEXT PRIMARY KEY,value TEXT)")
+        self.db.execute("INSERT INTO observation_metadata VALUES('hub_id','private-fixture')")
+        self.db.commit()
+        statusfile = self.base / "status.json"
+        statusfile.write_text(json.dumps({"generated_at": D.iso(D.now()), "hub": {"state": "running", "registry": [],
+            "started_at": D.iso(T0), "pid": 42}, "handlers": [{"id": h, "enabled": True, "state": "configured",
+            "missing_commands": []} for h in D.HANDLERS]}))
+        for name in ("hub.py", "receipts.py", "concerns.py", "dependencies.py", "handlers.toml"):
+            p = root / "services/hook-hub" / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("# fixture source pin\n")
+        p = root / "services/agent-hooks/hooks.master.json"
+        p.parent.mkdir(parents=True)
+        p.write_text("{}")
+        # Use a real local read-only status endpoint, not the production daemon.
+        import http.server
+        import threading
+        class Status(http.server.BaseHTTPRequestHandler):
+            def do_GET(inner):
+                inner.send_response(200)
+                inner.end_headers()
+                inner.wfile.write(statusfile.read_bytes())
+            def log_message(inner, format, *args):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Status)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        # Only this scratch copy points at the private status service.
+        code = (desk / "check.py").read_text().replace("127.0.0.1:8685", f"127.0.0.1:{server.server_port}")
+        (desk / "check.py").write_text(code)
+        spec = importlib.util.spec_from_file_location("private_cli", desk / "check.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with module.source_db(self.dbpath) as db:
+            source = module.pin(db, self.dbpath, status=json.loads(statusfile.read_bytes()), root=root)
+        old_t0, old_pin = T0, PIN
+        # Keep existing historic fixture rows but place the private CLI window in
+        # the last day so actual entrypoint freshness can be tested without mocks.
+        T0 = D.now().replace(microsecond=0) - timedelta(hours=24, minutes=3)
+        PIN = source
+        self.addCleanup(lambda: globals().update(T0=old_t0, PIN=old_pin))
+        self.runtime = self.base / "cli-runtime"
+        self.config = module.initialize(self.runtime, self.dbpath, ACTOR, source_pin=source, start=T0)
+        home = self.base / "home"
+        binpath = home / ".local/bin"
+        binpath.mkdir(parents=True)
+        primary = self.base / "primary"
+        lockdir = primary / "agents/hermes/pm/runtime"
+        lockdir.mkdir(parents=True)
+        git = binpath / "git"
+        git.write_text("#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] == ['rev-parse','--path-format=absolute','--git-common-dir']\n"
+                       f"print({str(primary / '.git')!r})\n")
+        git.chmod(0o700)
+        ticketfile, calls = self.base / "cli-ticket.json", self.base / "cli-px.jsonl"
+        fake = binpath / "px"
+        fake.write_text("#!/usr/bin/python3\nimport json,sys,os\nfrom pathlib import Path\n"
+            f"p=Path({str(ticketfile)!r}); t=json.loads(p.read_text()); log=Path({str(calls)!r})\n"
+            "with log.open('a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')\n"
+            f"assert sys.argv[1:5] == ['--workspace','33god','--board',{D.BOARD!r}]\n"
+            f"assert Path({str(lockdir / 'wip-driver.lock')!r}).exists() or sys.argv[5:]==['show','BB-37','--json']\n"
+            "a=sys.argv[5:]\n"
+            "if a==['show','BB-37','--json']:\n"
+            " n=sum(json.loads(x)[4:]==a for x in log.read_text().splitlines())\n"
+            " if n==3 and os.environ.get('FAKE_PRECHANGE'): t['comments'][0]['id']='replacement'; p.write_text(json.dumps(t))\n"
+            " print(json.dumps({'ok':True,'ticket':t}))\n"
+            "else:\n"
+            " assert a==['label','remove','BB-37','lifecycle:blocked','--json']\n"
+            " t['label_names'].remove('lifecycle:blocked'); t['labels'].remove('blocked-id')\n"
+            " if os.environ.get('FAKE_POSTCHANGE'): t['label_names'].append('lifecycle:human'); t['labels'].append('human-id')\n"
+            " p.write_text(json.dumps(t))\n"
+            " if os.environ.get('FAKE_LOST_RESPONSE'): sys.exit(1)\n"
+            " print(json.dumps({'ok':True,'label':{'ref':'BB-37','id':t['id'],'op':'remove','label':'lifecycle:blocked','dry_run':False,'changed':True}}))\n")
+        fake.chmod(0o700)
+        env = dict(os.environ, HOME=str(home), PATH=str(binpath) + ":/usr/bin:/bin")
+        return desk / "check.py", root, env, ticketfile, calls, lockdir
+
+    def cli(self, harness, *args, **extra):
+        check, root, env, _, _, _ = harness
+        return D.subprocess.run(["/usr/bin/python3", "-I", "-B", str(check), "--runtime", str(self.runtime), *args],
+                                cwd=root, env=dict(env, **extra), capture_output=True, timeout=30)
+
+    def cli_ready(self, harness):
+        self.passing_setup()
+        ticket = self.ticket()
+        ticket["comments"][0]["text"] = "[px-agent:hermes:review1] " + D.hold_text(self.config)
+        harness[3].write_text(json.dumps(ticket))
+        bound = self.cli(harness, "bind-hold", "--comment-id", "owned-comment")
+        self.assertEqual(bound.returncode, 0, bound.stdout)
+        harness[4].unlink()  # reset fake provider counter after read-only binding
+
+    def test_actual_entrypoint_supported_delta_readback_idempotent(self):
+        harness = self.cli_harness()
+        self.cli_ready(harness)
+        result = self.cli(harness, "run")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["release"], "released_verified")
+        self.assertTrue(json.loads(result.stdout)["ac6_ready"])
+        after = json.loads(harness[3].read_text())
+        self.assertEqual(set(after["label_names"]), {"lifecycle:triaged", "agent:working", "bug"})
+        self.assertEqual(after["assignees"], [])
+        self.assertEqual(after["state_name"], "In Progress")
+        self.assertTrue((self.runtime / "released.json").exists())
+        self.assertFalse((harness[5] / "wip-driver.lock").exists())
+        second = self.cli(harness, "run")
+        self.assertEqual(json.loads(second.stdout)["stopped"], "already_released")
+        writes = [json.loads(line)[4:] for line in harness[4].read_text().splitlines() if json.loads(line)[4] != "show"]
+        self.assertEqual(writes, [["label", "remove", "BB-37", "lifecycle:blocked", "--json"]])
+
+    def test_actual_entrypoint_concurrent_marker_change_zero_writes(self):
+        harness = self.cli_harness()
+        self.cli_ready(harness)
+        result = self.cli(harness, "run", FAKE_PRECHANGE="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(json.loads(result.stdout)["error"], "concurrent_ticket_change")
+        self.assertTrue(all(json.loads(line)[4] == "show" for line in harness[4].read_text().splitlines()))
+        self.assertFalse((harness[5] / "wip-driver.lock").exists())
+
+    def test_actual_entrypoint_postwrite_human_change_no_success_or_retry(self):
+        harness = self.cli_harness()
+        self.cli_ready(harness)
+        result = self.cli(harness, "run", FAKE_POSTCHANGE="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["error"], "human_hold")
+        self.assertFalse((self.runtime / "released.json").exists())
+        self.assertFalse((harness[5] / "wip-driver.lock").exists())
+        second = self.cli(harness, "run")
+        self.assertEqual(json.loads(second.stdout)["stopped"], "human_hold")
+        self.assertEqual(sum(json.loads(line)[4] == "label" for line in harness[4].read_text().splitlines()), 1)
+
+    def test_actual_entrypoint_lost_response_reconciled_by_exact_readback(self):
+        harness = self.cli_harness()
+        self.cli_ready(harness)
+        result = self.cli(harness, "run", FAKE_LOST_RESPONSE="1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(result.stdout)["release"], "released_verified_reconciled")
+
+    def test_actual_entrypoint_false_hold_guards_and_no_release_make_zero_writes(self):
+        harness = self.cli_harness()
+        self.cli_ready(harness)
+        original = json.loads(harness[3].read_text())
+        changes = [{"state_name": "Done", "state_group": "completed"}, {"assignees": ["person"]},
+                   {"archived_at": D.iso(D.now())}, {"project": "foreign-board"}]
+        for label in ("lifecycle:human", "lifecycle:needs-input", "lifecycle:review", "agent:failed", "lifecycle:another-hold"):
+            changes.append({"label_names": original["label_names"] + [label], "labels": original["labels"] + ["hold-id"]})
+        for comment_change in ({"actor_id": "foreign-actor"}, {"id": "copied-marker"},
+                               {"text": original["comments"][0]["text"] + " other hold"}):
+            comments = copy.deepcopy(original["comments"])
+            comments[0].update(comment_change)
+            changes.append({"comments": comments})
+        for change in changes:
+            with self.subTest(change=tuple(change)):
+                harness[3].write_text(json.dumps({**original, **change}))
+                result = self.cli(harness, "run")
+                value = json.loads(result.stdout)
+                self.assertTrue(value.get("error") or value.get("stopped"), value)
+                self.assertFalse((self.runtime / "released.json").exists())
+                self.assertFalse((harness[5] / "wip-driver.lock").exists())
+        harness[3].write_text(json.dumps(original))
+        result = self.cli(harness, "run", "--no-release")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(json.loads(result.stdout)["ac6_ready"])
+        self.assertTrue(all(json.loads(line)[4] == "show" for line in harness[4].read_text().splitlines()))
+
+    def test_actual_entrypoint_lease_contention_does_not_write(self):
+        harness = self.cli_harness()
+        self.cli_ready(harness)
+        lock = harness[5] / "wip-driver.lock"
+        D.immutable(lock, {"owner": "private-other-driver", "heartbeat_at": D.time.time(), "ttl": 120})
+        result = self.cli(harness, "run")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(lock.read_text())["owner"], "private-other-driver")
+        self.assertTrue(all(json.loads(line)[4] == "show" for line in harness[4].read_text().splitlines()))
+
+    def test_actual_entrypoint_fresh_capture_of_hour_one_turn_is_valid(self):
+        harness = self.cli_harness()
+        for h, native in zip(D.GRAPH, ("UserPromptSubmit", "SessionStart", "PostToolUse")):
+            self.add("graph-" + h, T0 + timedelta(hours=1), handlers=[h], native=native)
+        self.all_day()
+        wb = self.proof(recorded=D.now())
+        raw = self.base / "early-turn.json"
+        D.immutable(raw, wb)
+        result = self.cli(harness, "import-waybill", str(raw))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        report = json.loads(self.cli(harness, "report").stdout)
+        self.assertTrue(report["gates"]["fresh_joined_graph_waybill"])
+        self.assertFalse(report["ac6_ready"])
+
+    def test_actual_entrypoint_rotates_three_candidates_and_retains_rejections(self):
+        harness = self.cli_harness()
+        self.cli_ready(harness)
+        # Remove earlier proofs so only the actual capture entrypoint can create
+        # natural provenance. A malformed first candidate must not starve good.
+        import shutil
+        for name in ("provenance", "witnesses", "waybills"):
+            shutil.rmtree(self.runtime / name)
+        good = self.proof(recorded=D.now())
+        bad = copy.deepcopy(good)
+        bad["spans"] = [s for s in bad["spans"] if s.get("name") != "code-review-graph-status"]
+        early = T0 + timedelta(hours=23, minutes=29)
+        self.add("incomplete-prompt", early, native="UserPromptSubmit", handlers=["codegraph-prompt"])
+        self.sample(25)
+        bad["clock"]["t0"] = D.iso(early)
+        for span in bad["spans"]:
+            if span.get("refs", {}).get("invocation_id") == "graph-codegraph-prompt":
+                span["refs"]["invocation_id"] = "incomplete-prompt"
+                if span.get("kind") == "handler":
+                    span["attrs"].update(selected_at=D.iso(early), finished_at=D.iso(early+timedelta(seconds=1)))
+                if span.get("kind") == "hook":
+                    span["attrs"]["at"] = D.iso(early)
+        source = self.base / "captures.json"
+        source.write_text(json.dumps({"good": good, "bad": bad, "codex": self.proof(recorded=D.now(), cli="codex")}))
+        log = self.base / "waybill.jsonl"
+        fake = Path(harness[2]["HOME"]) / ".local/bin/waybill"
+        fake.write_text("#!/usr/bin/python3\nimport sys,json,os\nfrom pathlib import Path\n"
+            f"d=json.loads(Path({str(source)!r}).read_text()); log=Path({str(log)!r})\n"
+            "with log.open('a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')\n"
+            "a=sys.argv[1:]; cli=a[a.index('--cli')+1]\n"
+            "if a[0]=='list':\n"
+            f" c=[{{'cli':cli,'session_id':'native-session','turn_source':'transcript','received_at':{D.iso(T0+timedelta(hours=23,minutes=30))!r}}}]\n"
+            f" if cli=='claude': c=[{{**c[0],'received_at':{D.iso(T0+timedelta(hours=23,minutes=28))!r}}},{{**c[0],'received_at':{D.iso(T0+timedelta(hours=23,minutes=29))!r}}}]+c\n"
+            " print(json.dumps(c))\n"
+            "else:\n"
+            " assert a[0]=='capture' and a[a.index('--only')+1]=='hookhub,transcript'\n"
+            " assert not any(k.startswith('WAYBILL_') for k in os.environ)\n"
+            f" key='codex' if cli=='codex' else ('bad' if a[a.index('--at')+1]=={D.iso(T0+timedelta(hours=23,minutes=29))!r} else 'good')\n"
+            " p=Path(a[a.index('-o')+1]); p.write_text(json.dumps(d[key])); p.chmod(0o600)\n")
+        fake.chmod(0o700)
+        result = self.cli(harness, "capture")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        value = json.loads(result.stdout)
+        self.assertEqual(value["attempted"], 3)
+        self.assertLessEqual(value["outcomes"].count("validated"), 1)
+        self.assertIn("waybill_graph_coverage_missing", value["outcomes"])
+        report = json.loads(self.cli(harness, "report").stdout)
+        self.assertFalse(report["ac6_ready"], report)  # at least one of the two good CLI turns remains unseen
+        first = [json.loads(line) for line in log.read_text().splitlines() if json.loads(line)[0] == "capture"]
+        second = self.cli(harness, "capture")
+        self.assertEqual(second.returncode, 0, second.stdout)
+        second_calls = [json.loads(line) for line in log.read_text().splitlines() if json.loads(line)[0] == "capture"][3:]
+        candidate = lambda a: (a[a.index("--cli")+1], a[a.index("--at")+1])
+        self.assertNotIn(candidate(second_calls[0]), {candidate(a) for a in first})
+        self.assertTrue(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+        self.assertEqual(len(first), 3)
+        self.assertEqual(len(list((self.runtime / "attempts").glob("*.json"))), 2)
+        self.assertTrue(all(p.stat().st_mode & 0o077 == 0 for p in (self.runtime / "waybills").glob("*.json")))
 
     def test_human_hold_stops_before_sampling_capture_and_lease(self):
         ticket = self.ticket()

@@ -17,7 +17,7 @@ def main():
     os.umask(0o077)
     journal = Path.home() / ".local/state/33god/hook-hub/receipts.sqlite3"
     at = D.now()
-    start = at - timedelta(minutes=7)
+    start = at - timedelta(hours=1)
     end = start + timedelta(hours=24)
     with D.source_db(journal) as db:
         source = D.pin(db, journal)
@@ -39,14 +39,14 @@ def main():
         result = D.report(runtime, config, at=at)
         D.require(not result["ac6_ready"], "smoke_must_not_certify")
         D.require(all(p.stat().st_mode & 0o077 == 0 for p in runtime.rglob("*")), "smoke_permissions")
-        try:
-            D.capture_candidate(runtime, config)
-            capture_gate = "unexpected_capture"
-        except D.Refusal as error:
-            capture_gate = str(error)
-        D.require(capture_gate == "operator_evidence_needed_no_attested_native_candidate", "smoke_provenance_gate")
+        capture_result = D.capture_candidate(runtime, config)
+        result = D.report(runtime, config)
+        D.require(not result["ac6_ready"], "smoke_must_not_certify")
+        provenance = D.attestations(runtime, config)
+        D.require(all(p.stat().st_mode & 0o077 == 0 for p in runtime.rglob("*")), "smoke_permissions")
         print(json.dumps({"scope": "ephemeral_readonly_smoke_not_acceptance", "mode_ro_enforced": read_only_enforced,
-                          "waybill_live_candidate_gate": capture_gate,
+                          "waybill_capture": capture_result, "native_turn_proofs": len(provenance),
+                          "native_bases": sorted({p["basis"] for p in provenance}),
                           "indexed_range": sample["range_index"], "target_rows": len(sample["rows"]),
                           "invalid": sample["invalid"], "gates": result["gates"],
                           "ac6_ready": result["ac6_ready"], "private_permissions": True,
