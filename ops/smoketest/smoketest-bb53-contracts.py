@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "services/agent-hooks"))
 from core.validate import ContractViolation, EnvelopeInvalid, assert_contract, validate_envelope, _build_registry
 from jsonschema import Draft202012Validator
-from core.service_observation import batch_id, observation_id, source_partition
+from core.service_observation import assert_safe_token, batch_id, observation_id, source_partition
 from sdk.bb53.examples.audit_consumer import AuditFixture
 
 FIXTURES = json.loads((ROOT / "ops/fixtures/bb53-envelopes.json").read_text())
@@ -33,6 +33,17 @@ INVENTORY = json.loads((ROOT / "sdk/bb53/inventory.json").read_text())
 MODELS = importlib.import_module("sdk.bb53.models")
 FAILED = "bloodbank.system.service.failed"
 OOM = "bloodbank.system.service.oom_killed"
+
+
+def credential_markers():
+    # Synthetic component/position matrix, not a list of known provider keys.
+    keys = {"access_token", "refresh_token", "client_secret", "AWS_SECRET_ACCESS_KEY"}
+    for component in ("token", "secret", "password", "passwd", "apikey", "api_key", "api-key"):
+        for separator in ("_", "-"):
+            for parts in ((component,), ("client", component), (component, "value"),
+                          ("env", component, "value")):
+                keys.add(separator.join(parts).swapcase())
+    return sorted(f"{key}{assignment}synthetic-review-value" for key in keys for assignment in ("=", ":"))
 
 
 class ContractTests(unittest.TestCase):
@@ -182,6 +193,37 @@ class ContractTests(unittest.TestCase):
         self.assertNotIn("sha256", captured["file.closed"]["transformed"])
         self.assertEqual(captured["file.closed"]["transformed"]["to_state"], "complete")
         self.assertEqual(captured["file.sent"]["transformed"]["to_state"], "archived")
+
+    def test_compound_credential_components_and_nonsensitive_tokens(self):
+        for marker in credential_markers():
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                assert_safe_token(marker)
+        for token in ("access_token", "client_secret", "AWS_SECRET_ACCESS_KEY", "refresh-token",
+                      "tokenizer=done", "secretary=ready", "passwordless=enabled", "api_keyboard=ready",
+                      "client_tokenized=ok", "s=synthetic;i=1;b=synthetic;m=2;t=3;x=4"):
+            with self.subTest(token=token):
+                assert_safe_token(token)
+
+    def test_wax_rejects_compound_credential_assignments_via_shared_helper(self):
+        registry = _build_registry()
+        for ce, field in (("bloodbank.audio.task.failed", "reason_code"),
+                          ("bloodbank.audio.file.closed", "cause_code")):
+            inventory = next(row for row in INVENTORY if row["type"] == ce)
+            schema = json.loads((ROOT / inventory["schema"]).read_text())
+            validator = Draft202012Validator(schema, registry=registry,
+                                            format_checker=Draft202012Validator.FORMAT_CHECKER)
+            model = getattr(MODELS, inventory["python_export"])
+            for marker in credential_markers():
+                env = copy.deepcopy(FIXTURES[ce]); env["data"][field] = marker
+                with self.subTest(ce=ce, marker=marker):
+                    self.assertTrue(validator.is_valid(env))
+                    model.model_validate(env)
+                    with self.assertRaisesRegex(EnvelopeInvalid, "Wax sanitized payload invariant"):
+                        validate_envelope(env)
+            for value in ("client_secret", "tokenizer=done", "api_keyboard=ready"):
+                env = copy.deepcopy(FIXTURES[ce]); env["data"][field] = value
+                validate_envelope(env)
+                model.model_validate(env)
 
     def test_asm_real_cold_start_and_normal_edges_on_private_unix_redis(self):
         from core import asm
@@ -444,6 +486,59 @@ class MonitoringTests(unittest.TestCase):
                         self.reject(bad)
         self.assertEqual(self.audit.db.execute("SELECT count(*) FROM batches").fetchone()[0], 0)
         self.assertEqual(self.audit.totals(), {})
+
+    def test_compound_credentials_rejected_before_persistence_across_restart(self):
+        registry = _build_registry()
+        for family in (FAILED, OOM, "bloodbank.system.service.restarted"):
+            inventory = next(row for row in INVENTORY if row["type"] == family)
+            schema = json.loads((ROOT / inventory["schema"]).read_text())
+            validator = Draft202012Validator(schema, registry=registry,
+                                            format_checker=Draft202012Validator.FORMAT_CHECKER)
+            model = getattr(MODELS, inventory["python_export"])
+            paths = [("coverage", "cursor_before"), ("observations", 0, "cursor")]
+            if family == FAILED:
+                paths.append(("observations", 0, "result"))
+            for path in paths:
+                for marker in credential_markers():
+                    env = copy.deepcopy(FIXTURES[family]); parent = env["data"]
+                    for key in path[:-1]:
+                        parent = parent[key]
+                    parent[path[-1]] = marker
+                    with self.subTest(family=family, path=path, marker=marker):
+                        self.assertTrue(validator.is_valid(env))
+                        model.model_validate(env)
+                        with self.assertRaisesRegex(EnvelopeInvalid, "sanitized opaque token"):
+                            validate_envelope(env)
+                        with self.assertRaisesRegex(EnvelopeInvalid, "sanitized opaque token"):
+                            self.audit.accept(env)
+                        self.audit.close(); self.audit = AuditFixture(self.path)
+                        self.assertEqual(self.audit.db.execute("SELECT count(*) FROM batches").fetchone()[0], 0)
+                        self.assertEqual(self.audit.totals(), {})
+
+    def test_credential_guard_preserves_nonsensitive_units_cursors_after_restart(self):
+        units = ("app@access_token.service", "refresh-token@worker.service",
+                 "passwordless@foo.service", r"app@foo\x20bar.service", "api_key.service")
+        cursor = "s=synthetic;i=1;b=synthetic;m=2;t=3;x=4"
+        saved = []
+        for family in (FAILED, OOM, "bloodbank.system.service.restarted"):
+            for i, unit in enumerate(units):
+                env = copy.deepcopy(FIXTURES[family]); data = env["data"]; row = data["observations"][0]
+                row.update(unit=unit, cgroup="/user.slice/app.slice/" + unit, cursor=cursor,
+                           source_record_id=f"journal:credential-control-{i}")
+                data["coverage"].update(cursor_before=cursor, cursor_after=cursor)
+                if family == FAILED:
+                    row["result"] = "tokenizer=done"
+                row["observation_id"] = observation_id(family, data["source"], row["source_record_id"])
+                env["id"] = data["batch_id"] = batch_id(family, [row["observation_id"]])
+                validate_envelope(env)
+                self.assertTrue(self.audit.accept(env))
+                saved.append(env)
+        self.audit.close(); self.audit = AuditFixture(self.path)
+        self.assertEqual(self.audit.totals(), {FAILED: 5, OOM: 5, "bloodbank.system.service.restarted": 5})
+        for env in saved:
+            body = self.audit.db.execute("SELECT body FROM batches WHERE id=?", (env["id"],)).fetchone()[0]
+            self.assertEqual(json.loads(body), env)
+            self.assertFalse(self.audit.accept(env))
 
     def test_review_template_and_escaped_units_persist_without_erasing_identity(self):
         for i, unit in enumerate(("app@foo.service", r"app@foo\x20bar.service", r"app@foo\x2fbar.service")):

@@ -34,6 +34,22 @@ Run from isolated `feat/bb53-emitter-contracts` worktree after `mise run validat
 
 No broker, registry upload, package publication, existing service restart, live waybill run or board write was done. Only disposable private UNIX-socket Redis children (TCP disabled) and scratch SQLite databases were exercised.
 
+## Compound credential repair (2026-11-29, final)
+
+Independent QUALITY re-review of `5c4444aa5562de430b2b048b6f53b8dfc62d3b1f` (`bb53-delivery/quality-review-final/report.md`) confirmed all four prior repairs but returned REQUEST_CHANGES on one remaining P1: `_CREDENTIAL` relied on `\b`, and because `_` is a word character, compound assignments such as `access_token=...`, `refresh_token=...`, `client_secret=...` and `AWS_SECRET_ACCESS_KEY=...` passed canonical validation and persisted in restarted SQLite audit storage.
+
+Narrow fix, two owned files only:
+
+- `services/agent-hooks/core/service_observation.py`: `_CREDENTIAL` now uses an identifier-boundary lookbehind `(?<![A-Za-z0-9])` plus an optional compound suffix `(?:[_-][A-Za-z0-9_-]*)?` before the `=`/`:` delimiter, and `api[_-]*key` admits hyphenated/concatenated forms. No classifier broadening; this is still the fixed assignment-key detector. Wax `audio.*` projections consume the same shared `assert_safe_token`, so one change covers both call sites.
+- `ops/smoketest/smoketest-bb53-contracts.py`: +4 tests (~97 lines). Component/position matrix of synthetic compound keys (`token`/`secret`/`password`/`passwd`/`apikey`/`api_key`/`api-key`, `_`/`-` separators, prefix/suffix positions, both `=` and `:`) must fail `assert_safe_token`; schema-valid compound markers in monitoring cursor/result fields and Wax `reason_code`/`cause_code` must fail real `validate_envelope`/`AuditFixture.accept` with zero persisted batches after close/restart; legitimate tokens (`access_token`, `client_secret`, `refresh-token` bare, `tokenizer=done`, `secretary=ready`, `passwordless=enabled`, `api_keyboard=ready`, journal cursor, template/escaped units including `app@access_token.service`) must still validate, persist and dedup after restart. All values are invented synthetic strings.
+
+Verification (scratch `bb53-delivery/final-credential-repair/`, exit codes + logs; venv Python 3.12.10, Pydantic 2.14.1, jsonschema 4.26.0, `PYTHONPATH` cleared, bytecode disabled):
+
+- `ops/smoketest/smoketest-bb53-contracts.py`: **31/31 pass** (includes real Lua ASM edges on a disposable UNIX-socket Redis; no skips).
+- Unchanged required gates: `mise run validate:schemas` exit 0, `smoketest:schema-contract-consistency` exit 0, `smoketest:bloodbank-naming` exit 0.
+- `tools/contracts/generate_bb53.py --check` exit 0 (29 contracts, drift pass); strict offline `tsc --noEmit --strict` on `sdk/bb53/{types,index,examples/audit-consumer}.ts` exit 0 (Node 26.5.0).
+- Regressions: validator `test_validate*` 18, maintenance-reporting, system-multiplexer, project suites all exit 0. `git diff --check` clean; worktree contains only the two owned source edits plus this artifact. No schema bytes changed.
+
 ## Review and landing
 
 This is an unpushed candidate for independent SPEC and QUALITY review before parent-managed integration. The shared primary worktree and every other worktree remain untouched. Parent owns ticket lifecycle and downstream owner adoption gate.

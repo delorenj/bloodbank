@@ -11,7 +11,13 @@ SERVICE_TYPES = frozenset(f"bloodbank.system.service.{a}" for a in ("failed", "r
 TOKEN_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
 UNIT_PATTERN = r"^(?:[A-Za-z0-9_.:@-]|\\x[0-9a-fA-F]{2})+\.(?:service|scope|slice|socket|target|timer|path|mount|automount|swap|device)$"
 TIME_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$"
-_CREDENTIAL = re.compile(r"(?:\bBearer\b|\b(?:password|passwd|token|secret|api[_-]?key)\s*[=:])", re.IGNORECASE)
+# Underscores are regex word characters; credential components need identifier
+# boundaries, not \b. Match any compound suffix up to the assignment delimiter.
+_CREDENTIAL = re.compile(
+    r"(?:\bBearer\b|(?<![A-Za-z0-9])(?:password|passwd|token|secret|api[_-]*key)"
+    r"(?:[_-][A-Za-z0-9_-]*)?\s*[=:])",
+    re.IGNORECASE,
+)
 _SAFE_CONTEXT = {
     "unit_failed": "Unit failure observed; context withheld.",
     "restart_observed": "Service restart observed; context withheld.",
