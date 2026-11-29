@@ -55,7 +55,7 @@ function assertAuthorityContract(prompt) {
   assert.match(selection, /read applicable standing owner and owning-repo delivery policy as well as any policy explicitly linked by the live ticket/);
   assert.match(selection, /Do not infer authority from its title, labels, the dispatch event, or a remembered instruction/);
   assert.match(selection, /Standing approval for ordinary source delivery applies to accepted implementation without a repeated ticket grant/);
-  assert.match(selection, /standing merge approval alone is not evidence of that delivery authority/);
+  assert.match(selection, /Never hold a ticket to ask whether its code may be committed, pushed or merged/);
   assert.match(selection, /explicit live local-only \/ no-push \/ no-merge \/ no-landing restriction overrides standing delivery authority/);
   assert.match(selection, /live ticket or applicable policy read fails, or authority is genuinely missing, ambiguous, incomplete or conflicting, stop before edits or commits; do not push, merge or land/);
   assert.match(selection, /Hold with `lifecycle:needs-input` and ask one concrete question/);

@@ -465,7 +465,7 @@ test('the delegation prompt re-reads the ticket before it acts', () => {
   const commit = prompt.indexOf('Commit only this ticket');
   assert.ok(authority >= 0 && authority < sharedSafeguards);
   assert.ok(sharedSafeguards < localLane && localLane < work && work < commit);
-  assert.match(prompt, /standing merge approval alone is not evidence of that delivery authority/);
+  assert.match(prompt, /That standing grant exists: Jarad.s approval of 2026-11-15/);
   assert.match(prompt, /authority is genuinely missing, ambiguous, incomplete or conflicting, stop before edits or commits/);
   assert.match(prompt, /applicable standing owner\/owning-repo policy affirmatively authorizes ordinary source delivery/);
   assert.match(prompt, /ticket need not repeat that standing grant/);
