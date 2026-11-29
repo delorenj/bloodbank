@@ -1,19 +1,42 @@
-# BB-37 hook observation desk — activation prepared, not registered
+# BB-37 hook observation desk — interpreter alignment pending review
 
 Retain complete-window evidence for **all five named hook handlers**, rather than
 another one-off missing-binary counter (`belsky-doctrine`). Bloodbank owns receipts;
 Waybill owns native-turn discovery/capture; Pilot owns ticket access; Candybar is
 the only clock. This desk does not restart anything or generate hook traffic.
 
-**Readiness:** bounded sampler, autonomous native-turn provenance and supported
-one-label hold release are independently approved at
+The observation implementation is independently approved at
 `ad3296f9fb92ea7e9774847e73c3cad06a802f04`; application code is unchanged.
-Parent-authorized activation is prepared: runner argv now permits guarded release,
-while `enabled = false` preserves create-disabled registration. This source is
-still **unregistered and not resumed**; no API registration, board write or live
-acceptance window was installed by this delivery. Parent coordinates the new
-window, exact owned marker/hold binding, registration readback and later resume.
-The focused tests use disposable SQLite and private fake executables. See `AUDIT.md`.
+Parent registered the desk and established a pinned window/owned hold, but paused
+the registration after two failed manual invocations. This **unlanded correction**
+aligns only the runner interpreter with the existing Python/SQLite pin; it does
+not update or resume Candybar. `enabled = false` remains create-disabled metadata.
+The parent must review/land the delta, sync only this runner while paused, read
+back its definition, and verify before resuming. No board write or new window is
+performed by this correction. See `AUDIT.md` for source-review history.
+
+## Interpreter identity and paused-run diagnosis
+
+Use the **exact absolute manifest interpreter** for init, reports and execution,
+not the caller's ambient `python3`. The current window pins Python 3.14.9 and
+SQLite 3.53.1; the old `/usr/bin/python3` runner supplied 3.13.7/3.46.1 and a
+read-only report under the executor environment returns
+`interpreter_version_changed`. Shell `python3` and executor-venv `python3` are
+also different. `-I` does not align Python or bundled SQLite versions.
+
+The replacement is the existing standalone installed Python, not a transient
+Hermes environment venv. Its versions match the live pin. A bounded no-release
+pass under the executor environment succeeded and retained an additional sample
+without invalidation. No auth overlay or app-code change was needed. The two old
+Candybar records retain only exit 1 and empty stderr; stdout was not stored, so
+their exact historical desk error cannot be recovered. This is a reproduced
+current mismatch, not invented historical stdout.
+
+This config-only correction does not change the desk code hash or existing
+config/hold binding; preserve them and all samples append-only. If the pinned
+interpreter disappears or changes versions, pause and reconcile deliberately:
+never edit old pins or weaken the check. Any future app-code/source pin change
+still requires a new private window, preserving the old one.
 
 ## Supported release and its limits
 
@@ -174,16 +197,17 @@ even when a graph witness already exists. Manual import applies identical gates:
 ```sh
 # All commands from the reviewed owning checkout; examples, not executed setup.
 DESK=.candybars/bb37-hook-observation/check.py
-python3 -I "$DESK" init --hold-actor NATIVE_PM_ACTOR_UUID
-python3 -I "$DESK" hold-comment
+PY=/home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14
+"$PY" -I "$DESK" init --hold-actor NATIVE_PM_ACTOR_UUID
+"$PY" -I "$DESK" hold-comment
 # PM later places EXACT returned text as latest comment, from EXACT actor, and
 # applies its evidence hold. Read back and bind that exact native comment ID:
-python3 -I "$DESK" bind-hold --comment-id PM_CREATED_NATIVE_COMMENT_ID
+"$PY" -I "$DESK" bind-hold --comment-id PM_CREATED_NATIVE_COMMENT_ID
 # This worker did none of that live setup. No provenance assertion is needed.
-python3 -I "$DESK" run --no-release
-python3 -I "$DESK" capture
-python3 -I "$DESK" import-waybill /private/0600/capture.waybill.json
-python3 -I "$DESK" report
+"$PY" -I "$DESK" run --no-release
+"$PY" -I "$DESK" capture
+"$PY" -I "$DESK" import-waybill /private/0600/capture.waybill.json
+"$PY" -I "$DESK" report
 ```
 
 `--runtime` before subcommand selects a distinct private ignored runtime for a
@@ -200,17 +224,26 @@ unassigned, unarchived/nonterminal. A newer unrelated comment/hold refuses.
 ## Tests and planned activation boundary
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I .candybars/bb37-hook-observation/test_check.py -v
-candybar register -n bb37-hook-observation --dry-run
+PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I .candybars/bb37-hook-observation/test_check.py -q
+PYTHONDONTWRITEBYTECODE=1 /home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14 -I .candybars/bb37-hook-observation/test_check.py -q
+candybar register -n bb37-hook-observation --update --dry-run
 ```
 
-This manifest is prepared for parent-authorized activation, **not registered**.
-Its runner omits `--no-release` so eventual scheduled invocations can release only
-the bound evidence hold after all gates pass. `enabled = false` remains creation
-metadata: the parent must register only this job (`-n bb37-hook-observation`), read
-back its disabled state and runner, establish the pinned window and exact owned
-hold binding, and explicitly resume it. No registration, init, binding or resume
-is performed by this source landing. A dry-run is not registration.
+The 35-test focused suite passes under both interpreters (25.230s system,
+24.061s pinned standalone). An initial standalone run failed eight actual-CLI
+fixtures because the harness initialized with its parent interpreter but invoked
+hardcoded system Python. The harness now uses `sys.executable` for desk children;
+a regression independently mismatches each Python/SQLite pin and verifies refusal
+before provider calls, samples or release. Production `check.py` is unchanged.
+The scoped registration dry-run plans a runner-only update, not an activation.
+
+Registration is currently **paused**. This correction is pending source review,
+landing and a scoped definition sync; no sync or resume occurred in development.
+Runner argv still omits `--no-release` so eventual scheduled invocations can
+release only the bound hold after all gates pass. `enabled = false` is creation
+metadata and definition sync does not resume an existing job. Parent owns the
+scoped update, paused runner/version readback and later resume. A dry-run is not
+registration, an update or a successful scheduled invocation.
 
 Do not park another empty repeating hold: evidence preserves each false gate,
 with no board comments or PM wake on false. Human-held tickets stop before
