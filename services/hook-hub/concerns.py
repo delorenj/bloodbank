@@ -344,6 +344,17 @@ def dispatch(concern: str, raw: dict) -> dict:
         except (ValueError, TypeError):
             pass
         return result("failed", "handler_invalid_outcome", exit_code=1)
+    if concern == "car-desk-context":
+        # HOLOC-80: what Jarad said to this agent from the car (the fast desk's turns) reaches every session of it.
+        if os.environ.get("CAR_DESK_CONTEXT", "1").lower() in {"0", "off", "false"}:
+            return result("skipped", "context_disabled")
+        if cli != "hermes" or native != "pre_llm_call":
+            return result("skipped", "not_a_hermes_turn")
+        from desk_context import build, identity
+        reason, text = build(*identity(raw))
+        if not text:
+            return result("skipped", reason)
+        return result("succeeded", reason, context_output(text, cli, native))
     if concern.startswith("hindsight-"):
         from hindsight import dispatch as memory_dispatch
         return memory_dispatch(concern, payload, cli, native)

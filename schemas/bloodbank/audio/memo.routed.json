@@ -50,6 +50,20 @@
           "minLength": 1,
           "description": "The fast model's decision for this turn: reply, propose, confirm, cancel, end, direct or handoff (open set)."
         },
+        "heard_text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The driver's words for this turn (speech-to-text, up to 2000 characters). With say, one fact holds the whole exchange; the hook-hub car-desk-context handler gives it to every Hermes session of the agent (HOLOC-80)."
+        },
+        "say": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the desk spoke in the agent's voice (up to 600 characters); null when the turn went direct to the agent."
+        },
         "model_answered": {
           "type": [
             "string",

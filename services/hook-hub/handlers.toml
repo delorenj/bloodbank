@@ -77,6 +77,24 @@ order = 6
 enabled = true
 
 [[handler]]
+# HOLOC-80: the car desk (holocene inbox-watcher) answers many car memos in an
+# agent's voice without running the agent, and a memo it hands over runs in
+# its own one-off session. Every Hermes turn gets the car exchanges its
+# session has not seen yet (bloodbank.audio.memo.routed in Candystore), once,
+# so the agent's Telegram chat and every other session know what was said in
+# the car. Not subagents, cron or oneshot runs. Per-session cursor (a /new
+# inherits its parent's); fails open. desk_context.py. /usr/bin/python3, not
+# the mise shim: this runs on every Hermes turn (it has yaml and zoneinfo).
+id = "car-desk-context"
+mode = "sync"
+on_native = ["pre_llm_call"]
+clis = ["hermes"]
+command = ["/usr/bin/python3", "~/.agents/hooks/hub/concerns.py", "car-desk-context"]
+timeout_ms = 1500
+order = 7
+enabled = true
+
+[[handler]]
 id = "candystore-context-kimi"
 mode = "sync"
 on = ["prompt_submit"]
