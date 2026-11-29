@@ -93,6 +93,7 @@ def generate(dest):
             "schema_revision": schema["x-schema-revision"],
             "sha256": hashlib.sha256(paths[uri].read_bytes()).hexdigest(),
             "python_export": schema["title"], "typescript_export": schema["title"],
+            **({"adoption": schema["x-bb53-adoption"]} if "x-bb53-adoption" in schema else {}),
         })
     write(dest / "inventory.json", json.dumps(inventory, indent=2) + "\n")
     types = [row["type"] for row in inventory]

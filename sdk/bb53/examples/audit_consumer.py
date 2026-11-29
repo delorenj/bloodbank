@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "services/agent-hooks"))
 from core.validate import validate_envelope
+from core.service_observation import source_partition
 
 MODELS = importlib.import_module("sdk.bb53.models")
 INVENTORY = json.loads((ROOT / "sdk/bb53/inventory.json").read_text())
@@ -29,7 +30,7 @@ class AuditFixture:
             CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS observations (
                 id TEXT PRIMARY KEY, family TEXT NOT NULL, batch TEXT NOT NULL,
-                incident TEXT, evidence TEXT);
+                partition TEXT NOT NULL, incident TEXT, evidence TEXT);
         """)
 
     def close(self):
@@ -57,8 +58,9 @@ class AuditFixture:
                 if self.db.execute("SELECT 1 FROM observations WHERE id=?", (row["observation_id"],)).fetchone():
                     raise ValueError("overlapping batch membership (initial must be excluded from summary)")
             self.db.execute("INSERT INTO batches VALUES (?,?)", (envelope["id"], body))
-            self.db.executemany("INSERT INTO observations VALUES (?,?,?,?,?)", [
-                (row["observation_id"], envelope["type"], envelope["id"], row["incident_id"], row["incident_evidence"])
+            partition = json.dumps(source_partition(envelope["data"]["source"]), separators=(",", ":"))
+            self.db.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?)", [
+                (row["observation_id"], envelope["type"], envelope["id"], partition, row["incident_id"], row["incident_evidence"])
                 for row in rows
             ])
         return True
@@ -67,9 +69,14 @@ class AuditFixture:
         return dict(self.db.execute("SELECT family, count(*) FROM observations GROUP BY family"))
 
     def evidenced_incidents(self):
-        # A shared explicit source-evidence key associates two families. Timestamp
-        # proximity and envelope correlation alone never create an incident.
-        return [row[0] for row in self.db.execute("""
-            SELECT incident FROM observations WHERE incident IS NOT NULL
-            GROUP BY incident HAVING count(DISTINCT evidence)=1 AND count(DISTINCT family)>1
+        # Local evidence labels only associate within the same host/boot/manager/UID.
+        # Return the partition too: equal local incident labels are not global IDs.
+        return [{"source_partition": json.loads(partition), "incident_id": incident}
+                for partition, incident in self.db.execute("""
+            SELECT partition, incident FROM observations WHERE incident IS NOT NULL
+            GROUP BY partition, incident
+            HAVING count(DISTINCT evidence)=1
+                AND max(family='bloodbank.system.service.failed')=1
+                AND max(family='bloodbank.system.service.oom_killed')=1
+            ORDER BY partition, incident
         """)]

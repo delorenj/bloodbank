@@ -884,6 +884,10 @@ acceptance/configuration/wake are pending. No publication is authorized here.
 The [finite schema-derived inventory](../sdk/bb53/inventory.json) records all
 29 requested facts, exact types, subjects, kinds, meanings, schema revisions and
 SDK exports. [Owner adoption and monitoring obligations](contracts/bb-53-emitters.md)
+include required sanitized Wax payload/envelope transformations (not direct
+compatibility with current emitter bytes), the arbiter's initial `none` sentinel,
+and canonical source identities. Only OOM attribution spans user/system/unknown
+manager scope; MONI-3 failures stay user-scoped. These obligations
 are part of this contract. No wildcard is an address. Hindsight operation names
 map to provider-neutral `memory.record.retained`, `memory.query.recalled`,
 `memory.bank.consolidated`, `memory.mental_model.refreshed`, and

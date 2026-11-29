@@ -13,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     RootModel,
+    confloat,
     conint,
     constr,
 )
@@ -38,6 +39,11 @@ class Data(BaseModel):
 
 
 class FromState(Enum):
+    """
+    none means no prior arbiter state (cold session), not unknown or a self edge.
+    """
+
+    none = "none"
     starting = "starting"
     working = "working"
     tool_running = "tool_running"
@@ -71,6 +77,9 @@ class Data1(BaseModel):
     transition_id: constr(min_length=1, max_length=160)
     scope: constr(min_length=1, max_length=160)
     from_state: FromState
+    """
+    none means no prior arbiter state (cold session), not unknown or a self edge.
+    """
     to_state: ToState
     signal: constr(min_length=1, max_length=80)
     observed_at: AwareDatetime
@@ -81,10 +90,55 @@ class Data2(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    file_id: constr(min_length=1, max_length=160)
-    session_id: constr(min_length=1, max_length=160)
-    sha256: constr(pattern=r"^[0-9a-f]{64}$", min_length=1, max_length=64)
-    media_type: constr(min_length=1, max_length=80)
+    project: Literal["wax"]
+    item_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
+    )
+    from_state: Optional[
+        constr(
+            pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$",
+            min_length=0,
+            max_length=160,
+        )
+    ] = None
+    to_state: Literal["complete"]
+    cause_code: Optional[
+        constr(
+            pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$",
+            min_length=0,
+            max_length=160,
+        )
+    ] = None
+
+
+class Data3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    schema_version: Literal[1]
+    project: Literal["wax"]
+    item_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
+    )
+    bytes: conint(ge=0)
+    origin: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=100
+    )
+    from_state: Optional[
+        constr(
+            pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$",
+            min_length=0,
+            max_length=160,
+        )
+    ] = None
+    to_state: Literal["pending"] = "pending"
+    cause_code: Optional[
+        constr(
+            pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$",
+            min_length=0,
+            max_length=160,
+        )
+    ] = None
 
 
 class Data4(BaseModel):
@@ -92,13 +146,29 @@ class Data4(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    file_id: constr(min_length=1, max_length=160)
-    session_id: constr(min_length=1, max_length=160)
-    sha256: constr(pattern=r"^[0-9a-f]{64}$", min_length=1, max_length=64)
-    media_type: constr(min_length=1, max_length=80)
-    destination_alias: constr(
-        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100
+    project: Literal["wax"]
+    item_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
     )
+    bytes: Optional[conint(ge=0)] = None
+    origin: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=100)
+    ] = None
+    from_state: Optional[
+        constr(
+            pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$",
+            min_length=0,
+            max_length=160,
+        )
+    ] = None
+    to_state: Literal["pending"]
+    cause_code: Optional[
+        constr(
+            pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$",
+            min_length=0,
+            max_length=160,
+        )
+    ] = None
 
 
 class Data5(BaseModel):
@@ -106,17 +176,40 @@ class Data5(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    session_id: constr(min_length=1, max_length=160)
-    device_alias: constr(
-        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100
+    project: Literal["wax"]
+    item_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
     )
+    from_state: Optional[
+        constr(
+            pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$",
+            min_length=0,
+            max_length=160,
+        )
+    ] = None
+    to_state: Literal["archived"]
+    cause_code: Optional[
+        constr(
+            pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$",
+            min_length=0,
+            max_length=160,
+        )
+    ] = None
 
 
-class Status(Enum):
-    idle = "idle"
-    running = "running"
-    degraded = "degraded"
-    stopped = "stopped"
+class Data6(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    schema_version: Literal[1]
+    project: Literal["wax"]
+    capture_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
+    )
+    duration_s: Optional[confloat(ge=0.0)] = None
+    bytes: conint(ge=0)
+    segments_used: conint(ge=0)
+    segments_skipped: conint(ge=0)
 
 
 class Data7(BaseModel):
@@ -124,8 +217,28 @@ class Data7(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    pipeline_id: constr(min_length=1, max_length=160)
-    status: Status
+    project: Literal["wax"]
+    capture_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
+    )
+    started_at: Optional[AwareDatetime] = None
+    codec: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=50
+    )
+    bitrate: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=40
+    )
+    sample_rate_hz: conint(ge=1)
+    channels: conint(ge=1)
+    trigger: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=100
+    )
+    segment_seconds: confloat(ge=0.0)
+
+
+class Machine(Enum):
+    stream = "stream"
+    inbox = "inbox"
 
 
 class Data8(BaseModel):
@@ -133,11 +246,31 @@ class Data8(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    item_id: constr(min_length=1, max_length=160)
-    task_id: constr(min_length=1, max_length=160)
-    ep_slug: constr(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100)
-    attempt: conint(ge=1)
-    pass_revision: conint(ge=1)
+    project: Literal["wax"]
+    machine: Machine
+    from_: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160)
+    ] = Field(..., alias="from")
+    to: constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160)
+    cause_code: Optional[
+        constr(
+            pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$",
+            min_length=0,
+            max_length=160,
+        )
+    ] = None
+    generation: conint(ge=0)
+    pending: Optional[conint(ge=0)] = None
+
+
+class ChangedField(
+    RootModel[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160)
+    ]
+):
+    root: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
+    )
 
 
 class Data9(BaseModel):
@@ -145,14 +278,18 @@ class Data9(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    item_id: constr(min_length=1, max_length=160)
-    task_id: constr(min_length=1, max_length=160)
-    ep_slug: constr(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100)
-    attempt: conint(ge=1)
-    pass_revision: conint(ge=1)
-    reason_code: constr(
-        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100
+    project: Literal["wax"]
+    item_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
     )
+    ep_slug: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=100
+    )
+    attempt: conint(ge=1)
+    pass_version: conint(ge=1)
+    command_id: UUID
+    duration_s: confloat(ge=0.0)
+    changed_fields: List[ChangedField] = Field(..., max_length=100)
 
 
 class Data10(BaseModel):
@@ -160,11 +297,22 @@ class Data10(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    item_id: constr(min_length=1, max_length=160)
-    task_id: constr(min_length=1, max_length=160)
-    ep_slug: constr(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100)
+    project: Literal["wax"]
+    item_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
+    )
+    ep_slug: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=100
+    )
     attempt: conint(ge=1)
-    pass_revision: conint(ge=1)
+    pass_version: conint(ge=1)
+    command_id: UUID
+    duration_s: confloat(ge=0.0)
+    changed_fields: List[ChangedField] = Field(..., max_length=100)
+    reason_code: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=100)
+    ] = None
+    returncode: Optional[int] = None
 
 
 class Data11(BaseModel):
@@ -172,14 +320,20 @@ class Data11(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    item_id: constr(min_length=1, max_length=160)
-    task_id: constr(min_length=1, max_length=160)
-    ep_slug: constr(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100)
-    attempt: conint(ge=1)
-    pass_revision: conint(ge=1)
-    reason_code: constr(
-        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100
+    project: Literal["wax"]
+    item_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
     )
+    ep_slug: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=100
+    )
+    attempt: conint(ge=1)
+    command_id: UUID
+    command_subject: Literal["bloodbank.cmd.audio.task.start"]
+    idempotency_key: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256
+    )
+    invoked_by: Literal["wax"]
 
 
 class Data12(BaseModel):
@@ -187,10 +341,18 @@ class Data12(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    item_id: constr(min_length=1, max_length=160)
-    task_id: constr(min_length=1, max_length=160)
-    ep_slug: constr(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100)
-    pass_revision: conint(ge=1)
+    project: Literal["wax"]
+    item_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
+    )
+    ep_slug: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=100
+    )
+    attempt: conint(ge=1)
+    pass_version: conint(ge=1)
+    command_id: UUID
+    duration_s: confloat(ge=0.0)
+    changed_fields: List[ChangedField] = Field(..., max_length=100)
 
 
 class Data13(BaseModel):
@@ -198,11 +360,14 @@ class Data13(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    item_id: constr(min_length=1, max_length=160)
-    task_id: constr(min_length=1, max_length=160)
-    ep_slug: constr(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100)
+    project: Literal["wax"]
+    item_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
+    )
+    ep_slug: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=100
+    )
     attempt: conint(ge=1)
-    pass_revision: conint(ge=1)
 
 
 class Data14(BaseModel):
@@ -210,11 +375,16 @@ class Data14(BaseModel):
         extra="forbid",
     )
     schema_version: Literal[1]
-    nudge_id: constr(min_length=1, max_length=160)
-    binding_id: constr(min_length=1, max_length=160)
-    reason_code: constr(
-        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100
+    project: Literal["wax"]
+    item_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160
     )
+    ep_slug: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=100
+    )
+    attempt: conint(ge=1)
+    pass_version: conint(ge=1)
+    command_id: UUID
 
 
 class Data15(BaseModel):
@@ -224,9 +394,21 @@ class Data15(BaseModel):
     schema_version: Literal[1]
     nudge_id: constr(min_length=1, max_length=160)
     binding_id: constr(min_length=1, max_length=160)
+    reason_code: constr(
+        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100
+    )
 
 
 class Data16(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    schema_version: Literal[1]
+    nudge_id: constr(min_length=1, max_length=160)
+    binding_id: constr(min_length=1, max_length=160)
+
+
+class Data17(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
@@ -243,7 +425,7 @@ class Project(BaseModel):
     slug: constr(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100)
 
 
-class Data21(BaseModel):
+class Data22(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
@@ -259,7 +441,7 @@ class Data21(BaseModel):
     verified: Literal[True]
 
 
-class Data22(BaseModel):
+class Data23(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
@@ -272,7 +454,7 @@ class Data22(BaseModel):
     )
 
 
-class Data23(BaseModel):
+class Data24(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
@@ -287,7 +469,7 @@ class Data23(BaseModel):
     ref: constr(min_length=1, max_length=160)
 
 
-class Data24(BaseModel):
+class Data25(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
@@ -297,7 +479,7 @@ class Data24(BaseModel):
     artifact_id: constr(min_length=1, max_length=160)
 
 
-class Data25(BaseModel):
+class Data26(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
@@ -320,7 +502,7 @@ class Source(BaseModel):
     host: constr(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100)
     boot_id: UUID
     manager: Literal["user"]
-    manager_uid: Optional[conint(ge=0)] = None
+    manager_uid: Optional[conint(ge=0, le=4294967294)] = None
 
 
 class Mode(Enum):
@@ -348,19 +530,35 @@ class Observation(BaseModel):
         extra="forbid",
     )
     observation_id: UUID
-    source_record_id: constr(min_length=1, max_length=256)
-    cursor: constr(min_length=1, max_length=256)
+    source_record_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256
+    )
+    cursor: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256
+    )
     occurred_at: AwareDatetime
     unit: Optional[
-        constr(pattern=r"^[A-Za-z0-9_.@:-]+$", min_length=1, max_length=160)
+        constr(
+            pattern=r"^(?:[A-Za-z0-9_.:@-]|\\x[0-9a-fA-F]{2})+\.(?:service|scope|slice|socket|target|timer|path|mount|automount|swap|device)$",
+            min_length=1,
+            max_length=160,
+        )
     ] = None
     cgroup: Optional[constr(min_length=1, max_length=256)] = None
-    incident_id: Optional[constr(min_length=1, max_length=160)] = None
-    incident_evidence: Optional[constr(min_length=1, max_length=256)] = None
-    result: Optional[constr(min_length=1, max_length=80)] = None
+    incident_id: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160)
+    ] = None
+    incident_evidence: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256)
+    ] = None
+    result: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=80)
+    ] = None
     exit_code: ExitCode
     exit_status: Optional[conint(ge=0)] = None
-    signal: Optional[constr(min_length=1, max_length=30)] = None
+    signal: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=30)
+    ] = None
     nrestarts: Optional[conint(ge=0)] = None
 
 
@@ -377,9 +575,15 @@ class Coverage(BaseModel):
     )
     basis: Basis
     journal_gap: bool
-    gap_reason: Optional[constr(min_length=1, max_length=160)] = None
-    cursor_before: Optional[constr(min_length=1, max_length=256)] = None
-    cursor_after: constr(min_length=1, max_length=256)
+    gap_reason: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160)
+    ] = None
+    cursor_before: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256)
+    ] = None
+    cursor_after: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256
+    )
     late_records: conint(ge=0)
     replay_horizon_seconds: Literal[86400]
     dedup_retention_seconds: Literal[604800]
@@ -401,7 +605,7 @@ class ContextItem(BaseModel):
     redacted: Literal[True]
 
 
-class Data26(BaseModel):
+class Data27(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
@@ -416,6 +620,19 @@ class Data26(BaseModel):
     context: List[ContextItem] = Field(..., max_length=5)
 
 
+class Manager(Enum):
+    user = "user"
+    system = "system"
+    NoneType_None = None
+
+
+class Source1(BaseModel):
+    host: constr(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100)
+    boot_id: UUID
+    manager: Manager
+    manager_uid: Optional[conint(ge=0, le=4294967294)] = None
+
+
 class Killer(Enum):
     kernel = "kernel"
     oomd = "oomd"
@@ -428,15 +645,27 @@ class KillUnit(Enum):
 
 class Observation1(BaseModel):
     observation_id: UUID
-    source_record_id: constr(min_length=1, max_length=256)
-    cursor: constr(min_length=1, max_length=256)
+    source_record_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256
+    )
+    cursor: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256
+    )
     occurred_at: AwareDatetime
     unit: Optional[
-        constr(pattern=r"^[A-Za-z0-9_.@:-]+$", min_length=1, max_length=160)
+        constr(
+            pattern=r"^(?:[A-Za-z0-9_.:@-]|\\x[0-9a-fA-F]{2})+\.(?:service|scope|slice|socket|target|timer|path|mount|automount|swap|device)$",
+            min_length=1,
+            max_length=160,
+        )
     ] = None
     cgroup: Optional[constr(min_length=1, max_length=256)] = None
-    incident_id: Optional[constr(min_length=1, max_length=160)] = None
-    incident_evidence: Optional[constr(min_length=1, max_length=256)] = None
+    incident_id: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160)
+    ] = None
+    incident_evidence: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256)
+    ] = None
     killer: Killer
     kill_unit: KillUnit
     confirmed: Literal[True]
@@ -450,9 +679,15 @@ class Coverage1(BaseModel):
     )
     basis: Basis
     journal_gap: bool
-    gap_reason: Optional[constr(min_length=1, max_length=160)] = None
-    cursor_before: Optional[constr(min_length=1, max_length=256)] = None
-    cursor_after: constr(min_length=1, max_length=256)
+    gap_reason: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160)
+    ] = None
+    cursor_before: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256)
+    ] = None
+    cursor_after: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256
+    )
     late_records: conint(ge=0)
     replay_horizon_seconds: Literal[86400]
     dedup_retention_seconds: Literal[604800]
@@ -467,12 +702,12 @@ class ContextItem1(BaseModel):
     redacted: Literal[True]
 
 
-class Data27(BaseModel):
+class Data28(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     schema_version: Literal[1]
-    source: Source
+    source: Source1
     batch_id: UUID
     mode: Mode
     window: Window
@@ -482,21 +717,45 @@ class Data27(BaseModel):
     context: List[ContextItem1] = Field(..., max_length=5)
 
 
+class Source2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    host: constr(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=1, max_length=100)
+    boot_id: UUID
+    manager: Literal["user"]
+    manager_uid: Optional[conint(ge=0, le=4294967294)] = None
+
+
 class Observation2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     observation_id: UUID
-    source_record_id: constr(min_length=1, max_length=256)
-    cursor: constr(min_length=1, max_length=256)
+    source_record_id: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256
+    )
+    cursor: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256
+    )
     occurred_at: AwareDatetime
     unit: Optional[
-        constr(pattern=r"^[A-Za-z0-9_.@:-]+$", min_length=1, max_length=160)
+        constr(
+            pattern=r"^(?:[A-Za-z0-9_.:@-]|\\x[0-9a-fA-F]{2})+\.(?:service|scope|slice|socket|target|timer|path|mount|automount|swap|device)$",
+            min_length=1,
+            max_length=160,
+        )
     ] = None
     cgroup: Optional[constr(min_length=1, max_length=256)] = None
-    incident_id: Optional[constr(min_length=1, max_length=160)] = None
-    incident_evidence: Optional[constr(min_length=1, max_length=256)] = None
-    invocation_id: Optional[constr(min_length=1, max_length=160)] = None
+    incident_id: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160)
+    ] = None
+    incident_evidence: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256)
+    ] = None
+    invocation_id: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160)
+    ] = None
     nrestarts: Optional[conint(ge=0)] = None
 
 
@@ -506,9 +765,15 @@ class Coverage2(BaseModel):
     )
     basis: Basis
     journal_gap: bool
-    gap_reason: Optional[constr(min_length=1, max_length=160)] = None
-    cursor_before: Optional[constr(min_length=1, max_length=256)] = None
-    cursor_after: constr(min_length=1, max_length=256)
+    gap_reason: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=160)
+    ] = None
+    cursor_before: Optional[
+        constr(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256)
+    ] = None
+    cursor_after: constr(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$", min_length=1, max_length=256
+    )
     late_records: conint(ge=0)
     replay_horizon_seconds: Literal[86400]
     dedup_retention_seconds: Literal[604800]
@@ -523,12 +788,12 @@ class ContextItem2(BaseModel):
     redacted: Literal[True]
 
 
-class Data28(BaseModel):
+class Data29(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     schema_version: Literal[1]
-    source: Source
+    source: Source2
     batch_id: UUID
     mode: Mode
     window: Window
@@ -876,7 +1141,7 @@ class AgentStateTransitioned(Field33GODCloudEventsBaseEnvelopeV1):
 
 class AudioFileClosed(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    The recording file writer closed the audio file.
+    Wax item entered complete ledger state; pipeline item completion, not file-writer close.
     """
 
     type: Literal["bloodbank.audio.file.closed"]
@@ -893,7 +1158,7 @@ class AudioFileClosed(Field33GODCloudEventsBaseEnvelopeV1):
 
 class AudioFileRecorded(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    An audio recording was captured to a file.
+    Wax discovered/registered a content-addressed inbox item (including manually supplied media), or the ledger returned an item to pending. Not proof a new recording or writer close occurred.
     """
 
     type: Literal["bloodbank.audio.file.recorded"]
@@ -907,12 +1172,12 @@ class AudioFileRecorded(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data2
+    data: Union[Data3, Data4]
 
 
 class AudioFileSent(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    An audio file was handed off to a named logical destination; not proof of playback.
+    Wax item entered archived ledger state; archive transition, not playback or arbitrary network handoff.
     """
 
     type: Literal["bloodbank.audio.file.sent"]
@@ -924,12 +1189,12 @@ class AudioFileSent(Field33GODCloudEventsBaseEnvelopeV1):
     dataschema: Literal["apicurio://holyfields/bloodbank.audio.file.sent/versions/1"]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data4
+    data: Data5
 
 
 class AudioSessionEnded(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    One audio capture session ended.
+    Wax capture finalization produced the final inbox media, including segment counts; not an individual enrichment completion.
     """
 
     type: Literal["bloodbank.audio.session.ended"]
@@ -943,12 +1208,12 @@ class AudioSessionEnded(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data5
+    data: Data6
 
 
 class AudioSessionStarted(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    One audio capture session started.
+    Wax encoder capture session started after observed ffmpeg exec; capture_id is the existing rid, not an invented session identity.
     """
 
     type: Literal["bloodbank.audio.session.started"]
@@ -962,12 +1227,12 @@ class AudioSessionStarted(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data5
+    data: Data7
 
 
 class AudioStatusUpdated(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    An audio pipeline status snapshot, not an individual task completion.
+    Wax stream/inbox state transition with ledger generation and observed pending count, not an invented generic pipeline status snapshot.
     """
 
     type: Literal["bloodbank.audio.status.updated"]
@@ -981,12 +1246,12 @@ class AudioStatusUpdated(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data7
+    data: Data8
 
 
 class AudioTaskCompleted(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    One audio enrichment task attempt completed; not a transcription or harvest fact.
+    One Wax enrichment attempt completed, not the whole item or transcription.
     """
 
     type: Literal["bloodbank.audio.task.completed"]
@@ -1000,12 +1265,12 @@ class AudioTaskCompleted(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data8
+    data: Data9
 
 
 class AudioTaskFailed(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    One audio enrichment task attempt failed; not a transcription or harvest fact.
+    One Wax enrichment attempt failed; not the final-budget exhausted fact. Raw stderr is excluded.
     """
 
     type: Literal["bloodbank.audio.task.failed"]
@@ -1017,12 +1282,12 @@ class AudioTaskFailed(Field33GODCloudEventsBaseEnvelopeV1):
     dataschema: Literal["apicurio://holyfields/bloodbank.audio.task.failed/versions/1"]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data9
+    data: Data10
 
 
 class AudioTaskRequested(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    One audio enrichment task attempt requested; not a transcription or harvest fact.
+    Wax audit mirror of the issued enrichment command, including command identity; not proof the pass started.
     """
 
     type: Literal["bloodbank.audio.task.requested"]
@@ -1036,12 +1301,12 @@ class AudioTaskRequested(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data10
+    data: Data11
 
 
 class AudioTaskSkipped(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    One audio enrichment task attempt skipped; not a transcription or harvest fact.
+    One executed Wax pass reported a skip. Pre-run routing/capability skips currently emit no task event; no command identity is invented for them.
     """
 
     type: Literal["bloodbank.audio.task.skipped"]
@@ -1053,12 +1318,12 @@ class AudioTaskSkipped(Field33GODCloudEventsBaseEnvelopeV1):
     dataschema: Literal["apicurio://holyfields/bloodbank.audio.task.skipped/versions/1"]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data11
+    data: Data12
 
 
 class AudioTaskStart(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    Command to start one audio enrichment task; not a transcription.start command.
+    Command identifying a Wax enrichment attempt by item_id, ep_slug and attempt; owner resolves the registered pass locally, not raw argv from the bus.
     """
 
     type: Literal["bloodbank.audio.task.start"]
@@ -1072,12 +1337,12 @@ class AudioTaskStart(Field33GODCloudEventsBaseEnvelopeV1):
     command_id: UUID
     idempotency_key: constr(min_length=1, max_length=256)
     delivery: Literal["single_consumer"]
-    data: Data12
+    data: Data13
 
 
 class AudioTaskStarted(Field33GODCloudEventsBaseEnvelopeV1):
     """
-    One audio enrichment task attempt started; not a transcription or harvest fact.
+    One Wax enrichment attempt started, with observed pass_version and command identity.
     """
 
     type: Literal["bloodbank.audio.task.started"]
@@ -1089,7 +1354,7 @@ class AudioTaskStarted(Field33GODCloudEventsBaseEnvelopeV1):
     dataschema: Literal["apicurio://holyfields/bloodbank.audio.task.started/versions/1"]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data13
+    data: Data14
 
 
 class CrankNudgeRefused(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1108,7 +1373,7 @@ class CrankNudgeRefused(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data14
+    data: Data15
 
 
 class CrankNudgeSent(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1125,7 +1390,7 @@ class CrankNudgeSent(Field33GODCloudEventsBaseEnvelopeV1):
     dataschema: Literal["apicurio://holyfields/bloodbank.crank.nudge.sent/versions/1"]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data15
+    data: Data16
 
 
 class MemoryBankConsolidated(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1144,7 +1409,7 @@ class MemoryBankConsolidated(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data16
+    data: Data17
 
 
 class MemoryMentalModelRefreshed(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1163,7 +1428,7 @@ class MemoryMentalModelRefreshed(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data16
+    data: Data17
 
 
 class MemoryQueryRecalled(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1182,7 +1447,7 @@ class MemoryQueryRecalled(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data16
+    data: Data17
 
 
 class MemoryRecordDeleted(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1201,7 +1466,7 @@ class MemoryRecordDeleted(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data16
+    data: Data17
 
 
 class MemoryRecordRetained(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1220,7 +1485,7 @@ class MemoryRecordRetained(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data16
+    data: Data17
 
 
 class ProjectArtifactPublished(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1239,7 +1504,7 @@ class ProjectArtifactPublished(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data21
+    data: Data22
 
 
 class RepoCommitRecorded(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1258,7 +1523,7 @@ class RepoCommitRecorded(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data22
+    data: Data23
 
 
 class RepoPushCompleted(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1277,7 +1542,7 @@ class RepoPushCompleted(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data23
+    data: Data24
 
 
 class ReportingMemoryAnalyzed(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1296,7 +1561,7 @@ class ReportingMemoryAnalyzed(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data24
+    data: Data25
 
 
 class SystemEventDeadLettered(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1315,7 +1580,7 @@ class SystemEventDeadLettered(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data25
+    data: Data26
 
 
 class SystemServiceFailed(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1334,7 +1599,8 @@ class SystemServiceFailed(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data26
+    data: Data27
+    time: AwareDatetime
 
 
 class SystemServiceOomKilled(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1353,7 +1619,8 @@ class SystemServiceOomKilled(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data27
+    data: Data28
+    time: AwareDatetime
 
 
 class SystemServiceRestarted(Field33GODCloudEventsBaseEnvelopeV1):
@@ -1372,7 +1639,8 @@ class SystemServiceRestarted(Field33GODCloudEventsBaseEnvelopeV1):
     ]
     causationid: Optional[UUID] = None
     ordering_key: constr(min_length=1, max_length=256)
-    data: Data28
+    data: Data29
+    time: AwareDatetime
 
 
 class BB53Envelope(

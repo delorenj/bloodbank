@@ -67,7 +67,11 @@ export type AgentStateTransitioned = GODCloudEventsBaseEnvelopeV1 & {
     schema_version: 1;
     transition_id: string;
     scope: string;
+    /**
+     * none means no prior arbiter state (cold session), not unknown or a self edge.
+     */
     from_state:
+      | "none"
       | "starting"
       | "working"
       | "tool_running"
@@ -95,7 +99,7 @@ export type AgentStateTransitioned = GODCloudEventsBaseEnvelopeV1 & {
   [k: string]: unknown;
 };
 /**
- * The recording file writer closed the audio file.
+ * Wax item entered complete ledger state; pipeline item completion, not file-writer close.
  */
 export type AudioFileClosed = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.file.closed";
@@ -109,15 +113,16 @@ export type AudioFileClosed = GODCloudEventsBaseEnvelopeV1 & {
   ordering_key: string;
   data: {
     schema_version: 1;
-    file_id: string;
-    session_id: string;
-    sha256: string;
-    media_type: string;
+    project: "wax";
+    item_id: string;
+    from_state: string | null;
+    to_state: "complete";
+    cause_code: string | null;
   };
   [k: string]: unknown;
 };
 /**
- * An audio recording was captured to a file.
+ * Wax discovered/registered a content-addressed inbox item (including manually supplied media), or the ledger returned an item to pending. Not proof a new recording or writer close occurred.
  */
 export type AudioFileRecorded = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.file.recorded";
@@ -130,16 +135,12 @@ export type AudioFileRecorded = GODCloudEventsBaseEnvelopeV1 & {
   causationid: string | null;
   ordering_key: string;
   data: {
-    schema_version: 1;
-    file_id: string;
-    session_id: string;
-    sha256: string;
-    media_type: string;
+    [k: string]: unknown;
   };
   [k: string]: unknown;
 };
 /**
- * An audio file was handed off to a named logical destination; not proof of playback.
+ * Wax item entered archived ledger state; archive transition, not playback or arbitrary network handoff.
  */
 export type AudioFileSent = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.file.sent";
@@ -153,16 +154,16 @@ export type AudioFileSent = GODCloudEventsBaseEnvelopeV1 & {
   ordering_key: string;
   data: {
     schema_version: 1;
-    file_id: string;
-    session_id: string;
-    sha256: string;
-    media_type: string;
-    destination_alias: string;
+    project: "wax";
+    item_id: string;
+    from_state: string | null;
+    to_state: "archived";
+    cause_code: string | null;
   };
   [k: string]: unknown;
 };
 /**
- * One audio capture session ended.
+ * Wax capture finalization produced the final inbox media, including segment counts; not an individual enrichment completion.
  */
 export type AudioSessionEnded = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.session.ended";
@@ -176,13 +177,17 @@ export type AudioSessionEnded = GODCloudEventsBaseEnvelopeV1 & {
   ordering_key: string;
   data: {
     schema_version: 1;
-    session_id: string;
-    device_alias: string;
+    project: "wax";
+    capture_id: string;
+    duration_s: number | null;
+    bytes: number;
+    segments_used: number;
+    segments_skipped: number;
   };
   [k: string]: unknown;
 };
 /**
- * One audio capture session started.
+ * Wax encoder capture session started after observed ffmpeg exec; capture_id is the existing rid, not an invented session identity.
  */
 export type AudioSessionStarted = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.session.started";
@@ -196,13 +201,20 @@ export type AudioSessionStarted = GODCloudEventsBaseEnvelopeV1 & {
   ordering_key: string;
   data: {
     schema_version: 1;
-    session_id: string;
-    device_alias: string;
+    project: "wax";
+    capture_id: string;
+    started_at: string | null;
+    codec: string;
+    bitrate: string;
+    sample_rate_hz: number;
+    channels: number;
+    trigger: string;
+    segment_seconds: number;
   };
   [k: string]: unknown;
 };
 /**
- * An audio pipeline status snapshot, not an individual task completion.
+ * Wax stream/inbox state transition with ledger generation and observed pending count, not an invented generic pipeline status snapshot.
  */
 export type AudioStatusUpdated = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.status.updated";
@@ -216,13 +228,18 @@ export type AudioStatusUpdated = GODCloudEventsBaseEnvelopeV1 & {
   ordering_key: string;
   data: {
     schema_version: 1;
-    pipeline_id: string;
-    status: "idle" | "running" | "degraded" | "stopped";
+    project: "wax";
+    machine: "stream" | "inbox";
+    from: string | null;
+    to: string;
+    cause_code: string | null;
+    generation: number;
+    pending: number | null;
   };
   [k: string]: unknown;
 };
 /**
- * One audio enrichment task attempt completed; not a transcription or harvest fact.
+ * One Wax enrichment attempt completed, not the whole item or transcription.
  */
 export type AudioTaskCompleted = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.task.completed";
@@ -236,16 +253,22 @@ export type AudioTaskCompleted = GODCloudEventsBaseEnvelopeV1 & {
   ordering_key: string;
   data: {
     schema_version: 1;
+    project: "wax";
     item_id: string;
-    task_id: string;
     ep_slug: string;
     attempt: number;
-    pass_revision: number;
+    pass_version: number;
+    command_id: string;
+    duration_s: number;
+    /**
+     * @maxItems 100
+     */
+    changed_fields: string[];
   };
   [k: string]: unknown;
 };
 /**
- * One audio enrichment task attempt failed; not a transcription or harvest fact.
+ * One Wax enrichment attempt failed; not the final-budget exhausted fact. Raw stderr is excluded.
  */
 export type AudioTaskFailed = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.task.failed";
@@ -259,17 +282,24 @@ export type AudioTaskFailed = GODCloudEventsBaseEnvelopeV1 & {
   ordering_key: string;
   data: {
     schema_version: 1;
+    project: "wax";
     item_id: string;
-    task_id: string;
     ep_slug: string;
     attempt: number;
-    pass_revision: number;
-    reason_code: string;
+    pass_version: number;
+    command_id: string;
+    duration_s: number;
+    /**
+     * @maxItems 100
+     */
+    changed_fields: string[];
+    reason_code: string | null;
+    returncode: number | null;
   };
   [k: string]: unknown;
 };
 /**
- * One audio enrichment task attempt requested; not a transcription or harvest fact.
+ * Wax audit mirror of the issued enrichment command, including command identity; not proof the pass started.
  */
 export type AudioTaskRequested = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.task.requested";
@@ -283,16 +313,19 @@ export type AudioTaskRequested = GODCloudEventsBaseEnvelopeV1 & {
   ordering_key: string;
   data: {
     schema_version: 1;
+    project: "wax";
     item_id: string;
-    task_id: string;
     ep_slug: string;
     attempt: number;
-    pass_revision: number;
+    command_id: string;
+    command_subject: "bloodbank.cmd.audio.task.start";
+    idempotency_key: string;
+    invoked_by: "wax";
   };
   [k: string]: unknown;
 };
 /**
- * One audio enrichment task attempt skipped; not a transcription or harvest fact.
+ * One executed Wax pass reported a skip. Pre-run routing/capability skips currently emit no task event; no command identity is invented for them.
  */
 export type AudioTaskSkipped = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.task.skipped";
@@ -306,17 +339,22 @@ export type AudioTaskSkipped = GODCloudEventsBaseEnvelopeV1 & {
   ordering_key: string;
   data: {
     schema_version: 1;
+    project: "wax";
     item_id: string;
-    task_id: string;
     ep_slug: string;
     attempt: number;
-    pass_revision: number;
-    reason_code: string;
+    pass_version: number;
+    command_id: string;
+    duration_s: number;
+    /**
+     * @maxItems 100
+     */
+    changed_fields: string[];
   };
   [k: string]: unknown;
 };
 /**
- * Command to start one audio enrichment task; not a transcription.start command.
+ * Command identifying a Wax enrichment attempt by item_id, ep_slug and attempt; owner resolves the registered pass locally, not raw argv from the bus.
  */
 export type AudioTaskStart = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.task.start";
@@ -332,15 +370,15 @@ export type AudioTaskStart = GODCloudEventsBaseEnvelopeV1 & {
   delivery: "single_consumer";
   data: {
     schema_version: 1;
+    project: "wax";
     item_id: string;
-    task_id: string;
     ep_slug: string;
-    pass_revision: number;
+    attempt: number;
   };
   [k: string]: unknown;
 };
 /**
- * One audio enrichment task attempt started; not a transcription or harvest fact.
+ * One Wax enrichment attempt started, with observed pass_version and command identity.
  */
 export type AudioTaskStarted = GODCloudEventsBaseEnvelopeV1 & {
   type: "bloodbank.audio.task.started";
@@ -354,11 +392,12 @@ export type AudioTaskStarted = GODCloudEventsBaseEnvelopeV1 & {
   ordering_key: string;
   data: {
     schema_version: 1;
+    project: "wax";
     item_id: string;
-    task_id: string;
     ep_slug: string;
     attempt: number;
-    pass_revision: number;
+    pass_version: number;
+    command_id: string;
   };
   [k: string]: unknown;
 };
@@ -705,6 +744,7 @@ export type SystemServiceFailed = GODCloudEventsBaseEnvelopeV1 & {
       redacted: true;
     }[];
   };
+  time: string;
   [k: string]: unknown;
 };
 /**
@@ -723,9 +763,11 @@ export type SystemServiceOomKilled = GODCloudEventsBaseEnvelopeV1 & {
   data: {
     schema_version: 1;
     source: {
+      [k: string]: unknown;
+    } & {
       host: string;
       boot_id: string;
-      manager: "user";
+      manager: "user" | "system" | null;
       manager_uid: number | null;
     };
     batch_id: string;
@@ -795,6 +837,7 @@ export type SystemServiceOomKilled = GODCloudEventsBaseEnvelopeV1 & {
       redacted: true;
     }[];
   };
+  time: string;
   [k: string]: unknown;
 };
 /**
@@ -875,6 +918,7 @@ export type SystemServiceRestarted = GODCloudEventsBaseEnvelopeV1 & {
       redacted: true;
     }[];
   };
+  time: string;
   [k: string]: unknown;
 };
 

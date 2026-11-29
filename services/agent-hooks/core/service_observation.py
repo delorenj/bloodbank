@@ -2,31 +2,16 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import uuid
 from datetime import datetime
 
 SERVICE_TYPES = frozenset(f"bloodbank.system.service.{a}" for a in ("failed", "restarted", "oom_killed"))
-
-
-def observation_id(ce_type: str, source: dict, source_record_id: str) -> str:
-    """Identity excludes windows, delivery count, timestamp and publisher boot."""
-    parts = [ce_type, source["host"], source["boot_id"], source["manager"], source["manager_uid"], source_record_id]
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(parts, separators=(",", ":"))))
-
-
-def batch_id(ce_type: str, observation_ids: list[str]) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([ce_type, sorted(observation_ids)], separators=(",", ":"))))
-
-
-def _time(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
-
-
-_PRIVATE = re.compile(
-    r"(?:https?://|(?:^|[\s\"'])(?:/|~/)|\b(?:bearer|password|passwd|token|secret|api[_-]?key)\b|[\w.+-]+@[\w.-]+\.[a-z]{2,})",
-    re.IGNORECASE,
-)
+TOKEN_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
+UNIT_PATTERN = r"^(?:[A-Za-z0-9_.:@-]|\\x[0-9a-fA-F]{2})+\.(?:service|scope|slice|socket|target|timer|path|mount|automount|swap|device)$"
+TIME_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$"
+_CREDENTIAL = re.compile(r"(?:\bBearer\b|\b(?:password|passwd|token|secret|api[_-]?key)\s*[=:])", re.IGNORECASE)
 _SAFE_CONTEXT = {
     "unit_failed": "Unit failure observed; context withheld.",
     "restart_observed": "Service restart observed; context withheld.",
@@ -35,12 +20,82 @@ _SAFE_CONTEXT = {
 }
 
 
+def source_partition(source: dict) -> tuple:
+    """Normalize semantic identities for hashing, without rewriting caller bytes."""
+    uid = source["manager_uid"]
+    if uid is not None:
+        if (isinstance(uid, bool) or not isinstance(uid, (int, float))
+                or not 0 <= uid <= 4294967294 or not math.isfinite(uid) or uid != int(uid)):
+            raise ValueError("manager_uid must be a bounded integral UID or null")
+        uid = int(uid)
+    return source["host"], str(uuid.UUID(source["boot_id"])), source["manager"], uid
+
+
+def observation_id(ce_type: str, source: dict, source_record_id: str) -> str:
+    """Identity excludes windows, delivery count, timestamp and publisher boot."""
+    parts = [ce_type, *source_partition(source), source_record_id]
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(parts, separators=(",", ":"))))
+
+
+def batch_id(ce_type: str, observation_ids: list[str]) -> str:
+    members = sorted(str(uuid.UUID(value)) for value in observation_ids)
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([ce_type, members], separators=(",", ":"))))
+
+
+def _time(value: str) -> datetime:
+    if not re.fullmatch(TIME_PATTERN, value):
+        raise ValueError("monitoring timestamps require RFC3339 with at most six fractional digits")
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def assert_safe_token(value: str) -> None:
+    if not re.fullmatch(TOKEN_PATTERN, value) or _CREDENTIAL.search(value):
+        raise ValueError("expected sanitized opaque token, not prose, credentials, email or raw path")
+
+
+def _privacy(value, path=()):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _privacy(item, (*path, key))
+    elif isinstance(value, list):
+        for item in value:
+            _privacy(item, (*path, "[]"))
+    elif isinstance(value, str):
+        key = path[-1]
+        if key in {"start", "end", "occurred_at"}:
+            _time(value)
+        elif path == ("context", "[]", "summary"):
+            # Exact summary/code binding is checked separately.
+            if value not in _SAFE_CONTEXT.values():
+                raise ValueError("context must be a fixed safe summary")
+        elif path == ("observations", "[]", "unit"):
+            if not re.fullmatch(UNIT_PATTERN, value) or _CREDENTIAL.search(value):
+                raise ValueError("unit must be an observed systemd unit identifier")
+        elif path == ("observations", "[]", "cgroup"):
+            # Only this attribution field admits a systemd cgroup path.
+            parts = value.split("/")
+            if (parts[0] != "" or parts[1] not in {"user.slice", "system.slice", "machine.slice", "init.scope"}
+                    or any(not re.fullmatch(r"(?:[A-Za-z0-9_.:@-]|\\x[0-9a-fA-F]{2})+", p)
+                           or p in {".", ".."} for p in parts[1:]) or _CREDENTIAL.search(value)):
+                raise ValueError("cgroup must be an observed systemd cgroup identifier, not a filesystem path")
+        else:
+            assert_safe_token(value)
+
+
 def assert_service_observation(envelope: dict) -> None:
-    """Called after JSON Schema validation so arithmetic never substitutes shape checks."""
+    """Called after JSON Schema validation; reject noncanonical identity encodings."""
     ce_type = envelope["type"]
     if ce_type not in SERVICE_TYPES:
         return
     data = envelope["data"]
+    source = data["source"]
+    partition = source_partition(source)
+    if source["boot_id"] != partition[1] or (source["manager_uid"] is not None and type(source["manager_uid"]) is not int):
+        raise ValueError("source identity requires canonical lowercase UUID and JSON integer UID")
+    if source["manager"] != "user" and source["manager_uid"] is not None:
+        raise ValueError("system or unknown manager has no user-manager UID; use null")
+    _time(envelope["time"])
+    assert_safe_token(envelope["ordering_key"])
     observations = data["observations"]
     ids = [row["observation_id"] for row in observations]
     if len(set(ids)) != len(ids) or data["count"] != len(ids):
@@ -66,7 +121,7 @@ def assert_service_observation(envelope: dict) -> None:
     if coverage["late_records"] > data["count"]:
         raise ValueError("late_records cannot exceed membership")
     for row in observations:
-        if row["observation_id"] != observation_id(ce_type, data["source"], row["source_record_id"]):
+        if row["observation_id"] != observation_id(ce_type, source, row["source_record_id"]):
             raise ValueError("observation id does not match source identity")
         if not start <= _time(row["occurred_at"]) < end:
             raise ValueError("observation outside half-open source window")
@@ -78,25 +133,7 @@ def assert_service_observation(envelope: dict) -> None:
                     or (code == "exited" and signal is not None)
                     or (code in {"killed", "dumped"} and status is not None)):
                 raise ValueError("exit evidence contradicts code; unknown stays null")
-    # Context is never raw journal text: fixed safe summaries are the redacted
-    # representation. Cardinality and string length are separately schema-bounded.
     for row in data["context"]:
         if row["summary"] != _SAFE_CONTEXT[row["code"]]:
             raise ValueError("context summary must be the fixed redacted code summary")
-    def privacy(value):
-        if isinstance(value, str) and _PRIVATE.search(value):
-            raise ValueError("monitoring payload contains a private-content marker")
-        if isinstance(value, dict):
-            for key, item in value.items():
-                # cgroup is a kernel attribution path, not an arbitrary file path.
-                if key == "cgroup" and isinstance(item, str):
-                    if not re.fullmatch(r"/(?:[A-Za-z0-9_.@:-]+/)*[A-Za-z0-9_.@:-]+", item):
-                        raise ValueError("cgroup must be an observed cgroup identifier")
-                    if any(part in {"home", "Users", "tmp", "etc"} for part in item.split("/")):
-                        raise ValueError("filesystem path is not cgroup attribution")
-                else:
-                    privacy(item)
-        elif isinstance(value, list):
-            for item in value:
-                privacy(item)
-    privacy(data)
+    _privacy(data)

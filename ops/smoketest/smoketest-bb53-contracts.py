@@ -7,18 +7,23 @@ import hashlib
 import importlib
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "services/agent-hooks"))
 from core.validate import ContractViolation, EnvelopeInvalid, assert_contract, validate_envelope, _build_registry
 from jsonschema import Draft202012Validator
-from core.service_observation import batch_id, observation_id
+from core.service_observation import batch_id, observation_id, source_partition
 from sdk.bb53.examples.audit_consumer import AuditFixture
 
 FIXTURES = json.loads((ROOT / "ops/fixtures/bb53-envelopes.json").read_text())
@@ -144,6 +149,98 @@ class ContractTests(unittest.TestCase):
             validate_envelope(env)
 
 
+    def test_preexisting_audio_file_received_keeps_its_raw_path_contract(self):
+        env = copy.deepcopy(FIXTURES["bloodbank.audio.file.recorded"])
+        ce = "bloodbank.audio.file.received"
+        env.update(type=ce, subject="bloodbank.evt.audio.file.received", schemaref=ce + ".v1",
+                   dataschema=f"apicurio://holyfields/{ce}/versions/1",
+                   data={"file_path": "/synthetic/inbox/example.opus"})
+        validate_envelope(env)  # The new sanitized projection must not touch legacy schemas.
+
+    def test_wax_source_shapes_require_only_documented_sanitization(self):
+        captured = json.loads((ROOT / "ops/fixtures/bb53-wax-source.json").read_text())
+        expected = {row["type"] for row in INVENTORY if row["type"].startswith("bloodbank.audio.")}
+        self.assertEqual({r["canonical_type"] for r in captured.values()}, expected)
+        for label, row in captured.items():
+            with self.subTest(label=label):
+                ce = row["canonical_type"]
+                inventory = next(r for r in INVENTORY if r["type"] == ce)
+                self.assertEqual(inventory["adoption"]["compatibility"], "requires_sanitized_producer_transformation")
+                env = copy.deepcopy(FIXTURES[ce]); env["data"] = row["transformed"]
+                validate_envelope(env)
+                getattr(MODELS, inventory["python_export"]).model_validate(env)
+                # Every retained fact existed at the real call site. Only version is added.
+                for key, value in row["transformed"].items():
+                    if key != "schema_version":
+                        self.assertEqual(row["input"][key], value)
+                raw = copy.deepcopy(env); raw["data"] = {"schema_version": 1, **row["input"]}
+                if row["removed_fields"]:
+                    with self.assertRaises(EnvelopeInvalid):
+                        validate_envelope(raw)
+        self.assertEqual(set(captured["task.start"]["transformed"]),
+                         {"schema_version", "project", "item_id", "ep_slug", "attempt"})
+        self.assertNotIn("sha256", captured["file.closed"]["transformed"])
+        self.assertEqual(captured["file.closed"]["transformed"]["to_state"], "complete")
+        self.assertEqual(captured["file.sent"]["transformed"]["to_state"], "archived")
+
+    def test_asm_real_cold_start_and_normal_edges_on_private_unix_redis(self):
+        from core import asm
+        from core.resp import Connection
+
+        class UnixConnection(Connection):
+            def __init__(self, path):
+                self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self._sock.settimeout(2)
+                self._sock.connect(str(path))
+                self._buf = b""
+
+        # Linux UNIX paths have a short limit: put the random socket directly in
+        # the private TMPDIR, not under a long test subdirectory. No TCP listener.
+        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"], prefix="bb53-r-") as tmp:
+            directory = Path(tmp)
+            sock = directory / "s"
+            self.assertLess(len(str(sock).encode()), 108)
+            with (directory / "redis.log").open("w+") as log:
+                process = subprocess.Popen(["redis-server", "--port", "0", "--unixsocket", str(sock),
+                    "--unixsocketperm", "700", "--save", "", "--appendonly", "no", "--daemonize", "no",
+                    "--dir", str(directory)], stdout=log, stderr=subprocess.STDOUT)
+                try:
+                    deadline = time.monotonic() + 5
+                    while not sock.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    self.assertTrue(sock.exists(), "private disposable Redis failed to start")
+                    # Any attempt at default TCP Redis fails the test immediately.
+                    with mock.patch("socket.create_connection", side_effect=AssertionError("TCP Redis forbidden")):
+                        with UnixConnection(sock) as conn, mock.patch.object(asm, "_SCRIPT", wraps=asm._SCRIPT) as script:
+                            self.assertEqual(conn.command("PING"), "PONG")
+                            edges = []
+                            for signal in ("start", "prompt", "stale", "gone"):
+                                edge = asm.fire(conn, "synthetic:p:1.1", signal, {"cli": "synthetic"}, prefix="bb53-test:")
+                                self.assertIsNotNone(edge)
+                                edges.append((edge["from"], edge["to"]))
+                                env = copy.deepcopy(FIXTURES["bloodbank.agent.state.transitioned"])
+                                env["data"].update(from_state=edge["from"], to_state=edge["to"], signal=edge["reason"],
+                                    scope=edge["scope"], transition_id=f"arbiter:{edge['seq']}:{edge['at_ms']}",
+                                    observed_at=datetime.fromtimestamp(edge["at_ms"] / 1000, timezone.utc).isoformat())
+                                validate_envelope(env)
+                                MODELS.AgentStateTransitioned.model_validate(env)
+                                bad = copy.deepcopy(env); bad["data"]["from_state"] = bad["data"]["to_state"]
+                                with self.assertRaises(EnvelopeInvalid):
+                                    validate_envelope(bad)
+                                if signal == "prompt":
+                                    self.assertIsNone(asm.fire(conn, "synthetic:p:1.1", "prompt", {"cli": "synthetic"}, prefix="bb53-test:"))
+                            self.assertEqual(edges, [("none", "starting"), ("starting", "working"),
+                                                     ("working", "stale"), ("stale", "gone")])
+                            self.assertGreaterEqual(script.call_count, 5)
+                finally:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill(); process.wait(timeout=5)
+            self.assertIsNotNone(process.returncode)
+
+
 class MonitoringTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"], prefix="bb53-audit-")
@@ -175,7 +272,9 @@ class MonitoringTests(unittest.TestCase):
         for key in ("onfailure", "oom"):
             self.assertFalse(self.audit.accept(MONITORING[key]))
         self.assertEqual(self.audit.totals(), {FAILED: 1, OOM: 1})
-        self.assertEqual(self.audit.evidenced_incidents(), ["incident-1"])
+        self.assertEqual([r["incident_id"] for r in self.audit.evidenced_incidents()], ["incident-1"])
+        self.assertEqual(self.audit.evidenced_incidents()[0]["source_partition"],
+                         list(source_partition(MONITORING["oom"]["data"]["source"])))
 
     def test_timing_cannot_infer_incident(self):
         for key in ("oom", "onfailure"):
@@ -274,6 +373,135 @@ class MonitoringTests(unittest.TestCase):
         bad = copy.deepcopy(MONITORING["failure_A"])
         bad["data"]["observations"][0].update(exit_code="killed", exit_status=1, signal="SIGKILL")
         self.reject(bad)
+
+    def test_review_identity_equivalence_through_helper_validator_and_restart(self):
+        # The helper normalizes equivalent inputs, while the wire boundary rejects
+        # noncanonical representations rather than rewriting immutable retry bytes.
+        for family in (FAILED, OOM, "bloodbank.system.service.restarted"):
+            env = copy.deepcopy(FIXTURES[family])
+            env["data"]["source"].update(boot_id="abcdefab-abcd-4abc-8abc-abcdefabcdef", manager_uid=1000)
+            row = env["data"]["observations"][0]
+            row["observation_id"] = observation_id(family, env["data"]["source"], row["source_record_id"])
+            env["id"] = env["data"]["batch_id"] = batch_id(family, [row["observation_id"]])
+            validate_envelope(env)
+            self.assertTrue(self.audit.accept(env))
+            self.audit.close(); self.audit = AuditFixture(self.path)
+            self.assertFalse(self.audit.accept(env))
+            for field, value in (("boot_id", env["data"]["source"]["boot_id"].upper()), ("manager_uid", 1000.0)):
+                variant = copy.deepcopy(env); variant["data"]["source"][field] = value
+                self.assertEqual(observation_id(family, variant["data"]["source"], row["source_record_id"]), row["observation_id"])
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(variant)
+                self.reject(variant)
+            self.assertEqual(self.audit.totals()[family], 1)
+        for uid in (True, -1, 1000.5, "1000"):
+            source = copy.deepcopy(env["data"]["source"]); source["manager_uid"] = uid
+            with self.assertRaises(ValueError):
+                observation_id(family, source, "journal:A")
+
+    def test_review_oom_system_user_unknown_scope_is_honest(self):
+        for manager in ("system", None, "user"):
+            env = copy.deepcopy(MONITORING["oom"])
+            source = env["data"]["source"]
+            source.update(manager=manager, manager_uid=None)
+            row = env["data"]["observations"][0]
+            row.update(unit="wayout-desktop.service" if manager == "system" else None,
+                       cgroup="/system.slice/wayout-desktop.service" if manager == "system" else None)
+            row["observation_id"] = observation_id(OOM, source, row["source_record_id"])
+            env["id"] = env["data"]["batch_id"] = batch_id(OOM, [row["observation_id"]])
+            validate_envelope(env)
+            self.assertTrue(self.audit.accept(env))
+            if manager != "user":
+                bad = copy.deepcopy(env); bad["data"]["source"]["manager_uid"] = 1000
+                self.reject(bad)
+            bad = copy.deepcopy(MONITORING["failure_A"]); bad["data"]["source"]["manager"] = manager
+            if manager != "user":
+                self.reject(bad)  # MONI-3 remains user-manager scoped.
+        self.assertEqual(self.audit.totals(), {OOM: 3})
+
+    def test_review_field_aware_privacy_cannot_persist_embedded_paths(self):
+        values = ("record=/home/person/private", "error:/home/person/private", r"C:\Users\person\private",
+                  "https://user:pass@example.invalid", "person@example.invalid", "token=synthetic", "Bearer synthetic")
+        for family in (FAILED, OOM, "bloodbank.system.service.restarted"):
+            base = copy.deepcopy(FIXTURES[family])
+            # Exercise every open string field, not only result; contextual prose is
+            # fixed and the sole slash exception is the observed cgroup attribution.
+            paths = [("source", "host"), ("coverage", "gap_reason"), ("coverage", "cursor_before"),
+                     ("coverage", "cursor_after")]
+            paths += [("observations", 0, field) for field in
+                      ("source_record_id", "cursor", "unit", "cgroup", "incident_id", "incident_evidence")]
+            if family == FAILED:
+                paths += [("observations", 0, "result"), ("observations", 0, "signal")]
+            if family.endswith(".restarted"):
+                paths += [("observations", 0, "invocation_id")]
+            for path in paths:
+                for value in values:
+                    bad = copy.deepcopy(base); parent = bad["data"]
+                    for key in path[:-1]:
+                        parent = parent[key]
+                    parent[path[-1]] = value
+                    with self.subTest(family=family, path=path, value=value):
+                        self.reject(bad)
+        self.assertEqual(self.audit.db.execute("SELECT count(*) FROM batches").fetchone()[0], 0)
+        self.assertEqual(self.audit.totals(), {})
+
+    def test_review_template_and_escaped_units_persist_without_erasing_identity(self):
+        for i, unit in enumerate(("app@foo.service", r"app@foo\x20bar.service", r"app@foo\x2fbar.service")):
+            for family in (FAILED, OOM, "bloodbank.system.service.restarted"):
+                env = copy.deepcopy(FIXTURES[family]); row = env["data"]["observations"][0]
+                row.update(unit=unit, cgroup="/user.slice/app.slice/" + unit, source_record_id=f"journal:template-{i}")
+                row["observation_id"] = observation_id(family, env["data"]["source"], row["source_record_id"])
+                env["id"] = env["data"]["batch_id"] = batch_id(family, [row["observation_id"]])
+                validate_envelope(env)
+                self.assertTrue(self.audit.accept(env))
+                stored = self.audit.db.execute("SELECT body FROM batches WHERE id=?", (env["id"],)).fetchone()[0]
+                self.assertEqual(json.loads(stored)["data"]["observations"][0]["unit"], unit)
+        self.audit.close(); self.audit = AuditFixture(self.path)
+        self.assertEqual(sum(self.audit.totals().values()), 9)
+
+    def test_review_incident_labels_do_not_cross_source_partitions(self):
+        for field, value in (("host", "different-host"), ("boot_id", "22222222-2222-4222-8222-222222222222"),
+                             ("manager_uid", 1000)):
+            with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"], prefix="bb53-incident-") as tmp:
+                audit = AuditFixture(Path(tmp) / "audit.sqlite")
+                try:
+                    audit.accept(MONITORING["oom"])
+                    failed = copy.deepcopy(MONITORING["onfailure"])
+                    source = failed["data"]["source"]; source[field] = value
+                    row = failed["data"]["observations"][0]
+                    row["observation_id"] = observation_id(FAILED, source, row["source_record_id"])
+                    failed["id"] = failed["data"]["batch_id"] = batch_id(FAILED, [row["observation_id"]])
+                    audit.accept(failed)
+                    self.assertEqual(audit.totals(), {FAILED: 1, OOM: 1})
+                    self.assertEqual(audit.evidenced_incidents(), [])
+                finally:
+                    audit.close()
+        # A system-manager OOM cannot join a user-manager OnFailure either.
+        oom = copy.deepcopy(MONITORING["oom"]); oom["data"]["source"].update(manager="system", manager_uid=None)
+        row = oom["data"]["observations"][0]
+        row["observation_id"] = observation_id(OOM, oom["data"]["source"], row["source_record_id"])
+        oom["id"] = oom["data"]["batch_id"] = batch_id(OOM, [row["observation_id"]])
+        self.audit.accept(oom); self.audit.accept(MONITORING["onfailure"])
+        self.assertEqual(self.audit.evidenced_incidents(), [])
+
+    def test_review_timestamp_precision_is_microseconds_not_silent_truncation(self):
+        env = copy.deepcopy(MONITORING["failure_A"])
+        for value in ("2026-11-28T12:00:00.0000009Z", "2026-11-28T12:05:00.0000009Z"):
+            bad = copy.deepcopy(env); bad["data"]["window"]["end"] = value
+            self.reject(bad)
+        env["data"]["window"]["end"] = "2026-11-28T12:00:00.000001Z"
+        env["data"]["observations"][0]["occurred_at"] = "2026-11-28T12:00:00Z"
+        self.assertTrue(self.audit.accept(env))
+
+    def test_review_transaction_failure_leaves_no_partial_batch(self):
+        target = MONITORING["failure_BC"]["data"]["observations"][1]["observation_id"]
+        self.audit.db.execute("CREATE TRIGGER inject_failure BEFORE INSERT ON observations WHEN NEW.id='" + target +
+                              "' BEGIN SELECT RAISE(ABORT, 'synthetic insert failure'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.audit.accept(MONITORING["failure_BC"])
+        self.audit.close(); self.audit = AuditFixture(self.path)
+        self.assertEqual(self.audit.db.execute("SELECT count(*) FROM batches").fetchone()[0], 0)
+        self.assertEqual(self.audit.totals(), {})
 
     def test_privacy_and_identity_guards(self):
         for text in ("Bearer abc", "password=abc", "https://user:pass@example.invalid", "/home/person/private", "person@example.invalid", "raw journal prose"):

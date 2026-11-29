@@ -1,0 +1,376 @@
+{
+  "task.start": {
+    "source": "events.py:162-171",
+    "source_sha256": "27baee3795cf66c6147c6bf24c1d8627136ee38470383f27f9f62ec6879a55aa",
+    "input": {
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "argv": [
+        "/home/person/private/pass",
+        "--input",
+        "/home/person/private/note.md"
+      ],
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.task.start",
+    "transformed": {
+      "schema_version": 1,
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "project": "wax"
+    },
+    "removed_fields": [
+      "argv"
+    ]
+  },
+  "task.requested": {
+    "source": "events.py:162-171",
+    "source_sha256": "27baee3795cf66c6147c6bf24c1d8627136ee38470383f27f9f62ec6879a55aa",
+    "input": {
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "argv": [
+        "/home/person/private/pass",
+        "--input",
+        "/home/person/private/note.md"
+      ],
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "command_subject": "bloodbank.cmd.audio.task.start",
+      "idempotency_key": "11111111-1111-4111-8111-111111111111",
+      "invoked_by": "wax",
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.task.requested",
+    "transformed": {
+      "schema_version": 1,
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "command_subject": "bloodbank.cmd.audio.task.start",
+      "idempotency_key": "11111111-1111-4111-8111-111111111111",
+      "invoked_by": "wax",
+      "project": "wax"
+    },
+    "removed_fields": [
+      "argv"
+    ]
+  },
+  "task.started": {
+    "source": "passes.py:1254",
+    "source_sha256": "d5352ddeb01222c0d1ac81bf45fe869191d1c7ef91b7277e8df6055712b7d303",
+    "input": {
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "pass_version": 1,
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "argv": [
+        "/home/person/private/pass",
+        "--input",
+        "/home/person/private/note.md"
+      ],
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.task.started",
+    "transformed": {
+      "schema_version": 1,
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "pass_version": 1,
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "project": "wax"
+    },
+    "removed_fields": [
+      "argv"
+    ]
+  },
+  "task.completed": {
+    "source": "passes.py:1334",
+    "source_sha256": "d5352ddeb01222c0d1ac81bf45fe869191d1c7ef91b7277e8df6055712b7d303",
+    "input": {
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "pass_version": 1,
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "duration_s": 0.5,
+      "changed_fields": [
+        "summary"
+      ],
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.task.completed",
+    "transformed": {
+      "schema_version": 1,
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "pass_version": 1,
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "duration_s": 0.5,
+      "changed_fields": [
+        "summary"
+      ],
+      "project": "wax"
+    },
+    "removed_fields": []
+  },
+  "task.failed": {
+    "source": "passes.py:1334",
+    "source_sha256": "d5352ddeb01222c0d1ac81bf45fe869191d1c7ef91b7277e8df6055712b7d303",
+    "input": {
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "pass_version": 1,
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "duration_s": 0.5,
+      "changed_fields": [
+        "summary"
+      ],
+      "reason_code": "nonzero_exit",
+      "returncode": 1,
+      "stderr_tail": "error:/home/person/private",
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.task.failed",
+    "transformed": {
+      "schema_version": 1,
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "pass_version": 1,
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "duration_s": 0.5,
+      "changed_fields": [
+        "summary"
+      ],
+      "reason_code": "nonzero_exit",
+      "returncode": 1,
+      "project": "wax"
+    },
+    "removed_fields": [
+      "stderr_tail"
+    ]
+  },
+  "task.skipped": {
+    "source": "passes.py:1334",
+    "source_sha256": "d5352ddeb01222c0d1ac81bf45fe869191d1c7ef91b7277e8df6055712b7d303",
+    "input": {
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "pass_version": 1,
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "duration_s": 0.5,
+      "changed_fields": [
+        "summary"
+      ],
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.task.skipped",
+    "transformed": {
+      "schema_version": 1,
+      "ep_slug": "summary",
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "attempt": 1,
+      "pass_version": 1,
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "duration_s": 0.5,
+      "changed_fields": [
+        "summary"
+      ],
+      "project": "wax"
+    },
+    "removed_fields": []
+  },
+  "file.recorded": {
+    "source": "ledger.py:451",
+    "source_sha256": "096733ee605e23c406971ac3d4b87988623688906c605ae32f8cc3e1b88144ed",
+    "input": {
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "orig_name": "meeting.opus",
+      "bytes": 1024,
+      "origin": "manual",
+      "path": "/home/person/private/meeting.opus",
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.file.recorded",
+    "transformed": {
+      "schema_version": 1,
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "bytes": 1024,
+      "origin": "manual",
+      "project": "wax"
+    },
+    "removed_fields": [
+      "orig_name",
+      "path"
+    ]
+  },
+  "file.sent": {
+    "source": "ledger.py:500",
+    "source_sha256": "096733ee605e23c406971ac3d4b87988623688906c605ae32f8cc3e1b88144ed",
+    "input": {
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "from_state": "enrichment_pending",
+      "to_state": "archived",
+      "cause_code": "all_passes_settled",
+      "evidence": "record=/home/person/private",
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.file.sent",
+    "transformed": {
+      "schema_version": 1,
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "from_state": "enrichment_pending",
+      "to_state": "archived",
+      "cause_code": "all_passes_settled",
+      "project": "wax"
+    },
+    "removed_fields": [
+      "evidence"
+    ]
+  },
+  "file.closed": {
+    "source": "ledger.py:500",
+    "source_sha256": "096733ee605e23c406971ac3d4b87988623688906c605ae32f8cc3e1b88144ed",
+    "input": {
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "from_state": "enrichment_pending",
+      "to_state": "complete",
+      "cause_code": "all_passes_settled",
+      "evidence": "record=/home/person/private",
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.file.closed",
+    "transformed": {
+      "schema_version": 1,
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "from_state": "enrichment_pending",
+      "to_state": "complete",
+      "cause_code": "all_passes_settled",
+      "project": "wax"
+    },
+    "removed_fields": [
+      "evidence"
+    ]
+  },
+  "file.recorded:pending": {
+    "source": "ledger.py:500",
+    "source_sha256": "096733ee605e23c406971ac3d4b87988623688906c605ae32f8cc3e1b88144ed",
+    "input": {
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "from_state": "enrichment_pending",
+      "to_state": "pending",
+      "cause_code": "all_passes_settled",
+      "evidence": "record=/home/person/private",
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.file.recorded",
+    "transformed": {
+      "schema_version": 1,
+      "item_id": "aaaaaaaaaaaaaaaa",
+      "from_state": "enrichment_pending",
+      "to_state": "pending",
+      "cause_code": "all_passes_settled",
+      "project": "wax"
+    },
+    "removed_fields": [
+      "evidence"
+    ]
+  },
+  "session.started": {
+    "source": "capture.py:205",
+    "source_sha256": "b166c8b8680d62c199d86375fa9e78505a5a387fef62d7abc978dfa81b103fc4",
+    "input": {
+      "capture_id": "capture-1",
+      "started_at": "2026-11-28T12:00:00Z",
+      "device_source": "local-device-id",
+      "codec": "libopus",
+      "bitrate": "32k",
+      "sample_rate_hz": 48000,
+      "channels": 1,
+      "trigger": "cli",
+      "segment_seconds": 60,
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.session.started",
+    "transformed": {
+      "schema_version": 1,
+      "capture_id": "capture-1",
+      "started_at": "2026-11-28T12:00:00Z",
+      "codec": "libopus",
+      "bitrate": "32k",
+      "sample_rate_hz": 48000,
+      "channels": 1,
+      "trigger": "cli",
+      "segment_seconds": 60,
+      "project": "wax"
+    },
+    "removed_fields": [
+      "device_source"
+    ]
+  },
+  "session.ended": {
+    "source": "capture.py:403",
+    "source_sha256": "b166c8b8680d62c199d86375fa9e78505a5a387fef62d7abc978dfa81b103fc4",
+    "input": {
+      "capture_id": "capture-1",
+      "duration_s": 60.0,
+      "bytes": 1024,
+      "inbox_path": "/home/person/private/meeting.opus",
+      "canonical_name": "meeting.opus",
+      "segments_used": 1,
+      "segments_skipped": 0,
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.session.ended",
+    "transformed": {
+      "schema_version": 1,
+      "capture_id": "capture-1",
+      "duration_s": 60.0,
+      "bytes": 1024,
+      "segments_used": 1,
+      "segments_skipped": 0,
+      "project": "wax"
+    },
+    "removed_fields": [
+      "canonical_name",
+      "inbox_path"
+    ]
+  },
+  "status.updated": {
+    "source": "ledger.py:568",
+    "source_sha256": "096733ee605e23c406971ac3d4b87988623688906c605ae32f8cc3e1b88144ed",
+    "input": {
+      "machine": "inbox",
+      "from": null,
+      "to": "ready-and-waiting",
+      "cause_code": null,
+      "evidence": "worker file=/home/person/private",
+      "generation": 1,
+      "pending": 0,
+      "project": "wax"
+    },
+    "canonical_type": "bloodbank.audio.status.updated",
+    "transformed": {
+      "schema_version": 1,
+      "machine": "inbox",
+      "from": null,
+      "to": "ready-and-waiting",
+      "cause_code": null,
+      "generation": 1,
+      "pending": 0,
+      "project": "wax"
+    },
+    "removed_fields": [
+      "evidence"
+    ]
+  }
+}

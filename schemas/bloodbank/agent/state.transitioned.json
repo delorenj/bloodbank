@@ -63,6 +63,7 @@
         },
         "from_state": {
           "enum": [
+            "none",
             "starting",
             "working",
             "tool_running",
@@ -73,7 +74,8 @@
             "gone",
             "idle",
             "unknown"
-          ]
+          ],
+          "description": "none means no prior arbiter state (cold session), not unknown or a self edge."
         },
         "to_state": {
           "enum": [

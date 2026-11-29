@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://33god.dev/schemas/bloodbank/audio/file.recorded.json",
   "title": "AudioFileRecorded",
-  "description": "An audio recording was captured to a file.",
+  "description": "Wax discovered/registered a content-addressed inbox item (including manually supplied media), or the ledger returned an item to pending. Not proof a new recording or writer close occurred.",
   "x-bb53-requested": "audio.file.recorded",
   "x-schema-revision": 1,
   "type": "object",
@@ -51,36 +51,101 @@
         "schema_version": {
           "const": 1
         },
-        "file_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 160
+        "project": {
+          "const": "wax"
         },
-        "session_id": {
+        "item_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 160
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
         },
-        "sha256": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64,
-          "pattern": "^[0-9a-f]{64}$"
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
         },
-        "media_type": {
+        "origin": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 80
+          "maxLength": 100,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
+        },
+        "from_state": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 0,
+          "maxLength": 160,
+          "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$"
+        },
+        "to_state": {
+          "const": "pending"
+        },
+        "cause_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 0,
+          "maxLength": 160,
+          "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$"
         }
       },
       "required": [
         "schema_version",
-        "file_id",
-        "session_id",
-        "sha256",
-        "media_type"
+        "project",
+        "item_id"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "bytes",
+            "origin"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "from_state"
+                ]
+              },
+              {
+                "required": [
+                  "to_state"
+                ]
+              },
+              {
+                "required": [
+                  "cause_code"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "from_state",
+            "to_state",
+            "cause_code"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "bytes"
+                ]
+              },
+              {
+                "required": [
+                  "origin"
+                ]
+              }
+            ]
+          }
+        }
+      ]
     }
   },
   "required": [
@@ -102,5 +167,10 @@
     "actor",
     "data",
     "ordering_key"
-  ]
+  ],
+  "x-bb53-adoption": {
+    "compatibility": "requires_sanitized_producer_transformation",
+    "source": "ledger.py:422-454,485-503,587-592",
+    "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Registration: remove orig_name/path, preserve item_id/bytes/origin. Pending transition: remove evidence, preserve from_state/to_state/cause_code. Both variants are explicit; no capture/session/hash is invented."
+  }
 }

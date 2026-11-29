@@ -1318,6 +1318,30 @@ def validate_envelope(envelope: dict) -> None:
             assert_service_observation(envelope)
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             raise EnvelopeInvalid(f"service observation invariant: {exc}") from exc
+    if envelope["type"] in {
+        *(f"bloodbank.audio.task.{action}" for action in ("start", "requested", "started", "completed", "failed", "skipped")),
+        *(f"bloodbank.audio.file.{action}" for action in ("recorded", "sent", "closed")),
+        "bloodbank.audio.session.started", "bloodbank.audio.session.ended", "bloodbank.audio.status.updated",
+    }:
+        # Only BB-53's new sanitized Wax projections; legacy contracts stay unchanged.
+        from .service_observation import assert_safe_token
+        def audio_tokens(value):
+            if isinstance(value, dict):
+                for field, item in value.items():
+                    if field == "started_at":
+                        continue  # JSON Schema checks the nullable timestamp.
+                    if field in {"cause_code", "from_state"} and item == "":
+                        continue  # Wax's source permits absent cause/previous state as empty.
+                    audio_tokens(item)
+            elif isinstance(value, list):
+                for item in value:
+                    audio_tokens(item)
+            elif isinstance(value, str):
+                assert_safe_token(value)
+        try:
+            audio_tokens(envelope["data"])
+        except ValueError as exc:
+            raise EnvelopeInvalid(f"Wax sanitized payload invariant: {exc}") from exc
     if envelope["type"] == "bloodbank.agent.state.transitioned":
         if envelope["data"]["from_state"] == envelope["data"]["to_state"]:
             raise EnvelopeInvalid("ASM transitions must be actual state edges")

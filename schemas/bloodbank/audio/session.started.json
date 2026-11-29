@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://33god.dev/schemas/bloodbank/audio/session.started.json",
   "title": "AudioSessionStarted",
-  "description": "One audio capture session started.",
+  "description": "Wax encoder capture session started after observed ffmpeg exec; capture_id is the existing rid, not an invented session identity.",
   "x-bb53-requested": "audio.session.started",
   "x-schema-revision": 1,
   "type": "object",
@@ -51,22 +51,64 @@
         "schema_version": {
           "const": 1
         },
-        "session_id": {
+        "project": {
+          "const": "wax"
+        },
+        "capture_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 160
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
         },
-        "device_alias": {
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "codec": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
+        },
+        "bitrate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
+        },
+        "sample_rate_hz": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "channels": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "trigger": {
           "type": "string",
           "minLength": 1,
           "maxLength": 100,
-          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
+        },
+        "segment_seconds": {
+          "type": "number",
+          "minimum": 0
         }
       },
       "required": [
         "schema_version",
-        "session_id",
-        "device_alias"
+        "project",
+        "capture_id",
+        "started_at",
+        "codec",
+        "bitrate",
+        "sample_rate_hz",
+        "channels",
+        "trigger",
+        "segment_seconds"
       ],
       "additionalProperties": false
     }
@@ -90,5 +132,10 @@
     "actor",
     "data",
     "ordering_key"
-  ]
+  ],
+  "x-bb53-adoption": {
+    "compatibility": "requires_sanitized_producer_transformation",
+    "source": "capture.py:190-210",
+    "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove device_source (local device identity); preserve capture_id and observed encoding parameters. started_at remains null when the source lacks it."
+  }
 }

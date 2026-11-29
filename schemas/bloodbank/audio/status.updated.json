@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://33god.dev/schemas/bloodbank/audio/status.updated.json",
   "title": "AudioStatusUpdated",
-  "description": "An audio pipeline status snapshot, not an individual task completion.",
+  "description": "Wax stream/inbox state transition with ledger generation and observed pending count, not an invented generic pipeline status snapshot.",
   "x-bb53-requested": "audio.status.updated",
   "x-schema-revision": 1,
   "type": "object",
@@ -51,24 +51,60 @@
         "schema_version": {
           "const": 1
         },
-        "pipeline_id": {
+        "project": {
+          "const": "wax"
+        },
+        "machine": {
+          "enum": [
+            "stream",
+            "inbox"
+          ]
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
+        },
+        "to": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 160
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
         },
-        "status": {
-          "enum": [
-            "idle",
-            "running",
-            "degraded",
-            "stopped"
-          ]
+        "cause_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 0,
+          "maxLength": 160,
+          "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
         }
       },
       "required": [
         "schema_version",
-        "pipeline_id",
-        "status"
+        "project",
+        "machine",
+        "from",
+        "to",
+        "cause_code",
+        "generation",
+        "pending"
       ],
       "additionalProperties": false
     }
@@ -92,5 +128,10 @@
     "actor",
     "data",
     "ordering_key"
-  ]
+  ],
+  "x-bb53-adoption": {
+    "compatibility": "requires_sanitized_producer_transformation",
+    "source": "ledger.py:550-572; state.py:26,175,261-313",
+    "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove free-form evidence; preserve machine/from/to/cause_code/generation/pending. Null from/cause/pending remain unknown; sanitize tokens."
+  }
 }

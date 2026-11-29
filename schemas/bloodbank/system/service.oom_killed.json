@@ -62,17 +62,23 @@
             },
             "boot_id": {
               "type": "string",
-              "format": "uuid"
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "manager": {
-              "const": "user"
+              "enum": [
+                "user",
+                "system",
+                null
+              ]
             },
             "manager_uid": {
               "type": [
                 "integer",
                 "null"
               ],
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 4294967294
             }
           },
           "required": [
@@ -81,7 +87,28 @@
             "manager",
             "manager_uid"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "manager": {
+                    "enum": [
+                      "system",
+                      null
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "manager_uid": {
+                    "type": "null"
+                  }
+                }
+              }
+            }
+          ]
         },
         "batch_id": {
           "type": "string",
@@ -98,11 +125,13 @@
           "properties": {
             "start": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
             },
             "end": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
             }
           },
           "required": [
@@ -130,16 +159,19 @@
               "source_record_id": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 256
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
               },
               "cursor": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 256
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
               },
               "occurred_at": {
                 "type": "string",
-                "format": "date-time"
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
               },
               "unit": {
                 "type": [
@@ -148,7 +180,7 @@
                 ],
                 "minLength": 1,
                 "maxLength": 160,
-                "pattern": "^[A-Za-z0-9_.@:-]+$"
+                "pattern": "^(?:[A-Za-z0-9_.:@-]|\\\\x[0-9a-fA-F]{2})+\\.(?:service|scope|slice|socket|target|timer|path|mount|automount|swap|device)$"
               },
               "cgroup": {
                 "type": [
@@ -164,7 +196,8 @@
                   "null"
                 ],
                 "minLength": 1,
-                "maxLength": 160
+                "maxLength": 160,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
               },
               "incident_evidence": {
                 "type": [
@@ -172,7 +205,8 @@
                   "null"
                 ],
                 "minLength": 1,
-                "maxLength": 256
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
               },
               "killer": {
                 "enum": [
@@ -273,7 +307,8 @@
                 "null"
               ],
               "minLength": 1,
-              "maxLength": 160
+              "maxLength": 160,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
             },
             "cursor_before": {
               "type": [
@@ -281,12 +316,14 @@
                 "null"
               ],
               "minLength": 1,
-              "maxLength": 256
+              "maxLength": 256,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
             },
             "cursor_after": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 256
+              "maxLength": 256,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
             },
             "late_records": {
               "type": "integer",
@@ -355,6 +392,11 @@
         "context"
       ],
       "additionalProperties": false
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
     }
   },
   "required": [

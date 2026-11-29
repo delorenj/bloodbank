@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://33god.dev/schemas/bloodbank/audio/task.skipped.json",
   "title": "AudioTaskSkipped",
-  "description": "One audio enrichment task attempt skipped; not a transcription or harvest fact.",
+  "description": "One executed Wax pass reported a skip. Pre-run routing/capability skips currently emit no task event; no command identity is invented for them.",
   "x-bb53-requested": "audio.task.skipped",
   "x-schema-revision": 1,
   "type": "object",
@@ -51,45 +51,58 @@
         "schema_version": {
           "const": 1
         },
+        "project": {
+          "const": "wax"
+        },
         "item_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 160
-        },
-        "task_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 160
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
         },
         "ep_slug": {
           "type": "string",
           "minLength": 1,
           "maxLength": 100,
-          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
         },
         "attempt": {
           "type": "integer",
           "minimum": 1
         },
-        "pass_revision": {
+        "pass_version": {
           "type": "integer",
           "minimum": 1
         },
-        "reason_code": {
+        "command_id": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 100,
-          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "format": "uuid"
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "changed_fields": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
+          }
         }
       },
       "required": [
         "schema_version",
+        "project",
         "item_id",
-        "task_id",
         "ep_slug",
         "attempt",
-        "pass_revision",
-        "reason_code"
+        "pass_version",
+        "command_id",
+        "duration_s",
+        "changed_fields"
       ],
       "additionalProperties": false
     }
@@ -113,5 +126,10 @@
     "actor",
     "data",
     "ordering_key"
-  ]
+  ],
+  "x-bb53-adoption": {
+    "compatibility": "requires_sanitized_producer_transformation",
+    "source": "passes.py:1252-1257,1316-1340",
+    "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove stderr_tail if present; retain observed attempt/pass_version/command_id/duration_s/changed_fields and failed reason_code/returncode only; sanitize string tokens. Do not manufacture a skipped reason absent from the emitted payload."
+  }
 }

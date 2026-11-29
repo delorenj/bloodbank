@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://33god.dev/schemas/bloodbank/audio/file.sent.json",
   "title": "AudioFileSent",
-  "description": "An audio file was handed off to a named logical destination; not proof of playback.",
+  "description": "Wax item entered archived ledger state; archive transition, not playback or arbitrary network handoff.",
   "x-bb53-requested": "audio.file.sent",
   "x-schema-revision": 1,
   "type": "object",
@@ -51,41 +51,44 @@
         "schema_version": {
           "const": 1
         },
-        "file_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 160
+        "project": {
+          "const": "wax"
         },
-        "session_id": {
+        "item_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 160
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:;=-]*$"
         },
-        "sha256": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64,
-          "pattern": "^[0-9a-f]{64}$"
+        "from_state": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 0,
+          "maxLength": 160,
+          "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$"
         },
-        "media_type": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
+        "to_state": {
+          "const": "archived"
         },
-        "destination_alias": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100,
-          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        "cause_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 0,
+          "maxLength": 160,
+          "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.:;=-]*)?$"
         }
       },
       "required": [
         "schema_version",
-        "file_id",
-        "session_id",
-        "sha256",
-        "media_type",
-        "destination_alias"
+        "project",
+        "item_id",
+        "from_state",
+        "to_state",
+        "cause_code"
       ],
       "additionalProperties": false
     }
@@ -109,5 +112,10 @@
     "actor",
     "data",
     "ordering_key"
-  ]
+  ],
+  "x-bb53-adoption": {
+    "compatibility": "requires_sanitized_producer_transformation",
+    "source": "ledger.py:485-503,587-592",
+    "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove free-form evidence; preserve observed item transition/cause. No file_id/session_id/hash/media_type is required or fabricated."
+  }
 }

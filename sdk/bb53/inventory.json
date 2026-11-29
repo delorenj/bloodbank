@@ -19,7 +19,7 @@
     "meaning": "An actual edge returned by the authoritative ASM arbiter, including sweep-proposed stale/gone edges. Never a second fold of hook traffic.",
     "schema": "schemas/bloodbank/agent/state.transitioned.json",
     "schema_revision": 1,
-    "sha256": "f2686c4a301541d6e9908c243300d6cba9a9c90738b43447f93dba0c802de014",
+    "sha256": "f623e0b6d8df9c0b3b2f4897d1b6ce0e0e71182440fd958b52ded203f09d7f59",
     "python_export": "AgentStateTransitioned",
     "typescript_export": "AgentStateTransitioned"
   },
@@ -28,144 +28,204 @@
     "type": "bloodbank.audio.file.closed",
     "subject": "bloodbank.evt.audio.file.closed",
     "kind": "event",
-    "meaning": "The recording file writer closed the audio file.",
+    "meaning": "Wax item entered complete ledger state; pipeline item completion, not file-writer close.",
     "schema": "schemas/bloodbank/audio/file.closed.json",
     "schema_revision": 1,
-    "sha256": "62900e03a7d38b9986460c5e4a4be45a72a8648d3b43fbfd5a6bb5178f63c2f6",
+    "sha256": "51d7ceea533869688f425cd4b1727fd7080936c7123d8a37c51eef47d07f3298",
     "python_export": "AudioFileClosed",
-    "typescript_export": "AudioFileClosed"
+    "typescript_export": "AudioFileClosed",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "ledger.py:485-503,587-592",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove free-form evidence; preserve observed item transition/cause. No file_id/session_id/hash/media_type is required or fabricated."
+    }
   },
   {
     "requested": "audio.file.recorded",
     "type": "bloodbank.audio.file.recorded",
     "subject": "bloodbank.evt.audio.file.recorded",
     "kind": "event",
-    "meaning": "An audio recording was captured to a file.",
+    "meaning": "Wax discovered/registered a content-addressed inbox item (including manually supplied media), or the ledger returned an item to pending. Not proof a new recording or writer close occurred.",
     "schema": "schemas/bloodbank/audio/file.recorded.json",
     "schema_revision": 1,
-    "sha256": "ba7c5394866d4a8ec228fb7a5656f2ceee6f4a39fa37ffe706d4a3018082c822",
+    "sha256": "b031fb34c7f40b26f2bd33f3b62d47af7c121cdc6981b285e0b070655619d894",
     "python_export": "AudioFileRecorded",
-    "typescript_export": "AudioFileRecorded"
+    "typescript_export": "AudioFileRecorded",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "ledger.py:422-454,485-503,587-592",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Registration: remove orig_name/path, preserve item_id/bytes/origin. Pending transition: remove evidence, preserve from_state/to_state/cause_code. Both variants are explicit; no capture/session/hash is invented."
+    }
   },
   {
     "requested": "audio.file.sent",
     "type": "bloodbank.audio.file.sent",
     "subject": "bloodbank.evt.audio.file.sent",
     "kind": "event",
-    "meaning": "An audio file was handed off to a named logical destination; not proof of playback.",
+    "meaning": "Wax item entered archived ledger state; archive transition, not playback or arbitrary network handoff.",
     "schema": "schemas/bloodbank/audio/file.sent.json",
     "schema_revision": 1,
-    "sha256": "a99e949f7c5f89eb669612fdb3bda6819acc16147887579196ac186c5e0ea8d7",
+    "sha256": "b8d95f96b6eb69dc2f13f89b449b367e06e71bb81b56cb99977a8f6b0e001e26",
     "python_export": "AudioFileSent",
-    "typescript_export": "AudioFileSent"
+    "typescript_export": "AudioFileSent",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "ledger.py:485-503,587-592",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove free-form evidence; preserve observed item transition/cause. No file_id/session_id/hash/media_type is required or fabricated."
+    }
   },
   {
     "requested": "audio.session.ended",
     "type": "bloodbank.audio.session.ended",
     "subject": "bloodbank.evt.audio.session.ended",
     "kind": "event",
-    "meaning": "One audio capture session ended.",
+    "meaning": "Wax capture finalization produced the final inbox media, including segment counts; not an individual enrichment completion.",
     "schema": "schemas/bloodbank/audio/session.ended.json",
     "schema_revision": 1,
-    "sha256": "2345ff56a64ac1a4a82ed5c82227b162cbd9567643e182944c5923b4e988b084",
+    "sha256": "e00ab7e065796accbc6db40a264b1727c73abc7eb1563a94308841bcb15c05ba",
     "python_export": "AudioSessionEnded",
-    "typescript_export": "AudioSessionEnded"
+    "typescript_export": "AudioSessionEnded",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "capture.py:403-407",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove inbox_path and canonical_name, which expose local paths/content names; retain capture_id and observed duration/size/segment counts."
+    }
   },
   {
     "requested": "audio.session.started",
     "type": "bloodbank.audio.session.started",
     "subject": "bloodbank.evt.audio.session.started",
     "kind": "event",
-    "meaning": "One audio capture session started.",
+    "meaning": "Wax encoder capture session started after observed ffmpeg exec; capture_id is the existing rid, not an invented session identity.",
     "schema": "schemas/bloodbank/audio/session.started.json",
     "schema_revision": 1,
-    "sha256": "fada6094961c4d3daacd79b5958ada53168ab6adc960c288ffb8fa252201ed32",
+    "sha256": "a534a2846a0404a34556c784778618833a0d0e882a75294c9b1f2a928a0ce178",
     "python_export": "AudioSessionStarted",
-    "typescript_export": "AudioSessionStarted"
+    "typescript_export": "AudioSessionStarted",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "capture.py:190-210",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove device_source (local device identity); preserve capture_id and observed encoding parameters. started_at remains null when the source lacks it."
+    }
   },
   {
     "requested": "audio.status.updated",
     "type": "bloodbank.audio.status.updated",
     "subject": "bloodbank.evt.audio.status.updated",
     "kind": "event",
-    "meaning": "An audio pipeline status snapshot, not an individual task completion.",
+    "meaning": "Wax stream/inbox state transition with ledger generation and observed pending count, not an invented generic pipeline status snapshot.",
     "schema": "schemas/bloodbank/audio/status.updated.json",
     "schema_revision": 1,
-    "sha256": "a853bffebdf567472813d597e8ef0537b016005d3c030429a6ff54adf7e57505",
+    "sha256": "a5b7494f2748aa849292611eefb6e1cd043af77d2bbe760c612960c98962cc78",
     "python_export": "AudioStatusUpdated",
-    "typescript_export": "AudioStatusUpdated"
+    "typescript_export": "AudioStatusUpdated",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "ledger.py:550-572; state.py:26,175,261-313",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove free-form evidence; preserve machine/from/to/cause_code/generation/pending. Null from/cause/pending remain unknown; sanitize tokens."
+    }
   },
   {
     "requested": "audio.task.completed",
     "type": "bloodbank.audio.task.completed",
     "subject": "bloodbank.evt.audio.task.completed",
     "kind": "event",
-    "meaning": "One audio enrichment task attempt completed; not a transcription or harvest fact.",
+    "meaning": "One Wax enrichment attempt completed, not the whole item or transcription.",
     "schema": "schemas/bloodbank/audio/task.completed.json",
     "schema_revision": 1,
-    "sha256": "ad0487690711ce663a3bed0e0ca9e7c5f3f0545b61b511435c222f5dac6c151c",
+    "sha256": "e9b95b71b22312cc5d549458a977e7678727026ffe194af1c01e4fb3cd35f34f",
     "python_export": "AudioTaskCompleted",
-    "typescript_export": "AudioTaskCompleted"
+    "typescript_export": "AudioTaskCompleted",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "passes.py:1252-1257,1316-1340",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove stderr_tail if present; retain observed attempt/pass_version/command_id/duration_s/changed_fields and failed reason_code/returncode only; sanitize string tokens. Do not manufacture a skipped reason absent from the emitted payload."
+    }
   },
   {
     "requested": "audio.task.failed",
     "type": "bloodbank.audio.task.failed",
     "subject": "bloodbank.evt.audio.task.failed",
     "kind": "event",
-    "meaning": "One audio enrichment task attempt failed; not a transcription or harvest fact.",
+    "meaning": "One Wax enrichment attempt failed; not the final-budget exhausted fact. Raw stderr is excluded.",
     "schema": "schemas/bloodbank/audio/task.failed.json",
     "schema_revision": 1,
-    "sha256": "18cc65bc1e764c779929754c82b87aa282824d5597312e04e6007120ac41345c",
+    "sha256": "c253b4cb5f96c8eec203c00ac9ef5a86db71c82bd16b48c4e6ac5b5a80192442",
     "python_export": "AudioTaskFailed",
-    "typescript_export": "AudioTaskFailed"
+    "typescript_export": "AudioTaskFailed",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "passes.py:1252-1257,1316-1340",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove stderr_tail if present; retain observed attempt/pass_version/command_id/duration_s/changed_fields and failed reason_code/returncode only; sanitize string tokens. Do not manufacture a skipped reason absent from the emitted payload."
+    }
   },
   {
     "requested": "audio.task.requested",
     "type": "bloodbank.audio.task.requested",
     "subject": "bloodbank.evt.audio.task.requested",
     "kind": "event",
-    "meaning": "One audio enrichment task attempt requested; not a transcription or harvest fact.",
+    "meaning": "Wax audit mirror of the issued enrichment command, including command identity; not proof the pass started.",
     "schema": "schemas/bloodbank/audio/task.requested.json",
     "schema_revision": 1,
-    "sha256": "6ef84a1f17163d29b3fa904345f1ffe24fea1b0415ffd0b14e81f4abfcfeab3f",
+    "sha256": "9974eb6d2d167c322461daf56021013c9fc78803ed6f116fd9e4602d18694993",
     "python_export": "AudioTaskRequested",
-    "typescript_export": "AudioTaskRequested"
+    "typescript_export": "AudioTaskRequested",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "events.py:162-171",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove argv; keep item_id/ep_slug/attempt. Resolve executable and arguments from owner-local registry, requiring coordinated command-consumer adoption."
+    }
   },
   {
     "requested": "audio.task.skipped",
     "type": "bloodbank.audio.task.skipped",
     "subject": "bloodbank.evt.audio.task.skipped",
     "kind": "event",
-    "meaning": "One audio enrichment task attempt skipped; not a transcription or harvest fact.",
+    "meaning": "One executed Wax pass reported a skip. Pre-run routing/capability skips currently emit no task event; no command identity is invented for them.",
     "schema": "schemas/bloodbank/audio/task.skipped.json",
     "schema_revision": 1,
-    "sha256": "1a4a2a53711d3ea3eb2cac45ec7d7bf090b0a2fb44d81b1ffb531d2dd7c8f9e0",
+    "sha256": "0be689631575aad318016a60f41b36365fffab67b2f80f320fbecdfa5e81f854",
     "python_export": "AudioTaskSkipped",
-    "typescript_export": "AudioTaskSkipped"
+    "typescript_export": "AudioTaskSkipped",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "passes.py:1252-1257,1316-1340",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove stderr_tail if present; retain observed attempt/pass_version/command_id/duration_s/changed_fields and failed reason_code/returncode only; sanitize string tokens. Do not manufacture a skipped reason absent from the emitted payload."
+    }
   },
   {
     "requested": "bloodbank.cmd.audio.task.start",
     "type": "bloodbank.audio.task.start",
     "subject": "bloodbank.cmd.audio.task.start",
     "kind": "command",
-    "meaning": "Command to start one audio enrichment task; not a transcription.start command.",
+    "meaning": "Command identifying a Wax enrichment attempt by item_id, ep_slug and attempt; owner resolves the registered pass locally, not raw argv from the bus.",
     "schema": "schemas/bloodbank/audio/task.start.json",
     "schema_revision": 1,
-    "sha256": "76e391b5340cabea7efd9d5c6126ce06285e61da8941db3827ebe9c093bbf2d6",
+    "sha256": "af20838b4d3f4509390cd507976fa51c1bc8a5fe408d46f03126803fb2afdf1b",
     "python_export": "AudioTaskStart",
-    "typescript_export": "AudioTaskStart"
+    "typescript_export": "AudioTaskStart",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "events.py:162-171",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove argv; keep item_id/ep_slug/attempt. Resolve executable and arguments from owner-local registry, requiring coordinated command-consumer adoption."
+    }
   },
   {
     "requested": "audio.task.started",
     "type": "bloodbank.audio.task.started",
     "subject": "bloodbank.evt.audio.task.started",
     "kind": "event",
-    "meaning": "One audio enrichment task attempt started; not a transcription or harvest fact.",
+    "meaning": "One Wax enrichment attempt started, with observed pass_version and command identity.",
     "schema": "schemas/bloodbank/audio/task.started.json",
     "schema_revision": 1,
-    "sha256": "dcd0e8136d037b111beb35865cebfa4279be75f50ba6205af21cd5330cb9bff5",
+    "sha256": "4fe854ad003d47c429641aac425b69f24a646ac2a862f904244875e1148c1d08",
     "python_export": "AudioTaskStarted",
-    "typescript_export": "AudioTaskStarted"
+    "typescript_export": "AudioTaskStarted",
+    "adoption": {
+      "compatibility": "requires_sanitized_producer_transformation",
+      "source": "passes.py:1252-1257,1316-1340",
+      "transformation": "Add schema_version=1; retain existing project=wax; use registered Apicurio dataschema envelope. Remove argv; keep item_id/ep_slug/attempt. Resolve executable and arguments from owner-local registry, requiring coordinated command-consumer adoption."
+    }
   },
   {
     "requested": "crank.nudge.refused",
@@ -319,7 +379,7 @@
     "meaning": "Distinct source failure observations. Coverage explicitly distinguishes failed executions from terminal failed-state notifications; NRestarts, log lines and envelopes are not counts.",
     "schema": "schemas/bloodbank/system/service.failed.json",
     "schema_revision": 1,
-    "sha256": "ee717e0a31f7391e21cf831b3c3c7afdbfde67b8e22f90eed3f5fce06d181b9f",
+    "sha256": "eac5db4d589b9823fc6b02a22b27d96ad2c10960b934cb1bb852a3235caf53bf",
     "python_export": "SystemServiceFailed",
     "typescript_export": "SystemServiceFailed"
   },
@@ -331,7 +391,7 @@
     "meaning": "Confirmed OOM kills: one kernel victim kill OR one oomd cgroup action, not pressure, attempts, duplicate log lines or inferred incident counts.",
     "schema": "schemas/bloodbank/system/service.oom_killed.json",
     "schema_revision": 1,
-    "sha256": "6445c85122b69ea934a10b6166eea73c545bece0ab10cd04d4bd2f9f07950540",
+    "sha256": "e33410872cda7596083763a7b7f4cbe18c18e9d2be24e2e8e683ddac0ee6cf60",
     "python_export": "SystemServiceOomKilled",
     "typescript_export": "SystemServiceOomKilled"
   },
@@ -343,7 +403,7 @@
     "meaning": "Distinct evidenced service restart completions, never a delta of NRestarts alone.",
     "schema": "schemas/bloodbank/system/service.restarted.json",
     "schema_revision": 1,
-    "sha256": "22df1eb406d4a3882a4c7f7d08b8ffd674e3223d61b1c0df14e6e444561aedc0",
+    "sha256": "db58c245a274b5e21f03c200d258ea91c94bcdf6043b2f6d43c3c020ac3cb5a4",
     "python_export": "SystemServiceRestarted",
     "typescript_export": "SystemServiceRestarted"
   }
