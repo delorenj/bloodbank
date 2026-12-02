@@ -30,8 +30,15 @@ export const RECONCILE_DEFAULTS = {
   /** A ticket younger than this is left to its webhook, which may be in flight. */
   settleMs: 2 * 60 * 1000,
   /** Plane issue pages (newest first) read per board before giving up on reaching the window start. */
-  maxPagesPerBoard: 3,
-  perPage: 100,
+  maxPagesPerBoard: 12,
+  /**
+   * Rows per page. Small on purpose: almost every board has a handful of tickets
+   * in the window, so the first page ends the board, and a page of 100 expanded
+   * issues (~180 KB, also stored in Plane's api_activity_logs) read every 10
+   * minutes for ~60 boards was the largest Plane read left on 2026-12-02.
+   * 25 x 12 pages keeps the old 300-row reach for a busy board.
+   */
+  perPage: 25,
   /** Gap between Plane requests, so a sweep never bursts the API key's budget. */
   paceMs: 250,
   /** Stop the sweep while the API key still has this many requests left this minute. */
