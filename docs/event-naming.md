@@ -399,6 +399,7 @@ Segment 4 of `type` MUST be one of:
 | `diff`             | `workspace` (reserved)   | Captured diff artifact.                                     |
 | `lifecycle`        | `lifecycle`              | Finite development mission envelope.                        |
 | `mission`          | `lifecycle`              | A single lifecycle instance (status, roadmap, checkpoints). |
+| `attention`        | `lifecycle`              | A ticket parked on a person (`px attention`, label `lifecycle:needs-input`): `requested` (`ticket_ref`, `board`, `question`, `asked_of`, `asked_by`, `url`). Pushed loud by the ntfy router; a re-park of one ticket updates the same notification. |
 | `checkpoint`       | `lifecycle`              | A roadmap milestone that can be reached.                    |
 | `gate`             | `lifecycle`              | An intentional pause or review point on a lifecycle.        |
 | `roadmap`          | `lifecycle`              | A versioned plan of phases and checkpoints.                 |

@@ -128,7 +128,11 @@ DEFAULT_MUTE = ("bloodbank.agent.hook.updated,bloodbank.system.hook.updated,"
                 "bloodbank.genesis.*")
 DEFAULT_DIGEST = "bloodbank.agent.tool.*"
 # Deploys, slop alerts, telephony, carrier texts and audio: rare, and wanted the moment they happen.
-DEFAULT_LOUD = "bloodbank.approval.approval_request.created,bloodbank.project.deployment.*,bloodbank.review.slop.*,bloodbank.telephony.*,bloodbank.messaging.sms.*,bloodbank.messaging.mms.*,bloodbank.messaging.rcs.*,bloodbank.messaging.imessage.*,bloodbank.audio.file.*,bloodbank.audio.memo.failed,bloodbank.billing.transaction.failed,bloodbank.system.multiplexer.failed,bloodbank.system.multiplexer.resumed"
+DEFAULT_LOUD = "bloodbank.approval.approval_request.created,bloodbank.project.deployment.*,bloodbank.review.slop.*,bloodbank.telephony.*,bloodbank.messaging.sms.*,bloodbank.messaging.mms.*,bloodbank.messaging.rcs.*,bloodbank.messaging.imessage.*,bloodbank.audio.file.*,bloodbank.audio.memo.failed,bloodbank.billing.transaction.failed,bloodbank.system.multiplexer.failed,bloodbank.system.multiplexer.resumed,bloodbank.lifecycle.attention.requested"
+
+# A ticket parked on the operator (`px attention`, schemas/bloodbank/lifecycle/attention.requested.json).
+# Loud by default. One ntfy sequence_id per ticket, so a re-park updates the same notification.
+ATTENTION_REQUESTED = "bloodbank.lifecycle.attention.requested"
 
 DEPLOYMENT_COMPLETED = "bloodbank.project.deployment.completed"
 DEPLOYMENT_FAILED = "bloodbank.project.deployment.failed"
@@ -271,6 +275,9 @@ def format_route(envelope: dict[str, Any], raw_subject: str) -> tuple[str, str]:
             lines.append(f"Decide: {data['decide']}")
         return header_text(str(data["title"]))[:120], "\n".join(l for l in lines if l)[:MAX_BODY_CHARS]
 
+    if event_type == ATTENTION_REQUESTED and isinstance(data, dict):
+        return format_attention(data)
+
     # Body: surface the most useful 1-2 fields from `data`, fall back to a
     # truncated JSON dump.
     if event_type in (MULTIPLEXER_FAILED, MULTIPLEXER_RESUMED) and isinstance(data, dict):
@@ -288,6 +295,25 @@ def format_route(envelope: dict[str, Any], raw_subject: str) -> tuple[str, str]:
         line = str(data)[:MAX_BODY_CHARS]
 
     return title, f"src: {source}\n{line}"
+
+
+def format_attention(data: dict[str, Any]) -> tuple[str, str]:
+    """(title, body) for lifecycle.attention.requested: the ticket in the title,
+    the question and who asked it in the body."""
+    ref = " ".join(str(data.get("ticket_ref") or "a ticket").split())
+    question = " ".join(str(data.get("question") or "").split())
+    by = " ".join(str(data.get("asked_by") or "").split())
+    suffix = f" \u2014 asked by {by}" if by else ""
+    return f"Needs you: {ref}"[:120], (question[: max(MAX_BODY_CHARS - len(suffix), 0)] + suffix)
+
+
+def attention_sequence_id(envelope: dict[str, Any]) -> str | None:
+    """The ntfy sequence_id that makes a re-park of one ticket update its
+    notification in place (None for any other event)."""
+    if envelope.get("type") != ATTENTION_REQUESTED:
+        return None
+    ref = _dict(envelope.get("data")).get("ticket_ref")
+    return f"attention-{ref}"[:64] if ref else None
 
 
 def format_multiplexer(event_type: str, data: dict[str, Any], source: str) -> tuple[str, str]:
@@ -393,6 +419,9 @@ def usable_links(data: Any, event_type: str = "") -> list[dict[str, str]]:
     characters) and an https:// or itms-services:// URL. Anything else is
     dropped and logged. The event's order is kept."""
     raw = _dict(data).get("links")
+    if event_type == ATTENTION_REQUESTED and not raw:
+        # data.url is the Plane ticket; a tap on the push opens it.
+        raw = [{"rel": "page", "label": "Open ticket", "url": _dict(data).get("url")}]
     if not isinstance(raw, list):
         return []
     links: list[dict[str, str]] = []
@@ -576,6 +605,9 @@ def render_links(
     if click:
         message["click"] = click
     message["actions"] = link_actions(links)
+    sequence_id = attention_sequence_id(envelope)
+    if sequence_id:
+        message["sequence_id"] = sequence_id
     return message
 
 
@@ -591,7 +623,11 @@ def publication(
     if "review.slop" in event_type:
         priority = "5"
         tags = "warning,wastebasket"
-    if not links:
+    attention = event_type == ATTENTION_REQUESTED
+    if attention:
+        priority = "5"
+        tags = "raised_hand,bell"
+    if not links and not attention:  # attention is always a JSON publish: it carries a sequence_id
         title, body = format_route(envelope, subject)
         return title, body, headers_for(title, priority, tags), None
     message = render_links(envelope, subject, links, priority=priority, tags=tags, apk_bytes=apk_bytes)

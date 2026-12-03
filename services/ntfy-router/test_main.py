@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import pathlib
 import unittest
 
 import main
@@ -945,3 +946,71 @@ class ApprovalRequestTests(unittest.TestCase):
 
     def test_an_approval_request_is_loud_by_default(self):
         self.assertIn("bloodbank.approval.approval_request.created", main.DEFAULT_LOUD.split(","))
+
+
+class AttentionRequestedTests(unittest.TestCase):
+    TICKET = "https://plane.delo.sh/33god/browse/BB-79/"
+
+    def event(self, **overrides):
+        data = {"ticket_ref": "BB-79", "board": "BB", "question": "Ship the push as loud?",
+                "asked_of": "operator", "asked_by": "claude-code", "url": self.TICKET}
+        data.update(overrides)
+        return env(main.ATTENTION_REQUESTED, **data)
+
+    def test_it_is_classified_loud_by_default(self):
+        self.assertIn(main.ATTENTION_REQUESTED, main.DEFAULT_LOUD.split(","))
+        policy = main.Policy.from_env({})
+        self.assertEqual(policy.classify(main.ATTENTION_REQUESTED), "route")
+        self.assertTrue(policy.is_loud(main.ATTENTION_REQUESTED))
+
+    def test_the_compose_loud_list_carries_it(self):
+        compose = (pathlib.Path(__file__).parent / "compose.yml").read_text()
+        line = next(l for l in compose.splitlines() if "NTFY_ROUTER_LOUD_TYPES" in l and ":" in l)
+        self.assertIn(main.ATTENTION_REQUESTED, line)
+
+    def test_title_names_the_ticket_and_body_is_the_question_and_who_asked(self):
+        title, body = main.format_route(self.event(), "")
+        self.assertEqual(title, "Needs you: BB-79")
+        self.assertEqual(body, "Ship the push as loud? — asked by claude-code")
+
+    def test_body_without_asked_by_is_just_the_question(self):
+        _, body = main.format_route(self.event(asked_by=None), "")
+        self.assertEqual(body, "Ship the push as loud?")
+
+    def test_a_long_question_is_cut_so_the_asker_still_shows(self):
+        _, body = main.format_route(self.event(question="q" * 1000), "")
+        self.assertLessEqual(len(body), main.MAX_BODY_CHARS)
+        self.assertTrue(body.endswith("— asked by claude-code"))
+
+    def test_a_tap_opens_the_ticket_and_the_push_is_one_json_publish_per_ticket(self):
+        router, ntfy, _ = make(policy=main.Policy.from_env({}), burst=1)
+        self.assertEqual(run(router.handle(self.event(), "s")), "routed")
+        message = ntfy.messages[0]
+        self.assertEqual(message["topic"], "lifecycle-attention")
+        self.assertEqual(message["title"], "Needs you: BB-79")
+        self.assertEqual(message["click"], self.TICKET)
+        self.assertEqual(message["priority"], 5)
+        self.assertEqual(message["sequence_id"], "attention-BB-79")
+        self.assertEqual([a["url"] for a in message["actions"]], [self.TICKET])
+
+    def test_a_repark_reuses_the_sequence_id_and_another_ticket_does_not(self):
+        router, ntfy, _ = make(policy=main.Policy.from_env({}), burst=1)
+        for ref in ("BB-79", "BB-79", "PX-43"):
+            self.assertEqual(run(router.handle(self.event(ticket_ref=ref), "s")), "routed")
+        self.assertEqual([m["sequence_id"] for m in ntfy.messages],
+                         ["attention-BB-79", "attention-BB-79", "attention-PX-43"])
+
+    def test_without_a_url_it_still_pushes_with_no_click(self):
+        router, ntfy, _ = make(policy=main.Policy.from_env({}))
+        self.assertEqual(run(router.handle(self.event(url=None), "s")), "routed")
+        self.assertNotIn("click", ntfy.messages[0])
+        self.assertEqual(ntfy.messages[0]["sequence_id"], "attention-BB-79")
+
+    def test_it_skips_the_rate_limit_buckets(self):
+        router, ntfy, _ = make(policy=main.Policy.from_env({}), burst=1, per_type_per_min=1.0, per_type_burst=1)
+        for n in range(4):
+            self.assertEqual(run(router.handle(self.event(ticket_ref=f"BB-{n}"), "s")), "routed")
+        self.assertEqual(len(ntfy.posts), 4)
+
+    def test_other_events_get_no_sequence_id(self):
+        self.assertIsNone(main.attention_sequence_id(env("bloodbank.lifecycle.gate.opened", ticket_ref="BB-1")))

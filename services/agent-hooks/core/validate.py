@@ -87,6 +87,8 @@ ALLOWED_ENTITIES = frozenset({
     # audio: one dropped sound file as the phone hears it (earshot channel player); phases detected/started/ended/failed/skipped
     "earshot",
     "mission", "checkpoint", "gate", "roadmap", "status",
+    # lifecycle: a ticket parked on a person (lifecycle.attention.requested)
+    "attention",
     "sync", "account", "transaction", "subscription", "zombie_charge", "paycheck", "projection",
     "clock", "report", "journal", "incident",
     "work", "receipt", "approval", "escalation", "capacity", "lease",
