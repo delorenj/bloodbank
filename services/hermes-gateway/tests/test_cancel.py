@@ -439,6 +439,41 @@ async def test_cancel_of_an_unknown_invocation_is_rejected_not_logged(tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_a_retry_after_an_unknown_invocation_rejection_still_stops_the_turn(
+    tmp_path, valid_command
+):
+    adapter = make_cancel_adapter(tmp_path)
+    command = command_on(valid_command, "interactive")
+
+    # Stop pressed while the command is still in the broker queue (not live yet).
+    first = cancel_for(command)
+    await send_cancel(adapter, first)
+    [rejected] = events(adapter, REJECTED)
+    assert rejected["data"]["reason"] == "unknown_invocation"
+
+    # The command is then fetched and starts running.
+    turn = await start_turn(adapter, command, "interactive")
+
+    # The operator presses Stop again: same conventional command_id, new envelope.
+    retry = cancel_for(command)
+    assert retry["command_id"] == first["command_id"] and retry["id"] != first["id"]
+    message = await send_cancel(adapter, retry)
+    await asyncio.wait_for(turn.task, 2)
+
+    assert (message.acked, message.termed) == (1, 0)
+    assert len(adapter.stop_events) == 1
+    assert_cancelled(adapter, command, retry)
+    assert len(events(adapter, REJECTED)) == 1
+
+    # A redelivery of the very same rejected envelope is still one answer.
+    adapter2 = make_cancel_adapter(tmp_path / "b")
+    await send_cancel(adapter2, first)
+    await send_cancel(adapter2, first)
+    ids = [e["id"] for e in events(adapter2, REJECTED)]
+    assert len(ids) == 2 and len(set(ids)) == 1  # same Nats-Msg-Id: broker dedupes
+
+
+@pytest.mark.asyncio
 async def test_cancel_for_the_wrong_target_is_rejected_unknown_target(tmp_path, valid_command):
     adapter = make_cancel_adapter(tmp_path)
     write_registry(tmp_path)

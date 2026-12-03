@@ -134,6 +134,9 @@ class _CancelledBeforeDispatch(Exception):
 
 
 # Journal states in which an invocation is finished (or its refusal is final).
+# Rejections that cannot reverse, so a repeat of the same cancel_command_id may
+# be answered from the journal. unknown_* can change and are never journaled.
+_FINAL_CANCEL_REJECTIONS = frozenset({"already_terminal"})
 _TERMINAL_JOURNAL_STATES = frozenset(
     {"completed", "rejected_pre_start", "rejected_closing", "rejected_closed"}
 )
@@ -2577,6 +2580,17 @@ class BloodbankAdapter(BasePlatformAdapter):
                 await message.ack()
                 return
             outcome, invocation_id, answer = await self._apply_cancel(envelope)
+            if outcome == "rejected" and not any(
+                event["data"]["reason"] in _FINAL_CANCEL_REJECTIONS for event in answer
+            ):
+                # unknown_invocation / unknown_target can change (the command
+                # may not be fetched yet, a route may be fixed): journaling them
+                # under the conventional command_id would eat every retry. The
+                # answer's event id comes from the envelope id, so a broker
+                # redelivery of this very cancel is still one answer.
+                await self._publish_many(answer)
+                await message.ack()
+                return
             stored = await asyncio.to_thread(
                 self.execution_state.record_cancel,
                 command_id=command_id,

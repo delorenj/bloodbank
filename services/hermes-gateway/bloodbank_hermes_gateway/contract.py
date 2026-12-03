@@ -920,8 +920,9 @@ def cancel_rejected_event(
     invocation_id: str | None = None,
 ) -> dict[str, Any]:
     """bloodbank.agent.invocation.cancel_rejected: the typed answer to a cancel
-    with nothing to stop. Deterministic id (from the cancel's command_id), so a
-    replay of a journaled answer is deduplicated by the broker."""
+    with nothing to stop. Deterministic id (from the cancel's command_id and its
+    envelope id), so a redelivery of the same cancel is deduplicated by the
+    broker while a fresh retry (a new envelope) is answered afresh."""
 
     if reason not in CANCEL_REJECTION_REASONS:
         raise ValueError(f"unknown cancel rejection reason {reason!r}")
@@ -930,7 +931,9 @@ def cancel_rejected_event(
     event_type = INVOCATION_CANCEL_REJECTED
     event = {
         "specversion": "1.0",
-        "id": str(uuid.uuid5(_UUID_NAMESPACE, f"{command_id}:{event_type}")),
+        "id": str(
+            uuid.uuid5(_UUID_NAMESPACE, f"{command_id}:{cancel['id']}:{event_type}")
+        ),
         "source": "urn:33god:service:bloodbank-hermes-gateway",
         "type": event_type,
         "subject": _subject_for(event_type),

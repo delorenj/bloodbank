@@ -320,7 +320,9 @@ How it runs:
 Idempotency: the gateway dedupes on the cancel's `command_id` (journal table
 `cancel_commands`). A second cancel with the same `command_id` stops nothing and
 publishes nothing new; the same `command_id` for a different target is poison and
-is terminated. Convention, so a double click or a retry is one stop:
+is terminated. Only outcomes that cannot reverse are journaled (`stopped`,
+`already_terminal`); `unknown_invocation` and `unknown_target` are answered but not
+journaled, so a retry once the command is running still stops it. Convention, so a double click or a retry is one stop:
 
 ```bash
 python3 -c 'import sys,uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "bloodbank:agent.invocation.cancel:" + sys.argv[1]))' <invocation_id>
