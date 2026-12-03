@@ -313,7 +313,8 @@ def attention_sequence_id(envelope: dict[str, Any]) -> str | None:
     if envelope.get("type") != ATTENTION_REQUESTED:
         return None
     ref = _dict(envelope.get("data")).get("ticket_ref")
-    return f"attention-{ref}"[:64] if ref else None
+    # ntfy accepts only [-_A-Za-z0-9] in a sequence id; an odd ref must not cost the push.
+    return f"attention-{re.sub(r'[^A-Za-z0-9_-]', '_', str(ref))}"[:64] if ref else None
 
 
 def format_multiplexer(event_type: str, data: dict[str, Any], source: str) -> tuple[str, str]:

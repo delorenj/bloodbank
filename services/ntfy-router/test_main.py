@@ -1012,5 +1012,8 @@ class AttentionRequestedTests(unittest.TestCase):
             self.assertEqual(run(router.handle(self.event(ticket_ref=f"BB-{n}"), "s")), "routed")
         self.assertEqual(len(ntfy.posts), 4)
 
+    def test_an_odd_ticket_ref_still_gets_a_valid_sequence_id(self):
+        self.assertEqual(main.attention_sequence_id(env(main.ATTENTION_REQUESTED, ticket_ref="a b/c.1")), "attention-a_b_c_1")
+
     def test_other_events_get_no_sequence_id(self):
         self.assertIsNone(main.attention_sequence_id(env("bloodbank.lifecycle.gate.opened", ticket_ref="BB-1")))
