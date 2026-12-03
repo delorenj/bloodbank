@@ -31,9 +31,8 @@ workflows (bootstrap, smoketest, replay, trace).
   `../candystore` repository and is run by the `candystore` compose profile.
   See [`docs/candystore-integration.md`](docs/candystore-integration.md) for the
   ownership boundary and runtime wiring.
-- **Portfolio coordination:** Director and child-PM event contracts live under
-  `schemas/bloodbank/portfolio/`; producer, consumer, retry, and compatibility
-  rules are in [`docs/portfolio-orchestration-contracts.md`](docs/portfolio-orchestration-contracts.md).
+- **Portfolio coordination:** retired (BB-78, 33GOD I-15); the Director never
+  published. History in [`docs/portfolio-orchestration-contracts.md`](docs/portfolio-orchestration-contracts.md).
 - **Project activity reports:** the per-project, per-audience report contract
   lives at `schemas/bloodbank/project/`; producer, audience and read-back
   rules are in [`docs/project-activity-contract.md`](docs/project-activity-contract.md).
@@ -60,9 +59,7 @@ mise run smoketest:command
 mise run smoketest:dapr
 mise run smoketest:dapr-subscribe
 mise run smoketest:heartbeat
-mise run smoketest:portfolio-contracts
 mise run smoketest:project-contracts
-mise run smoketest:portfolio-transport  # requires the already-running NATS stack
 ```
 
 The sandbox compose project is `bloodbank`; everything attaches to the

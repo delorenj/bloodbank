@@ -336,7 +336,6 @@ Segment 3 of `type` MUST be one of:
 | `attendance`   | Timekeeping and clock-state transitions across work sessions.       | active   |
 | `curator`      | Purpose-driven curation of a watched directory — classify, enrich, rename, and route incoming files (the `folder-curator` skill). | active   |
 | `reporting`    | Company reporting runs, archives, and delivery outcomes.             | active   |
-| `portfolio`    | Company-level intake, delegation receipts, approvals, escalations, and capacity facts. | active   |
 | `project`      | Project-scoped facts keyed by the pjangler project slug: periodic activity reports, deployments of built artifacts, and other whole-project outcomes that span a project's repos and boards. | active   |
 | `telephony`    | Phone calls on the operator's lines (Telnyx numbers and the forwarded personal cell): calls, recordings, voicemail transcripts, and call commands executed through Telnyx. Text messages are `messaging` (one entity per transport: `sms`, `mms`, `rcs`, `imessage`). | active   |
 | `messaging`    | Human messages and platform alerts on every channel — email, chat platforms, messaging apps, and carrier texts (SMS/MMS/RCS/iMessage). The entity segment names the platform (`messaging.<platform>.<action>`: `received` for a message, `notified` for a mention/reaction/activity alert); see the platform rows in §7. | active   |
@@ -396,7 +395,7 @@ Segment 4 of `type` MUST be one of:
 | `heartbeat`        | `system`                 | Liveness/health beat.                                       |
 | `multiplexer`      | `system`                 | A terminal multiplexer session (zellij) hosting operator agent panes: its server failed (`failed`), a resume was commanded (`resume`) and the agent panes were re-driven (`resumed`). The multiplexer and session name live in data, never in the type. Chain: `multiplexer.failed` (root, `causationid` null; `data.reason` `panic`, `oom_killed`, `server_absent_at_start` or `unknown`) -> command `multiplexer.resume` (`causationid` = the failed event `id` and `correlationid` = the failed event's when `data.trigger` is `failure`; `boot` and `manual` resumes may be roots) -> `multiplexer.resumed` (`causationid` = the command envelope `id`, `correlationid` = the command's; `data.outcome` `ok`, `partial`, `failed` or `noop`; one `data.panes[]` row per held pane). One incident is one `correlationid`; producers pass it explicitly (`bb-emit --correlation`), since bb-emit's default is derived from the type alone. All three share `ordering_key = multiplexer:<multiplexer>:<session>`, which bb-emit derives from `data.multiplexer` and `data.session`. |
 | `decision`         | `repo`                   | PM decision recorded for a repo; repo slug lives in data.    |
-| `intake`           | `repo`, `portfolio`, `audio` | Incoming request awaiting PM triage. `repo`: triaged by a PM (repo slug in data). `portfolio`: Director intake. `audio`: one ticketable task extracted from a transcript (pjangler project in `data.project_id`); `repo.intake.triaged` closes the loop through the same `data.intake_id`. |
+| `intake`           | `repo`, `audio` | Incoming request awaiting PM triage. `repo`: triaged by a PM (repo slug in data). `audio`: one ticketable task extracted from a transcript (pjangler project in `data.project_id`); `repo.intake.triaged` closes the loop through the same `data.intake_id`. |
 | `task`             | `repo`, `workflow`       | `repo`: repo work item created; repo slug lives in data. `workflow`: one workflow run's task finished (`task.completed`) or stopped without finishing (`task.failed`); the workflow name and run id live in data. |
 | `board`            | `repo`                   | Provider-neutral project board; repo slug and provider identity live in data. |
 | `maintenance`      | `repo`                   | Automated repository maintenance run and merge-gate outcome. |
@@ -428,12 +427,8 @@ Segment 4 of `type` MUST be one of:
 | `report`           | `reporting`              | One company report run, archive, and delivery lifecycle.     |
 | `journal`          | `reporting`              | Durable receipt for a developer journal entering its workflow. |
 | `incident`         | `reporting`              | One dated occurrence of a tracked problem area.             |
-| `work`             | `portfolio`              | A Director-delegated unit; child boards remain lifecycle authority. |
-| `receipt`          | `portfolio`              | Retry-safe terminal receipt for one delegated work attempt.  |
-| `approval`         | `portfolio`, `genesis`   | `portfolio`: human or policy decision boundary for delegated work. `genesis`: one action a client's desk asked the client to approve, from request to outcome (`requested`, then `granted`, `denied` or `expired`); `data.approval_id` is the proposal; the envelope `correlationid` is `uuid5(NAMESPACE_URL, "urn:33god:genesis:approval:<approval_id>")`, since the id itself is not a UUID. |
-| `escalation`       | `portfolio`              | Exception raised to and resolved by the Director.            |
-| `capacity`         | `portfolio`              | Snapshot of global pipeline or derivative delegation slots.  |
-| `lease`            | `portfolio`              | Time-bounded ownership of one global delegation slot.        |
+| `approval`         | `genesis`                | One action a client's desk asked the client to approve, from request to outcome (`requested`, then `granted`, `denied` or `expired`); `data.approval_id` is the proposal; the envelope `correlationid` is `uuid5(NAMESPACE_URL, "urn:33god:genesis:approval:<approval_id>")`, since the id itself is not a UUID. |
+| `escalation`       | (none)                   | Reserved generic entity; no live schema (the `portfolio` domain was retired, BB-78). |
 | `activity`         | `project`                | One audience-specific activity report over a bounded window of a project's repos, boards and agent sessions. |
 | `deployment`       | `project`                | One install of a project's built artifact on a target (phone, host service, site); version, commit, checksum and target live in data. |
 | `artifact`         | `project`                | One durable user-facing deliverable of a project (diagram, chart, document, idea, BMAD artifact) captured into content-addressed storage before publication; digest, media type, revision and provenance live in data, never paths or bytes. |
@@ -745,18 +740,12 @@ sink records the first outcome per detection and publishes at most one
 A retry of the same command MUST present the same `idempotency_key`. Bloodbank
 deduplicates on `(idempotency_key, command_id)` before forwarding.
 
-### 11.3 Portfolio payload lineage
+### 11.3 Portfolio payload lineage (retired)
 
-Every `portfolio` payload repeats the envelope lineage as
-`data.correlation_id` and `data.causation_id`. The values MUST equal
-`correlationid` and `causationid` exactly; publishers and consumers reject a
-cross-layer mismatch instead of repairing it.
-
-`bloodbank.portfolio.intake.received` is the only portfolio root contract.
-Its envelope `causationid` and payload `data.causation_id` are both null. Every
-other portfolio event has a non-null causation UUID identifying its immediate
-parent event or command. The correlation UUID remains unchanged for the full
-intake-to-terminal chain.
+The `portfolio` domain was retired in BB-78 (33GOD I-15): it had no producer
+and no consumer. Its schemas, validator branch and smoketests are gone, and
+`portfolio` is no longer in `ALLOWED_DOMAINS`. History:
+[`portfolio-orchestration-contracts.md`](portfolio-orchestration-contracts.md).
 
 ### 11.4 Project activity audience rule
 
@@ -881,7 +870,6 @@ bloodbank/schemas/
   _common/
     cloudevent_base.v1.json
     types.v1.json
-    portfolio_data.v1.json
   bloodbank/
     <domain>/
       <entity>.<action>.json
@@ -892,9 +880,9 @@ JSON Schema documents with their own revision line (§13's `<n>`), not event
 types. Everything under `bloodbank/<domain>/` is named for the fact it
 describes and nothing else.
 
-There are 23 live domains — `agent`, `attendance`, `audio`, `billing`,
+There are 22 live domains — `agent`, `attendance`, `audio`, `billing`,
 `cli`, `conversation`, `crank`, `cron`, `curator`, `finance`, `genesis`, `lifecycle`, `llm`,
-`messaging`, `portfolio`, `project`, `repo`, `reporting`, `review`,
+`messaging`, `project`, `repo`, `reporting`, `review`,
 `system`, `telephony`, `watch`, `workflow` — matching the active half of
 `ALLOWED_DOMAINS` in `services/agent-hooks/core/validate.py`. A domain
 directory appears when its first schema does.

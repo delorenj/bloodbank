@@ -98,15 +98,6 @@ def minimal_envelope(ce_type: str, kind: str) -> dict:
         }
         row["digest"] = feedback_digest(row)
         return build_command(row)
-    if domain == "portfolio":
-        fixtures = json.loads(Path("ops/fixtures/portfolio-contracts.v1.json").read_text())
-        payload = fixtures[ce_type]
-        env["data"] = payload
-        env["idempotency_key"] = payload["idempotency_key"]
-        env["correlationid"] = payload["correlation_id"]
-        env["causationid"] = payload["causation_id"]
-        if ce_type == "bloodbank.portfolio.receipt.recorded":
-            env["id"] = payload["receipt_id"]
     if ce_type == "bloodbank.project.app_launch.recorded":
         sys.path.insert(0, str(Path("services/agent-hooks/tests").resolve()))
         from tolt_contract_fixtures import envelope_for

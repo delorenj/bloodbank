@@ -255,8 +255,8 @@ class DispositionTest(unittest.TestCase):
         for t in ("approval.requested", "approval.granted", "approval.denied",
                   "approval.expired", "alert.raised"):
             self.assertEqual(policy.classify(f"bloodbank.genesis.{t}"), "mute", t)
-        # the crank alert and portfolio approvals keep their own dispositions
-        self.assertEqual(policy.classify("bloodbank.portfolio.approval.requested"), "route")
+        # an unrelated approval-style event keeps the default route disposition
+        self.assertEqual(policy.classify("bloodbank.lifecycle.gate.opened"), "route")
 
     def test_voice_memo_progress_facts_are_muted_and_only_failures_page(self):
         policy = main.Policy.from_env({})

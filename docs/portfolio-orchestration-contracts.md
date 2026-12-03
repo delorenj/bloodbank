@@ -1,3 +1,10 @@
+> **RETIRED (2026-12-03, BB-78).** The `portfolio` domain was removed from
+> Bloodbank: its 13 schemas, `_common/portfolio_data.v1.json`, the validator
+> branch (`assert_portfolio_invariants`) and the smoketests are deleted. It had
+> no producer (the DeLoNET Director never published) and no consumer. Operator
+> control over the bus is now 33GOD I-15 (33GOD-154). This text is kept as
+> history only; none of it is enforced.
+
 # Portfolio orchestration contracts
 
 Bloodbank owns the immutable coordination facts shared by the DeLoNET Director,
