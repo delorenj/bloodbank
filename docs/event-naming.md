@@ -209,6 +209,19 @@ final-answer machinery but keeps the frozen review command and identity. Its
 lifecycle facts have `data.lane = feedback`. See `docs/review-feedback.md` for
 the retry, uncertain execution and Holocene owner contract.
 
+The BB-77 `bloodbank.agent.invocation.cancel` command is the operator stop for
+a running turn. It has its own durable (`bloodbank-hermes-gateway-cancel`, on
+`bloodbank.cmd.agent.invocation.cancel`) that never waits behind the batch or
+interactive slots, so a stop reaches a saturated gateway. A stopped turn closes
+with `agent.invocation.failed`, `data.error_code: cancelled_by_operator`, then
+`conversation.turn.completed` with `outcome: canceled`. When there is nothing to
+stop the gateway answers `bloodbank.agent.invocation.cancel_rejected`
+(`data.reason`: `already_terminal`, `unknown_invocation` or `unknown_target`),
+never only a log line. Dedupe is on the cancel's `command_id`; the convention is
+`uuid5(NAMESPACE_URL, "bloodbank:agent.invocation.cancel:<invocation_id>")`
+(`bloodbank_hermes_gateway.contract.cancel_command_id`). See
+`services/hermes-gateway/README.md` (Operator cancel).
+
 `invoke` is for commands where a human is waiting, nothing else. The gateway
 still emits `agent.invocation.queued/started/completed/failed` for both (not
 `agent.invocation.invoked`; Section 8.2 pairing is by review, not enforced),

@@ -48,6 +48,14 @@ INTERACTIVE = LaneSpec(
     "bloodbank.cmd.agent.invocation.invoke",
 )
 FEEDBACK = LaneSpec("feedback", "bloodbank.review.feedback.send", "bloodbank.cmd.review.feedback.send")
+# BB-77 operator stop. A control lane, not an invocation lane: its own small
+# durable so a stop never waits behind the slots or the conversation lock of the
+# turn it is stopping.
+CANCEL = LaneSpec(
+    "cancel",
+    "bloodbank.agent.invocation.cancel",
+    "bloodbank.cmd.agent.invocation.cancel",
+)
 # LANES is the historical invocation-lane registry; feedback is a separate opt-in
 # adapter binding, not an invocation command alias.
 LANES = {lane.name: lane for lane in (BATCH, INTERACTIVE)}
@@ -73,6 +81,13 @@ TURN_TIMEOUT_CODE = "turn_timeout"
 # and was still running at the lane's detached ceiling.
 DETACHED_CEILING_SOURCE = "detached_ceiling"
 TURN_COMPLETED = "bloodbank.conversation.turn.completed"
+# invocation.failed error_code when an operator's agent.invocation.cancel
+# stopped the turn (or closed it before dispatch).
+CANCELLED_BY_OPERATOR_CODE = "cancelled_by_operator"
+# The typed answer to a cancel that had nothing to stop.
+INVOCATION_CANCEL_REJECTED = "bloodbank.agent.invocation.cancel_rejected"
+CANCEL_REJECTION_REASONS = ("already_terminal", "unknown_invocation", "unknown_target")
+CANCEL_REASON_MAX_CHARS = 200
 MESSAGE_APPENDED = "bloodbank.conversation.message.appended"
 # One interim assistant message ("I'll check the board first.") of a running
 # command turn: what the agent said it is doing, while the human waits.
@@ -96,6 +111,38 @@ _CANONICAL_AGENT_ID = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 # internal `/model <route> --once`, so it is one token: no whitespace (no extra
 # flags such as --global), no leading "-" or "/".
 _MODEL_ROUTE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
+
+
+def cancel_command_id(invocation_id: str) -> str:
+    """The conventional command_id of an operator cancel of ``invocation_id``.
+
+    Deterministic, so a double click or a retry of the same stop carries the
+    same command_id and the gateway dedupes it to one stop."""
+
+    return str(
+        uuid.uuid5(uuid.NAMESPACE_URL, f"bloodbank:agent.invocation.cancel:{invocation_id}")
+    )
+
+
+def cancel_target_key(cancel: dict[str, Any]) -> str:
+    """What a cancel command asks to stop, as one stable key.
+
+    A repeat of the same cancel (a new envelope id and time, the same
+    command_id) has the same key and is deduplicated; a command_id reused for a
+    different target does not."""
+
+    import hashlib
+
+    data = cancel["data"]
+    payload = json.dumps(
+        [
+            str(data.get("target_agent_id") or "").strip(),
+            data.get("invocation_id"),
+            data.get("target_correlationid"),
+        ],
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 class CommandInvalid(ValueError):
@@ -233,6 +280,44 @@ def decode_command(
     if not isinstance(data, dict):
         raise CommandInvalid("data must be an object")
     _nonempty_string(data.get("target_agent_id"), "data.target_agent_id")
+    if lane == CANCEL:
+        _cancel_data(data)
+    else:
+        _invocation_data(data)
+
+    expected_schema = f"apicurio://holyfields/{lane.command_type}/versions/1"
+    if "dataschema" in envelope and envelope["dataschema"] != expected_schema:
+        raise CommandInvalid(f"dataschema must be {expected_schema!r}")
+    expected_ref = f"{lane.command_type}.v1"
+    if "schemaref" in envelope and envelope["schemaref"] != expected_ref:
+        raise CommandInvalid(f"schemaref must be {expected_ref!r}")
+
+    return envelope
+
+
+def _cancel_data(data: dict[str, Any]) -> None:
+    """agent.invocation.cancel: a target and at least one handle on the invocation."""
+
+    invocation_id = data.get("invocation_id")
+    correlation = data.get("target_correlationid")
+    if invocation_id is None and correlation is None:
+        raise CommandInvalid(
+            "data.invocation_id or data.target_correlationid is required"
+        )
+    if invocation_id is not None:
+        _uuid_string(invocation_id, "data.invocation_id")
+    if correlation is not None:
+        _uuid_string(correlation, "data.target_correlationid")
+    reason = data.get("reason")
+    if reason is not None and (
+        not isinstance(reason, str) or len(reason) > CANCEL_REASON_MAX_CHARS
+    ):
+        raise CommandInvalid(
+            f"data.reason must be null or a string of at most {CANCEL_REASON_MAX_CHARS} characters"
+        )
+
+
+def _invocation_data(data: dict[str, Any]) -> None:
     _nonempty_string(data.get("prompt"), "data.prompt")
     for field in ("thread_id", "turn_id"):
         value = data.get(field)
@@ -252,15 +337,6 @@ def decode_command(
             "data.model must be null or one model route (letters, digits and . _ : / @ + -, "
             "no spaces, at most 200 characters, not starting with - or /)"
         )
-
-    expected_schema = f"apicurio://holyfields/{lane.command_type}/versions/1"
-    if "dataschema" in envelope and envelope["dataschema"] != expected_schema:
-        raise CommandInvalid(f"dataschema must be {expected_schema!r}")
-    expected_ref = f"{lane.command_type}.v1"
-    if "schemaref" in envelope and envelope["schemaref"] != expected_ref:
-        raise CommandInvalid(f"schemaref must be {expected_ref!r}")
-
-    return envelope
 
 
 class ProfileResolver:
@@ -836,6 +912,60 @@ def feedback_recovery_events(
     return failure, turn
 
 
+def cancel_rejected_event(
+    cancel: dict[str, Any],
+    *,
+    reason: str,
+    detail: str,
+    invocation_id: str | None = None,
+) -> dict[str, Any]:
+    """bloodbank.agent.invocation.cancel_rejected: the typed answer to a cancel
+    with nothing to stop. Deterministic id (from the cancel's command_id), so a
+    replay of a journaled answer is deduplicated by the broker."""
+
+    if reason not in CANCEL_REJECTION_REASONS:
+        raise ValueError(f"unknown cancel rejection reason {reason!r}")
+    data = cancel["data"]
+    command_id = cancel["command_id"]
+    event_type = INVOCATION_CANCEL_REJECTED
+    event = {
+        "specversion": "1.0",
+        "id": str(uuid.uuid5(_UUID_NAMESPACE, f"{command_id}:{event_type}")),
+        "source": "urn:33god:service:bloodbank-hermes-gateway",
+        "type": event_type,
+        "subject": _subject_for(event_type),
+        "time": _now(),
+        "datacontenttype": "application/json",
+        "dataschema": f"apicurio://holyfields/{event_type}/versions/1",
+        "correlationid": cancel["correlationid"],
+        "causationid": cancel["id"],
+        "producer": "bloodbank-hermes-gateway",
+        "service": "bloodbank-hermes-gateway",
+        "domain": "agent",
+        "schemaref": f"{event_type}.v1",
+        "kind": "event",
+        "actor": {
+            "type": "service",
+            "agent_id": "bloodbank-hermes-gateway",
+            "cli": "hermes",
+            "provider": None,
+            "model": None,
+        },
+        "ordering_key": f"cancel:{command_id}",
+        "data": {
+            "target_agent_id": str(data["target_agent_id"]).strip(),
+            "invocation_id": invocation_id or data.get("invocation_id"),
+            "target_correlationid": data.get("target_correlationid"),
+            "cancel_command_id": command_id,
+            "command_id": command_id,
+            "reason": reason,
+            "detail": detail,
+        },
+    }
+    validate_fact(event)
+    return event
+
+
 def terminal_events(
     invocation: Invocation,
     *,
@@ -883,16 +1013,15 @@ def terminal_events(
                 "invocation_id": invocation.invocation_id,
                 "thread_id": invocation.thread_id,
                 "turn_id": invocation.turn_id,
-                "error_code": (
-                    "processing_cancelled"
-                    if cancelled
-                    else failure_code or "processing_failed"
-                ),
-                "error_message": (
+                # A cancelled outcome keeps processing_cancelled unless the
+                # caller names the cancel (cancelled_by_operator).
+                "error_code": failure_code
+                or ("processing_cancelled" if cancelled else "processing_failed"),
+                "error_message": failure_message
+                or (
                     "Hermes processing was cancelled"
                     if cancelled
-                    else failure_message
-                    or "Hermes processing did not complete successfully"
+                    else "Hermes processing did not complete successfully"
                 ),
                 **_command_context(invocation),
             },

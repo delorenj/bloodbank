@@ -266,6 +266,69 @@ claiming activation.
   gateway restarts.
 - Design and rollout: `docs/interactive-command-lane.md`.
 
+## Operator cancel (BB-77)
+
+`bloodbank.agent.invocation.cancel` (subject `bloodbank.cmd.agent.invocation.cancel`)
+stops a running turn on an operator's say-so. The gateway consumes it on its own
+durable, `bloodbank-hermes-gateway-cancel`. That lane has no turn slot and no
+conversation lock, and it keeps fetching while Hermes drains for a restart, so a
+stop reaches a gateway whose batch and interactive lanes are full or paused. It is
+on by default; `cancel.enabled: false` turns it off.
+
+```yaml
+# gateway.platforms.bloodbank.extra (every key optional)
+cancel:
+  enabled: true            # default; false turns the operator stop off
+  durable_name: bloodbank-hermes-gateway-cancel
+  max_inflight: 4          # 1..16
+  max_deliver: 5
+  ack_wait_seconds: 60     # 30..3600
+  nak_delay_seconds: 1
+```
+
+A change takes effect on the next gateway restart (`hermes-gateway-restart --reason ...`).
+
+Command `data`: `target_agent_id` (required), plus `invocation_id` (the target
+command's `command_id`) and/or `target_correlationid`; optional `reason` (max 200).
+
+How it runs:
+
+1. **Lookup.** By `invocation_id`, or by a scan of live records for the
+   `correlationid` (a record matching the target, not yet closing and already
+   dispatched is preferred). With no live record the execution journal answers for
+   an `invocation_id`.
+2. **Target check.** `target_agent_id` must match the invocation's target, else
+   `unknown_target` (also when it resolves to no Hermes profile).
+3. **Finalizer claim.** The cancel takes `PendingInvocation.finalizing`, the same
+   claim a completion, a wall-clock expiry and a detach take. Whoever claims first
+   wins: a completion that claimed first leaves the cancel `already_terminal`; a
+   cancel that claimed first makes a late real answer, a lane timeout, a shutdown
+   interrupt and Hermes' CANCELLED hook all stand down, so the outcome is never
+   overridden.
+4. **Stop.** Through the adapter's `_stop_turn` (Hermes' own `/stop`) under message
+   id `<invocation_id>:operator-cancel-stop`. Interactive, batch and detached turns
+   all stop this way.
+5. **Terminal fact.** `agent.invocation.failed` with `error_code:
+   cancelled_by_operator` (plus `cancel_command_id`, `cancel_reason`, `cancelled_by`,
+   `dispatched`, `turn_stopped`), then `conversation.turn.completed` `outcome:
+   canceled`. The journal row is `completed` / `cancelled` / `cancelled_by_operator`.
+   A command still queued behind its thread lock is closed at once with
+   `dispatched: false` and never runs.
+6. **Nothing to stop.** The gateway publishes `agent.invocation.cancel_rejected`
+   with `reason` `already_terminal`, `unknown_invocation` or `unknown_target`.
+
+Idempotency: the gateway dedupes on the cancel's `command_id` (journal table
+`cancel_commands`). A second cancel with the same `command_id` stops nothing and
+publishes nothing new; the same `command_id` for a different target is poison and
+is terminated. Convention, so a double click or a retry is one stop:
+
+```bash
+python3 -c 'import sys,uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "bloodbank:agent.invocation.cancel:" + sys.argv[1]))' <invocation_id>
+```
+
+pass that to `bb-emit --command-id`, or call
+`bloodbank_hermes_gateway.contract.cancel_command_id(invocation_id)`.
+
 ## Per-turn wall clock
 
 A turn that never finishes (a hung tool call, a model that loops, a shell

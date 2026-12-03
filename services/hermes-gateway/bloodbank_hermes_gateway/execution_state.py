@@ -84,6 +84,24 @@ class ExecutionRecord:
     feedback_closure_events: tuple[dict[str, Any], ...] = ()
 
 
+@dataclass(frozen=True)
+class CancelRecord:
+    """One operator cancel command (BB-77), deduplicated on its command_id.
+
+    ``outcome`` is 'stopped' (the cancel claimed its target: the target's own
+    journal row holds the cancelled_by_operator terminal facts) or 'rejected'
+    (``answer_events`` holds the cancel_rejected answer). ``target_key`` binds
+    the command_id to what it asked to cancel, so a reused id that names a
+    different target is refused instead of being deduplicated."""
+
+    command_id: str
+    target_key: str
+    outcome: str
+    invocation_id: str | None
+    answer_events: tuple[dict[str, Any], ...]
+    published_at: str | None
+
+
 class ExecutionStateStore:
     """SQLite command journal and ordered result outbox.
 
@@ -134,6 +152,9 @@ class ExecutionStateStore:
             # Keep the v5 execution-state protocol: the additive receipt column
             # changes no state/capture semantics and old rows retain their bytes.
             db.execute("PRAGMA user_version = 5")
+            # BB-77 operator cancels: an additive side table, so the executions
+            # rows and their v5 protocol are untouched.
+            self._create_cancel_table(db)
         os.chmod(self.path, 0o600)
 
     @staticmethod
@@ -202,6 +223,97 @@ class ExecutionStateStore:
             """
         )
         db.execute("PRAGMA user_version = 3")
+
+    @staticmethod
+    def _create_cancel_table(db: sqlite3.Connection) -> None:
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS cancel_commands (
+                command_id TEXT PRIMARY KEY,
+                target_key TEXT NOT NULL,
+                outcome TEXT NOT NULL CHECK (outcome IN ('stopped', 'rejected')),
+                invocation_id TEXT,
+                answer_events TEXT NOT NULL,
+                published_at TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+    @staticmethod
+    def _cancel_record(row: tuple[Any, ...] | None) -> CancelRecord | None:
+        if row is None:
+            return None
+        return CancelRecord(
+            command_id=str(row[0]),
+            target_key=str(row[1]),
+            outcome=str(row[2]),
+            invocation_id=str(row[3]) if row[3] is not None else None,
+            answer_events=_decode_events(row[4]),
+            published_at=str(row[5]) if row[5] is not None else None,
+        )
+
+    _CANCEL_COLUMNS = (
+        "command_id, target_key, outcome, invocation_id, answer_events, published_at"
+    )
+
+    def get_cancel(self, command_id: str) -> CancelRecord | None:
+        with self._connect() as db:
+            return self._cancel_record(
+                db.execute(
+                    f"SELECT {self._CANCEL_COLUMNS} FROM cancel_commands WHERE command_id = ?",
+                    (command_id,),
+                ).fetchone()
+            )
+
+    def record_cancel(
+        self,
+        *,
+        command_id: str,
+        target_key: str,
+        outcome: str,
+        invocation_id: str | None,
+        answer_events: tuple[dict[str, Any], ...] = (),
+    ) -> CancelRecord:
+        """Journal a cancel's outcome once; a second write returns the first."""
+
+        if outcome not in {"stopped", "rejected"}:
+            raise ValueError(f"unsupported cancel outcome: {outcome}")
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                """INSERT OR IGNORE INTO cancel_commands(
+                       command_id, target_key, outcome, invocation_id,
+                       answer_events, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    command_id,
+                    target_key,
+                    outcome,
+                    invocation_id,
+                    _events_json(answer_events),
+                    _now(),
+                ),
+            )
+            record = self._cancel_record(
+                db.execute(
+                    f"SELECT {self._CANCEL_COLUMNS} FROM cancel_commands WHERE command_id = ?",
+                    (command_id,),
+                ).fetchone()
+            )
+            if record is None or record.target_key != target_key:
+                db.rollback()
+                raise RuntimeError("cancel command_id collides with a different target")
+            db.commit()
+        return record
+
+    def mark_cancel_published(self, *, command_id: str) -> None:
+        with self._connect() as db:
+            db.execute(
+                """UPDATE cancel_commands SET published_at = ?
+                   WHERE command_id = ? AND published_at IS NULL""",
+                (_now(), command_id),
+            )
 
     @classmethod
     def _migrate_to_current_schema(

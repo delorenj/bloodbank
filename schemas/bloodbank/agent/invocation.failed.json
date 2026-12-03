@@ -32,7 +32,7 @@
             "string",
             "null"
           ],
-          "description": "Machine reason. The Hermes gateway uses processing_failed, processing_cancelled, route_policy_invalid_before_dispatch, rejected_pre_start (the gateway announced the command as queued, then refused it before any turn started; rejection_reason names why and no conversation.turn.* fact follows), turn_timeout (the lane's per-turn wall clock expired and the gateway stopped the turn, or a turn that detached at that clock was still running at the lane's detached ceiling; see elapsed_seconds, timeout_seconds, timeout_source, turn_stopped and detached), hermes_refused (Hermes did not run the turn: it refused it with a notice a retry cannot fix, or kept refusing it until the command had no deliveries left; see refusal), hermes_turn_error (a turn ran and Hermes ended it with an error notice such as a provider rate limit instead of an answer; see refusal) and interrupted_by_shutdown (the turn was still running when Hermes' stop drain ran out and Hermes cut it off or cancelled it at adapter teardown: it did not finish and partial work may have run; see interrupted_by and elapsed_seconds)."
+          "description": "Machine reason. The Hermes gateway uses processing_failed, processing_cancelled, cancelled_by_operator (an operator's bloodbank.agent.invocation.cancel stopped the turn, or closed it before dispatch so it never ran; see cancel_command_id, cancel_reason, cancelled_by and turn_stopped; the closing conversation.turn.completed has outcome canceled), route_policy_invalid_before_dispatch, rejected_pre_start (the gateway announced the command as queued, then refused it before any turn started; rejection_reason names why and no conversation.turn.* fact follows), turn_timeout (the lane's per-turn wall clock expired and the gateway stopped the turn, or a turn that detached at that clock was still running at the lane's detached ceiling; see elapsed_seconds, timeout_seconds, timeout_source, turn_stopped and detached), hermes_refused (Hermes did not run the turn: it refused it with a notice a retry cannot fix, or kept refusing it until the command had no deliveries left; see refusal), hermes_turn_error (a turn ran and Hermes ended it with an error notice such as a provider rate limit instead of an answer; see refusal) and interrupted_by_shutdown (the turn was still running when Hermes' stop drain ran out and Hermes cut it off or cancelled it at adapter teardown: it did not finish and partial work may have run; see interrupted_by and elapsed_seconds)."
         },
         "error_message": {
           "type": [
@@ -93,7 +93,37 @@
             "boolean",
             "null"
           ],
-          "description": "turn_timeout only: true when Hermes confirmed the turn is no longer running (session idle) after the gateway's stop; false when the stop could not be confirmed and the turn may still be unwinding."
+          "description": "turn_timeout and cancelled_by_operator: true when Hermes confirmed the turn is no longer running (session idle) after the gateway's stop (always true for a cancel that closed a turn before dispatch); false when the stop could not be confirmed and the turn may still be unwinding."
+        },
+        "cancel_command_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "cancelled_by_operator only: command_id of the bloodbank.agent.invocation.cancel that stopped the turn."
+        },
+        "cancel_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200,
+          "description": "cancelled_by_operator only: the cancel command's data.reason, verbatim (null when it gave none)."
+        },
+        "cancelled_by": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "cancelled_by_operator only: the cancel command's actor, verbatim (unverified: any producer can claim operator today).",
+          "additionalProperties": true
+        },
+        "dispatched": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "cancelled_by_operator only: false when the cancel closed the invocation before it was dispatched to Hermes (it waited for a slot or its thread's lock and never ran); true when a running turn was stopped."
         },
         "refusal": {
           "type": [

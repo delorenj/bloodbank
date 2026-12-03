@@ -490,7 +490,8 @@ async def test_feedback_capture_before_processing_crash_is_uncertain(tmp_path, m
 
 def test_opt_in_lane_and_wrong_profile_refused(tmp_path, monkeypatch):
     instance = adapter(tmp_path, monkeypatch)
-    assert [l.name for l in instance.lanes] == ["batch", "feedback"]
+    # The BB-77 cancel lane is on by default and binds before feedback.
+    assert [l.name for l in instance.lanes] == ["batch", "cancel", "feedback"]
     with pytest.raises(ValueError, match="shutdown_interrupt"):
         BloodbankAdapter(SimpleNamespace(extra={
             "execution_state_file": str(tmp_path / "other.sqlite3"),

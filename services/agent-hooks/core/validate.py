@@ -171,6 +171,8 @@ EVENT_ACTIONS = frozenset({
     "queued",
     # audio.harvest.published: a reviewed harvest was published as tickets
     "published",
+    # agent.invocation.cancel_rejected: the typed answer to an agent.invocation.cancel with nothing to stop
+    "cancel_rejected",
 })
 
 COMMAND_ACTIONS = frozenset({

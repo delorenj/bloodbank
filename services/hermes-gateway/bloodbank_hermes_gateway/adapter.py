@@ -32,6 +32,8 @@ from hermes_cli.profiles import (
 
 from .contract import (
     BATCH,
+    CANCEL,
+    CANCELLED_BY_OPERATOR_CODE,
     COMMAND_STREAM,
     DETACHED_CEILING_SOURCE,
     EVENT_STREAM,
@@ -39,6 +41,8 @@ from .contract import (
     INTERACTIVE,
     TURN_TIMEOUT_CODE,
     CommandInvalid,
+    cancel_rejected_event,
+    cancel_target_key,
     Invocation,
     LaneSpec,
     ProfileResolver,
@@ -54,7 +58,12 @@ from .contract import (
     terminal_events,
     feedback_recovery_events,
 )
-from .execution_state import ExecutionRecord, ExecutionStateStore, envelope_digest
+from .execution_state import (
+    CancelRecord,
+    ExecutionRecord,
+    ExecutionStateStore,
+    envelope_digest,
+)
 from .plugin import CommandBinding, command_binding, prepare_capture, register_hooks
 from .refusals import NOT_RUN, HermesNotice, NoticeClassifier, is_interrupt_text
 
@@ -118,6 +127,32 @@ class TurnNotRun(Exception):
         self.retryable = retryable
         # failed-fact fields when it is closed; default {"refusal": reason}.
         self.data = data
+
+
+class _CancelledBeforeDispatch(Exception):
+    """An operator cancel reached a command before its turn was handed to Hermes."""
+
+
+# Journal states in which an invocation is finished (or its refusal is final).
+_TERMINAL_JOURNAL_STATES = frozenset(
+    {"completed", "rejected_pre_start", "rejected_closing", "rejected_closed"}
+)
+
+
+@dataclass(frozen=True)
+class OperatorCancel:
+    """The bloodbank.agent.invocation.cancel that claimed a command (BB-77)."""
+
+    command_id: str
+    reason: str | None
+    actor: Any
+
+    def failure_data(self) -> dict[str, Any]:
+        return {
+            "cancel_command_id": self.command_id,
+            "cancel_reason": self.reason,
+            "cancelled_by": self.actor if isinstance(self.actor, dict) else None,
+        }
 
 
 def _bounded_int(
@@ -335,6 +370,11 @@ class PendingInvocation:
     # data.model outcome: {"requested": route, "applied": bool, ...}; None when
     # the command asked for no model of its own.
     model_override: dict[str, Any] | None = None
+    # Set synchronously once the command holds its conversation lock and slot
+    # (it may dispatch from here on); before that it is only waiting.
+    admitted: bool = False
+    # The operator cancel that claimed this command (BB-77), if any.
+    operator_cancel: OperatorCancel | None = None
 
 
 class BloodbankAdapter(BasePlatformAdapter):
@@ -437,6 +477,12 @@ class BloodbankAdapter(BasePlatformAdapter):
                     "the batch durable_name"
                 )
             self._lanes.append(interactive)
+        # The operator-stop lane (BB-77), on unless extra.cancel.enabled is false.
+        cancel = self._cancel_lane(extra.get("cancel"))
+        if cancel is not None:
+            if cancel.durable in {lane.durable for lane in self._lanes}:
+                raise ValueError("bloodbank.extra.cancel.durable_name must be unique")
+            self._lanes.append(cancel)
         feedback = self._feedback_lane(extra.get("feedback"))
         if feedback is not None:
             if feedback.durable in {lane.durable for lane in self._lanes}:
@@ -495,6 +541,8 @@ class BloodbankAdapter(BasePlatformAdapter):
         self._notices = NoticeClassifier()
         # lane name -> (why it stopped fetching, monotonic pause start, last logged).
         self._paused_lanes: dict[str, tuple[str, float, float]] = {}
+        # Cancel command_ids being handled right now (a concurrent redelivery waits).
+        self._cancel_inflight: set[str] = set()
 
     @staticmethod
     def _interactive_lane(raw: Any) -> LaneRuntime | None:
@@ -593,6 +641,38 @@ class BloodbankAdapter(BasePlatformAdapter):
             nak_delay=_bounded_float(raw, "nak_delay_seconds", 3.0, 0.0, 300.0, prefix=prefix),
             turn_timeout=_turn_timeout(raw, DEFAULT_INTERACTIVE_TURN_TIMEOUT_SECONDS, prefix=prefix),
             shutdown_interrupt="fail",
+        )
+
+    @staticmethod
+    def _cancel_lane(raw: Any) -> LaneRuntime | None:
+        """The operator-stop lane (``extra.cancel``; absent = ON, enabled: false = off).
+
+        Its own small durable and fetch loop: a cancel never waits behind the
+        batch/interactive slots or the conversation lock of the turn it stops,
+        and it keeps fetching while Hermes drains (it starts no turn)."""
+
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, dict):
+            raise ValueError("bloodbank.extra.cancel must be a mapping")
+        prefix = "bloodbank.extra.cancel"
+        if not _strict_bool(raw, "enabled", True, prefix=prefix):
+            return None
+        durable = str(raw.get("durable_name", "bloodbank-hermes-gateway-cancel")).strip()
+        if not durable:
+            raise ValueError(f"{prefix}.durable_name must be non-empty")
+        ack_wait = _bounded_float(raw, "ack_wait_seconds", 60.0, 30.0, 3600.0, prefix=prefix)
+        ack_progress = _bounded_float(raw, "ack_progress_seconds", 15.0, 1.0, 1200.0, prefix=prefix)
+        if ack_progress >= ack_wait:
+            raise ValueError(f"{prefix}.ack_progress_seconds must be less than ack_wait_seconds")
+        return LaneRuntime(
+            spec=CANCEL,
+            durable=durable,
+            max_inflight=_bounded_int(raw, "max_inflight", 4, 1, 16, prefix=prefix),
+            max_deliver=_bounded_int(raw, "max_deliver", 5, 1, 100, prefix=prefix),
+            ack_wait=ack_wait,
+            ack_progress=ack_progress,
+            nak_delay=_bounded_float(raw, "nak_delay_seconds", 1.0, 0.0, 300.0, prefix=prefix),
         )
 
     @property
@@ -1014,7 +1094,9 @@ class BloodbankAdapter(BasePlatformAdapter):
         # drain; otherwise a healthy publisher could leave terminal facts stuck.
         if lane.spec == FEEDBACK:
             await self._reconcile_feedback_result_outbox()
-        reason = self._gateway_not_accepting()
+        # A cancel starts no turn: it keeps fetching through a drain (a stop
+        # is most wanted exactly while Hermes waits on a long turn).
+        reason = None if lane.spec == CANCEL else self._gateway_not_accepting()
         if reason is not None:
             self._pause_lane(lane, reason)
             await asyncio.sleep(self.drain_poll_seconds)
@@ -1131,6 +1213,9 @@ class BloodbankAdapter(BasePlatformAdapter):
         self, message: Any, lane: LaneRuntime | None = None
     ) -> None:
         lane = self._lane(lane)
+        if lane.spec == CANCEL:
+            await self._handle_cancel_message(message, lane)
+            return
         progress_task: asyncio.Task[None] | None = None
         record: PendingInvocation | None = None
         persisted: ExecutionRecord | None = None
@@ -1347,6 +1432,11 @@ class BloodbankAdapter(BasePlatformAdapter):
             )
             try:
                 async with lock, self._execution_slot(lane, invocation.profile):
+                    # From here this task may dispatch: an operator cancel that
+                    # arrived while it waited has already closed it (BB-77).
+                    record.admitted = True
+                    if record.operator_cancel is not None:
+                        raise _CancelledBeforeDispatch()
                     # A drain that began after this command was fetched (or while
                     # it waited for a same-thread predecessor): publish nothing and
                     # keep the journal row dispatchable, so the next process runs it.
@@ -1412,6 +1502,10 @@ class BloodbankAdapter(BasePlatformAdapter):
                         # drain that began while the started facts were published.
                         self._refuse_if_not_accepting()
                         self._watch_runner_interrupts()
+                        if record.operator_cancel is not None:
+                            # Cancelled while the started facts / model switch were
+                            # in flight: close it here, it never reaches Hermes.
+                            raise _CancelledBeforeDispatch()
                         record.event = event
                         # The wall clock starts at dispatch, not at claim: time spent
                         # waiting for a same-thread predecessor is not the turn's.
@@ -1421,7 +1515,12 @@ class BloodbankAdapter(BasePlatformAdapter):
                         # Hermes records whether it admitted the event (a task was
                         # started or it was queued for one). Unadmitted, no turn and
                         # no processing-complete hook will ever come for it.
-                        if getattr(event, "_gateway_accepted", True) is not True:
+                        if (
+                            getattr(event, "_gateway_accepted", True) is not True
+                            # A cancel that claimed the turn during the hand-off owns
+                            # its outcome; _await_turn waits for that close.
+                            and record.operator_cancel is None
+                        ):
                             record.finalizing = True
                             if invocation.prompt.lstrip().startswith("/"):
                                 raise TurnNotRun(
@@ -1449,7 +1548,21 @@ class BloodbankAdapter(BasePlatformAdapter):
                     self._conversation_lock_refs[lock_key] = remaining
 
             await message.ack()
+        except _CancelledBeforeDispatch:
+            await self._settle_cancelled_before_dispatch(
+                message, lane, record, replay_started=not started_publish_complete
+            )
         except TurnNotRun as exc:
+            if (
+                record is not None
+                and record.operator_cancel is not None
+                and record.event is None
+            ):
+                # Cancelled and then refused (a drain): never NAK it for a re-run.
+                await self._settle_cancelled_before_dispatch(
+                    message, lane, record, replay_started=not started_publish_complete
+                )
+                return
             await self._not_run(
                 message, lane, record, exc, replay_started=not started_publish_complete
             )
@@ -2375,7 +2488,9 @@ class BloodbankAdapter(BasePlatformAdapter):
         except Exception:
             return None
 
-    async def _stop_turn(self, record: PendingInvocation) -> bool:
+    async def _stop_turn(
+        self, record: PendingInvocation, *, purpose: str = "turn-timeout"
+    ) -> bool:
         """Stop the Hermes turn behind ``record``; True once its session is idle.
 
         The stop goes through Hermes' own ``/stop`` command path: the gateway
@@ -2395,7 +2510,7 @@ class BloodbankAdapter(BasePlatformAdapter):
             text="/stop",
             message_type=MessageType.TEXT,
             source=event.source,
-            message_id=f"{record.invocation.invocation_id}:turn-timeout-stop",
+            message_id=f"{record.invocation.invocation_id}:{purpose}-stop",
             internal=True,
         )
         try:
@@ -2417,6 +2532,430 @@ class BloodbankAdapter(BasePlatformAdapter):
                     "Bloodbank session cancel failed error_type=%s", type(exc).__name__
                 )
         return key not in active
+
+    # -- BB-77: operator cancel ---------------------------------------------
+
+    async def _handle_cancel_message(self, message: Any, lane: LaneRuntime) -> None:
+        """One bloodbank.agent.invocation.cancel: stop its target, or say why not.
+
+        Runs on the cancel lane's own consumer, never behind a turn slot or a
+        conversation lock. Deduplicated on the cancel's command_id through the
+        execution journal (``cancel_commands``): a repeat stops nothing and
+        publishes nothing new. Every outcome is typed on the bus: the target's
+        invocation.failed (cancelled_by_operator) or an
+        agent.invocation.cancel_rejected; a poison envelope is terminated."""
+
+        command_id: str | None = None
+        try:
+            envelope = decode_command(
+                message.data, max_bytes=self.max_command_bytes, lane=lane.spec
+            )
+            command_id = envelope["command_id"]
+            if command_id in self._cancel_inflight:
+                # The same cancel is being handled right now (a redelivery).
+                command_id = None
+                await message.nak(delay=lane.nak_delay)
+                return
+            self._cancel_inflight.add(command_id)
+            target_key = cancel_target_key(envelope)
+            existing = await asyncio.to_thread(
+                self.execution_state.get_cancel, command_id
+            )
+            if existing is not None:
+                if existing.target_key != target_key:
+                    raise CommandInvalid(
+                        "cancel command_id is reused for a different target"
+                    )
+                logger.info(
+                    "Bloodbank cancel deduplicated command_id=%s outcome=%s "
+                    "invocation_id=%s",
+                    command_id,
+                    existing.outcome,
+                    existing.invocation_id,
+                )
+                await self._publish_cancel_answer(existing)
+                await message.ack()
+                return
+            outcome, invocation_id, answer = await self._apply_cancel(envelope)
+            stored = await asyncio.to_thread(
+                self.execution_state.record_cancel,
+                command_id=command_id,
+                target_key=target_key,
+                outcome=outcome,
+                invocation_id=invocation_id,
+                answer_events=answer,
+            )
+            await self._publish_cancel_answer(stored)
+            await message.ack()
+        except CommandInvalid as exc:
+            logger.warning("Terminally rejecting Bloodbank cancel command: %s", exc)
+            await message.term()
+        except RegistryInvalid as exc:
+            logger.error("Bloodbank cancel target routing is unavailable: %s", exc)
+            await message.nak(delay=lane.nak_delay)
+        except asyncio.CancelledError:
+            try:
+                await message.nak(delay=lane.nak_delay)
+            except Exception:
+                pass
+            raise
+        except Exception as exc:
+            logger.error(
+                "Bloodbank cancel processing failed before acknowledgement "
+                "command_id=%s error_type=%s",
+                command_id,
+                type(exc).__name__,
+            )
+            try:
+                await message.nak(delay=lane.nak_delay)
+            except Exception:
+                logger.warning("Bloodbank cancel NAK failed", exc_info=True)
+        finally:
+            if command_id is not None:
+                self._cancel_inflight.discard(command_id)
+
+    async def _publish_cancel_answer(self, record: CancelRecord) -> None:
+        """Publish a journaled cancel_rejected once (a replay keeps its event id)."""
+
+        if not record.answer_events or record.published_at is not None:
+            return
+        await self._publish_many(record.answer_events)
+        await asyncio.to_thread(
+            self.execution_state.mark_cancel_published, command_id=record.command_id
+        )
+
+    def _cancel_target(
+        self, data: dict[str, Any], target: str
+    ) -> PendingInvocation | None:
+        """The live command a cancel names: by invocation_id, else by correlation."""
+
+        invocation_id = data.get("invocation_id")
+        correlation = data.get("target_correlationid")
+        if invocation_id is not None:
+            record = self._records.get(invocation_id)
+            if (
+                record is not None
+                and correlation is not None
+                and record.invocation.envelope["correlationid"] != correlation
+            ):
+                return None
+            return record
+        matches = [
+            record
+            for record in self._records.values()
+            if record.invocation.envelope["correlationid"] == correlation
+        ]
+        if not matches:
+            return None
+        # Same target first, then a turn still open, then one actually running.
+        matches.sort(
+            key=lambda record: (
+                record.invocation.target_agent_id != target,
+                self._closing(record),
+                record.event is None,
+            )
+        )
+        return matches[0]
+
+    @staticmethod
+    def _journal_target(row: ExecutionRecord) -> str | None:
+        for events in (row.terminal_events, row.started_events, row.queued_events):
+            for event in events:
+                target = event.get("data", {}).get("target_agent_id")
+                if isinstance(target, str):
+                    return target
+        return None
+
+    @staticmethod
+    def _journal_cancelled_by(row: ExecutionRecord, command_id: str) -> bool:
+        return row.failure_code == CANCELLED_BY_OPERATOR_CODE and any(
+            event.get("data", {}).get("cancel_command_id") == command_id
+            for event in row.terminal_events
+        )
+
+    async def _apply_cancel(
+        self, envelope: dict[str, Any]
+    ) -> tuple[str, str | None, tuple[dict[str, Any], ...]]:
+        """Stop the cancel's target. Returns (outcome, invocation_id, answer events)."""
+
+        data = envelope["data"]
+        target = str(data["target_agent_id"]).strip()
+        command_id = envelope["command_id"]
+
+        def reject(
+            reason: str, detail: str, invocation_id: str | None = None
+        ) -> tuple[str, str | None, tuple[dict[str, Any], ...]]:
+            invocation_id = invocation_id or data.get("invocation_id")
+            logger.warning(
+                "Bloodbank cancel rejected command_id=%s target=%s invocation_id=%s "
+                "correlationid=%s reason=%s: %s",
+                command_id,
+                target,
+                invocation_id,
+                data.get("target_correlationid"),
+                reason,
+                detail,
+            )
+            return (
+                "rejected",
+                invocation_id,
+                (
+                    cancel_rejected_event(
+                        envelope,
+                        reason=reason,
+                        detail=detail,
+                        invocation_id=invocation_id,
+                    ),
+                ),
+            )
+
+        record = self._cancel_target(data, target)
+        if record is not None:
+            invocation = record.invocation
+            if (
+                record.operator_cancel is not None
+                and record.operator_cancel.command_id == command_id
+            ):
+                # This very cancel already claimed it (a redelivery after a fault).
+                return "stopped", invocation.invocation_id, ()
+            if invocation.target_agent_id != target:
+                return reject(
+                    "unknown_target",
+                    f"invocation runs for target_agent_id {invocation.target_agent_id!r}",
+                    invocation.invocation_id,
+                )
+            if self._closing(record) or record.operator_cancel is not None:
+                return reject(
+                    "already_terminal",
+                    "the invocation's outcome is already being closed",
+                    invocation.invocation_id,
+                )
+            # Claimed synchronously (no await since the checks above): a
+            # completion, a timeout or a second cancel now stands down.
+            record.operator_cancel = OperatorCancel(
+                command_id=command_id,
+                reason=data.get("reason"),
+                actor=envelope.get("actor"),
+            )
+            if record.event is not None:
+                await self._operator_stop(record)
+            elif not record.admitted:
+                # Still waiting for its slot or its thread's lock: close it now;
+                # the waiting handler only acknowledges it once admitted.
+                record.finalizing = True
+                await self._close_cancelled_before_dispatch(record)
+            # else: admitted but not handed to Hermes yet; the handler closes it
+            # at its last check before dispatch (no await separates the two).
+            logger.warning(
+                "Bloodbank cancel claimed lane=%s profile=%s command_id=%s "
+                "cancel_command_id=%s dispatched=%s",
+                invocation.lane,
+                invocation.profile,
+                invocation.invocation_id,
+                command_id,
+                record.event is not None,
+            )
+            return "stopped", invocation.invocation_id, ()
+
+        try:
+            await asyncio.to_thread(self.profile_resolver.resolve, target)
+        except RouteInvalid as exc:
+            return reject("unknown_target", str(exc))
+        invocation_id = data.get("invocation_id")
+        row = (
+            await asyncio.to_thread(self.execution_state.get, invocation_id)
+            if invocation_id is not None
+            else None
+        )
+        if row is not None:
+            row_target = self._journal_target(row)
+            if row_target is not None and row_target != target:
+                return reject(
+                    "unknown_target",
+                    f"invocation ran for target_agent_id {row_target!r}",
+                    invocation_id,
+                )
+            if self._journal_cancelled_by(row, command_id):
+                return "stopped", invocation_id, ()
+            if row.state in _TERMINAL_JOURNAL_STATES:
+                return reject(
+                    "already_terminal",
+                    f"the invocation already finished ({row.state}"
+                    + (f", {row.failure_code}" if row.failure_code else "")
+                    + ")",
+                    invocation_id,
+                )
+            return reject(
+                "unknown_invocation",
+                f"the invocation is {row.state} in the journal but not running "
+                "in this gateway",
+                invocation_id,
+            )
+        return reject(
+            "unknown_invocation",
+            "no running invocation with that id or correlation",
+        )
+
+    def _cancel_failure_message(self, record: PendingInvocation, what: str) -> str:
+        cancel = record.operator_cancel
+        reason = f": {cancel.reason}" if cancel is not None and cancel.reason else ""
+        return f"{what} by an operator cancel{reason}"
+
+    async def _operator_stop(self, record: PendingInvocation) -> None:
+        """Stop a dispatched turn for an operator cancel and close it.
+
+        The same order as ``_expire_turn``: the outcome is claimed first (so the
+        CANCELLED hook our own /stop provokes, a late completion, the wall clock
+        and a shutdown interrupt all stand down), the turn is stopped through
+        Hermes' /stop path under an operator message id, the journal is written,
+        then the facts are published and the waiting handler acknowledges."""
+
+        record.finalizing = True
+        cancel = record.operator_cancel
+        assert cancel is not None
+        invocation = record.invocation
+        try:
+            stopped = await self._stop_turn(record, purpose="operator-cancel")
+            elapsed = time.monotonic() - (record.dispatched_at or time.monotonic())
+            events = terminal_events(
+                invocation,
+                outcome="cancelled",
+                failure_code=CANCELLED_BY_OPERATOR_CODE,
+                failure_message=self._cancel_failure_message(
+                    record,
+                    f"agent turn stopped after {_seconds(elapsed)}s on "
+                    f"{invocation.lane} lane",
+                )
+                + ("" if stopped else "; Hermes did not confirm the turn stopped"),
+                failure_data={
+                    **(self._turn_annotations(record) or {}),
+                    "elapsed_seconds": round(max(0.0, elapsed), 1),
+                    "turn_stopped": stopped,
+                    "dispatched": True,
+                    **cancel.failure_data(),
+                },
+            )
+            await asyncio.to_thread(
+                self.execution_state.mark_completed,
+                command_id=invocation.invocation_id,
+                digest=record.envelope_digest,
+                outcome="cancelled",
+                terminal_events=events,
+                failure_code=CANCELLED_BY_OPERATOR_CODE,
+            )
+            logger.warning(
+                "Bloodbank turn cancelled by operator lane=%s profile=%s command_id=%s "
+                "cancel_command_id=%s elapsed=%.1fs stopped=%s",
+                invocation.lane,
+                invocation.profile,
+                invocation.invocation_id,
+                cancel.command_id,
+                elapsed,
+                stopped,
+            )
+            await self._publish_many(events)
+        except Exception as exc:
+            if not record.completion.done():
+                record.completion.set_exception(exc)
+                # Retrieved here: the dispatching handler re-raises it into a NAK.
+                record.completion.exception()
+            raise
+        if not record.completion.done():
+            record.completion.set_result(None)
+
+    async def _close_cancelled_before_dispatch(
+        self, record: PendingInvocation, *, replay_started: bool = True
+    ) -> None:
+        """Close a cancelled command that never reached Hermes (it never ran).
+
+        Mirrors ``_close_not_run``: the journal row is started (with its
+        started facts, published when this attempt has not published them) and
+        completed in one outcome; the caller holds the finalizer claim."""
+
+        invocation = record.invocation
+        cancel = record.operator_cancel
+        assert cancel is not None
+        try:
+            before = await asyncio.to_thread(
+                self.execution_state.get, invocation.invocation_id
+            )
+            persisted = await asyncio.to_thread(
+                self.execution_state.mark_started,
+                command_id=invocation.invocation_id,
+                digest=record.envelope_digest,
+                started_events=started_events(invocation),
+            )
+            if replay_started or before is None or before.state == "pending":
+                await self._publish_many(persisted.started_events)
+            events = terminal_events(
+                invocation,
+                outcome="cancelled",
+                failure_code=CANCELLED_BY_OPERATOR_CODE,
+                failure_message=self._cancel_failure_message(
+                    record,
+                    "agent invocation closed before it was dispatched to Hermes "
+                    "(it never ran)",
+                ),
+                failure_data={
+                    **(self._turn_annotations(record) or {}),
+                    "turn_stopped": True,
+                    "dispatched": False,
+                    **cancel.failure_data(),
+                },
+            )
+            await asyncio.to_thread(
+                self.execution_state.mark_completed,
+                command_id=invocation.invocation_id,
+                digest=record.envelope_digest,
+                outcome="cancelled",
+                terminal_events=events,
+                failure_code=CANCELLED_BY_OPERATOR_CODE,
+            )
+            logger.warning(
+                "Bloodbank command cancelled by operator before dispatch lane=%s "
+                "profile=%s command_id=%s cancel_command_id=%s",
+                invocation.lane,
+                invocation.profile,
+                invocation.invocation_id,
+                cancel.command_id,
+            )
+            await self._publish_many(events)
+        except Exception as exc:
+            if not record.completion.done():
+                record.completion.set_exception(exc)
+                record.completion.exception()
+            raise
+        if not record.completion.done():
+            record.completion.set_result(None)
+
+    async def _settle_cancelled_before_dispatch(
+        self,
+        message: Any,
+        lane: LaneRuntime,
+        record: PendingInvocation | None,
+        *,
+        replay_started: bool,
+    ) -> None:
+        """The handler side of a pre-dispatch cancel: close it (unless the cancel
+        lane already is), then acknowledge; a journal or publish fault NAKs."""
+
+        try:
+            assert record is not None
+            if record.finalizing:
+                await record.completion  # the cancel lane owns the close
+            else:
+                record.finalizing = True
+                await self._close_cancelled_before_dispatch(
+                    record, replay_started=replay_started
+                )
+            await message.ack()
+        except Exception as exc:
+            logger.error(
+                "Bloodbank pre-dispatch cancel closure could not be completed "
+                "error_type=%s",
+                type(exc).__name__,
+            )
+            await message.nak(delay=lane.nak_delay)
 
     async def on_processing_complete(
         self, event: MessageEvent, outcome: ProcessingOutcome
@@ -2556,14 +3095,17 @@ class BloodbankAdapter(BasePlatformAdapter):
             terminal_outcome = "failure"
             failure_code = "feedback_final_answer_missing"
             failure_message = "Feedback turn produced no qualified native final assistant answer"
+        # A Hermes-side cancel stays processing_cancelled: only an operator
+        # cancel, which owns the finalizer claim, names its own code.
+        hermes_cancel = terminal_outcome == "cancelled"
         try:
             if binding is not None and binding.error is not None:
                 raise binding.error
             events = terminal_events(
                 record.invocation,
                 outcome=terminal_outcome,
-                failure_code=failure_code,
-                failure_message=failure_message,
+                failure_code=None if hermes_cancel else failure_code,
+                failure_message=None if hermes_cancel else failure_message,
                 failure_data=failure_data,
                 extra_data=self._turn_annotations(record),
             )

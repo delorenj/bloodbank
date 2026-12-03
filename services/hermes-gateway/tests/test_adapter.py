@@ -69,6 +69,9 @@ def make_adapter(tmp_path, *, target_profiles=None, allow_direct=False):
             "ack_wait_seconds": 10,
             "ack_progress_seconds": 1,
             "allow_direct_profile_targets": allow_direct,
+            # The operator-stop lane is on by default; these fixtures exercise
+            # the invocation lanes alone (test_cancel.py turns it back on).
+            "cancel": {"enabled": False},
         },
     )
     adapter = BloodbankAdapter(config)
