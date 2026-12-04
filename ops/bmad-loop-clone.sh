@@ -7,6 +7,8 @@ SRC="$(cd "$(dirname "$0")/.." && pwd)"
 DST="${1:-$HOME/code/bloodbank-loop}"
 if [ ! -d "$DST/.git" ]; then git clone "$(git -C "$SRC" remote get-url origin)" "$DST"; fi
 git -C "$DST" pull -q --rebase origin main
+# An untrusted .mise.toml makes the mise `claude` shim exit 1, so every spawned session dies at start.
+(cd "$DST" && mise trust -q .)
 # BMAD install + project skills are gitignored, so they never come with the clone.
 rsync -a "$SRC/_bmad/" "$DST/_bmad/"
 rsync -a "$SRC/.agents/" "$DST/.agents/"
