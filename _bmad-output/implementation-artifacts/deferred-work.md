@@ -13,3 +13,11 @@ source_spec: `spec-1-1-contract.md`
 severity: medium
 reason: A single envelope cannot see its command; editing the service fact fixture's correlationid, origin.machine or actor.agent_id still passes both gates. Land a cross-fixture test with the story that builds the service emitter (epic 2).
 status: open
+
+### DW-3: test_sync_coexistence.py (sync.py vs project-notebook hook coexistence) runs in no CI job and no mise task, so it only executes when invoked by hand.
+origin: spec-deferred 48af7f8d2014
+location: .github/workflows/ci.yml; mise.toml validate:agent-hooks
+source_spec: `spec-1-1-contract.md`
+severity: medium
+reason: Pre-existing: .github/workflows/ci.yml and mise validate:agent-hooks select test_attention*.py, test_asm.py, test_statekit.py and test_hotreload.py only. Wiring it in needs a skillex checkout (or SKILLEX_ALL_SKILLS) on the self-hosted runner.
+status: open
