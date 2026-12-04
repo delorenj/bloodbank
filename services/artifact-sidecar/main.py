@@ -31,6 +31,7 @@ Usage:
   python3 main.py --hold-publish <hold_id>  # enqueue an operator-resolved hold
   python3 main.py --retry-outbox  # re-arm exhausted outbox rows
   python3 main.py --hold-reevaluate [--dry-run|--apply] [--limit N] [--basis B[,B]]
+  python3 main.py --hold-dismiss-replies [--dry-run|--apply]
                                   # replay unresolved holds through the CURRENT
                                   # attribution rules; --apply enqueues the ones
                                   # that now attribute (oldest first) and closes
@@ -531,6 +532,12 @@ async def amain(args: argparse.Namespace) -> int:
             d = sidecar.publish_resolution(args.hold_publish[0])
             print(json.dumps({"kind": d.kind, "detail": d.detail, "artifact_id": d.artifact_id, "revision": d.revision}))
             return 0 if d.kind in ("enqueued", "published", "duplicate") else 1
+        if args.hold_dismiss_replies:
+            if args.apply and args.dry_run:
+                print("--apply and --dry-run are mutually exclusive", file=sys.stderr)
+                return 2
+            print(json.dumps(sidecar.dismiss_reply_text_holds(apply=bool(args.apply)), indent=2))
+            return 0
         if args.hold_reevaluate:
             if args.apply and args.dry_run:
                 print("--apply and --dry-run are mutually exclusive", file=sys.stderr)
@@ -613,6 +620,9 @@ def main() -> int:
     parser.add_argument("--all", action="store_true", help="include resolved holds")
     parser.add_argument("--hold-resolve", nargs=2, metavar=("HOLD_ID", "SLUG"))
     parser.add_argument("--hold-publish", nargs=1, metavar=("HOLD_ID",))
+    parser.add_argument("--hold-dismiss-replies", action="store_true",
+                        help="dismiss held reply-TEXT captures (never deliverables under the "
+                             "current gate); delivered-file holds untouched. Dry-run unless --apply")
     parser.add_argument("--hold-reevaluate", action="store_true",
                         help="replay unresolved holds through the current attribution rules")
     parser.add_argument("--dry-run", action="store_true",

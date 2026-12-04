@@ -578,13 +578,14 @@ class DiscoveryTests(unittest.TestCase):
         [cand] = discovery.from_turn_completed(env)
         self.assertEqual(cand.basis, "conversation_reply_delivered")
 
-    def test_deliverables_list_marker_captures(self):
+    def test_deliverables_list_does_not_capture_reply_text(self):
+        # Policy 2026-12-04: deliverables name FILES; the conversation around
+        # an attachment is not itself an artifact.
         env = turn_completed_envelope(
             reply_text="Deliverable text " + "z" * 200,
             extra_data={"deliverables": [{"title": "d"}]},
         )
-        [cand] = discovery.from_turn_completed(env)
-        self.assertEqual(cand.basis, "conversation_reply_delivered")
+        self.assertEqual(discovery.from_turn_completed(env), [])
 
     def test_marker_on_trivial_reply_captures_nothing(self):
         env = turn_completed_envelope(reply_text="ok", extra_data={"delivered": True})
@@ -3160,6 +3161,67 @@ class PublishResolutionNormalisationTests(unittest.TestCase):
         out = h.sidecar.publish_resolution(hold["hold_id"])
         self.assertEqual(out.kind, "skipped", out.detail)
         self.assertEqual(h.drain(), [])
+
+
+class DismissReplyTextHoldsTests(unittest.TestCase):
+    """Reply-text holds from the retired 'every Hermes reply is delivered'
+    policy are dismissed (not published, not deleted); file holds stay."""
+
+    def _world(self):
+        h = Harness()
+        self.addCleanup(h.close)
+        return h
+
+    def _reply_hold(self, h, n=0):
+        env = turn_completed_envelope(
+            reply_text=f"status chatter {n} " + "x" * 200,
+            working_directory=str(h.tmp / "nowhere"),
+            thread_id=f"thr-{n}",
+            extra_data={"delivered": True},
+        )
+        [d] = h.sidecar.process(env)
+        self.assertEqual(d.kind, "held", d.detail)
+
+    def _file_hold(self, h):
+        env = tool_completed_envelope(
+            path=str(h.tmp / "late" / "_bmad-output" / "x.md"), content="body",
+            working_directory=str(h.tmp / "late"),
+        )
+        [d] = h.sidecar.process(env)
+        self.assertEqual(d.kind, "held", d.detail)
+
+    def test_dry_run_counts_only_reply_text_and_writes_nothing(self):
+        h = self._world()
+        self._reply_hold(h, 1)
+        self._reply_hold(h, 2)
+        self._file_hold(h)
+        report = h.sidecar.dismiss_reply_text_holds(apply=False)
+        self.assertEqual((report["matched"], report["dismissed"]), (2, 0))
+        self.assertEqual(len(h.state.holds()), 3)
+
+    def test_apply_dismisses_idempotently_and_keeps_records(self):
+        h = self._world()
+        self._reply_hold(h, 1)
+        self._file_hold(h)
+        first = h.sidecar.dismiss_reply_text_holds(apply=True)
+        self.assertEqual((first["matched"], first["dismissed"]), (1, 1))
+        remaining = h.state.holds()
+        self.assertEqual(len(remaining), 1)
+        self.assertFalse(remaining[0]["logical_path"].startswith("inline/replies/"))
+        self.assertEqual(len(h.state.holds(include_resolved=True)), 2)
+        again = h.sidecar.dismiss_reply_text_holds(apply=True)
+        self.assertEqual((again["matched"], again["dismissed"]), (0, 0))
+        self.assertEqual(h.drain(), [])
+
+    def test_dismissed_hold_cannot_be_published(self):
+        h = self._world()
+        self._reply_hold(h, 1)
+        [hold] = h.state.holds()
+        h.sidecar.dismiss_reply_text_holds(apply=True)
+        d = h.sidecar.publish_resolution(hold["hold_id"])
+        self.assertEqual(d.kind, "error")
+        self.assertIn("dismissed", d.detail)
+        self.assertFalse(h.state.resolve_hold("nope", "bb"))
 
 
 if __name__ == "__main__":

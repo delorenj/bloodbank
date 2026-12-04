@@ -176,13 +176,16 @@ JetStream and Candystore. Full invariants: docs/event-naming.md §11.4. Schema:
   Text deliverables (SVG/mermaid/markdown) delivered by path work the same
   way. The Hermes adapter (`services/agent-hooks/clients/hermes.py`)
   promotes `delivered`/`user_facing`/`deliverables`/`attachments` from the
-  native payload when present, and (operator policy, 2026-10-17) sets
-  `delivered: true` itself on every completed Hermes turn with a non-empty
-  reply except `platform=subagent` — a Hermes reply reaches the user
-  (Telegram, CLI, cron, Bloodbank-dispatched). So every substantive Hermes
-  reply, and every `MEDIA:` file it names under the capture roots, becomes a
-  `conversation_reply_delivered` artifact. Other producers still need an
-  explicit marker; without one nothing is read.
+  native payload when present. Policy 2026-12-04 (replaces the 2026-10-17
+  blanket `delivered: true` on every completed Hermes reply, which made ~87%
+  of all artifacts chat replies and parked ~1,400 as unattributable holds):
+  Hermes reply TEXT is conversation, never an artifact on its own. What a
+  completed, non-subagent Hermes turn does deliver is files: its
+  `MEDIA:<absolute path>` tokens become `data.deliverables`, and those files
+  are captured from disk under the capture roots. Reply text is captured only
+  on an explicit native `delivered`/`user_facing` marker (`deliverables`
+  alone names files, not the text). Holds left by the old policy are closed
+  with `main.py --hold-dismiss-replies --apply` (records kept, never published).
 - `project_activity_report`: a `bloodbank.project.activity.recorded` event
   (the activity-report skill; `data.report.{title,raw,markdown,html}`). The
   report names its own project, so there is NO cwd attribution: the slug in

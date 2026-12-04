@@ -42,7 +42,17 @@
         },
         "delivered": {
           "type": "boolean",
-          "description": "Producer assertion that reply_text reached the user (not an agent-to-agent hand-back). The artifact sidecar's conversation_reply_delivered gate reads it. Hermes sets it on every completed turn with a reply except platform=subagent."
+          "description": "Producer assertion that reply_text ITSELF is a user-facing deliverable (a report, not conversation). The artifact sidecar's conversation_reply_delivered gate reads it. Set only from explicit native truth; Hermes no longer sets it on every reply (policy 2026-12-04)."
+        },
+        "deliverables": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "description": "Absolute local paths of files this turn delivered to a person as attachments (Hermes MEDIA:<path> tokens). The artifact sidecar captures their real bytes under its capture-roots policy; the reply text around them is not captured."
         }
       },
       "required": [

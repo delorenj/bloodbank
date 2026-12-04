@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -172,13 +173,20 @@ class HermesAdapter(ClientAdapter):
             # conversation_reply_delivered gate reads exactly these keys;
             # without a marker the reply stays process, never a deliverable.
             data_out.update(_delivered_markers(payload, flat))
-            # Operator policy (2026-10-17): a Hermes reply IS delivered to the
-            # user — Telegram, CLI, cron and Bloodbank-dispatched turns all end
-            # in front of someone. The one exception is platform=subagent, a
-            # child handing its result back to a parent agent.
-            if (outcome == "completed" and reply_text.strip()
-                    and _value(flat, "platform") != "subagent"):
-                data_out.setdefault("delivered", True)
+            # Operator policy (2026-12-04, replaces the 2026-10-17 blanket
+            # `delivered: true`): a Hermes reply is conversation, not an
+            # artifact. Marking every completed reply delivered turned ~87% of
+            # all artifacts into chat replies and parked ~1,400 of them as
+            # unattributable holds. What a Hermes turn DOES deliver is a file:
+            # the `MEDIA:<absolute path>` tokens the gateway sends as
+            # attachments. Those become `deliverables` (the sidecar reads the
+            # real bytes under its capture-roots policy); the reply text stays
+            # process. A subagent handing a result to its parent delivers
+            # nothing to a person.
+            if outcome == "completed" and _value(flat, "platform") != "subagent":
+                media = _media_paths(reply_text)
+                if media and "deliverables" not in data_out:
+                    data_out["deliverables"] = media
             return {**data_out, **raw}
 
         if ce_type == "bloodbank.agent.session.started":
@@ -275,6 +283,24 @@ def _tool_arguments(payload: dict) -> Any:
     if isinstance(value, dict):
         return value
     return {}
+
+
+_MEDIA_TOKEN = re.compile(r"MEDIA:(/[^\s|)\]\"'`]+)")
+
+
+def _media_paths(reply_text: str) -> list[str]:
+    """Absolute file paths a Hermes reply delivers as attachments, in order, deduped.
+
+    The gateway's attachment syntax is `MEDIA:<absolute path>` inside the
+    final response; the artifact sidecar parses the same token shape
+    (discovery._MEDIA_PATH_RE).
+    """
+    seen: list[str] = []
+    for match in _MEDIA_TOKEN.finditer(reply_text or ""):
+        path = match.group(1).rstrip(".,;:")
+        if path not in seen:
+            seen.append(path)
+    return seen
 
 
 def _delivered_markers(payload: dict, flat: dict) -> dict[str, Any]:

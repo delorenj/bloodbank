@@ -672,20 +672,20 @@ _DELIVERED_MIN_SUBSTANTIVE_CHARS = 80
 def _delivered_reply_candidate(
     data: dict[str, Any], reply: str, wd: str | None, scope: str
 ) -> Candidate | None:
-    """Explicit producer-marked delivered reply text, as markdown."""
+    """Explicit producer-marked delivered reply text, as markdown.
+
+    Only `delivered` / `user_facing` make the reply TEXT a deliverable.
+    `deliverables` / `attachments` name delivered FILES (captured by
+    _delivered_file_candidate); the conversation around an attachment is not
+    itself an artifact (policy 2026-12-04).
+    """
     explicit = bool(data.get("delivered")) or bool(data.get("user_facing"))
-    deliverables = data.get("deliverables")
-    explicit = explicit or (
-        isinstance(deliverables, (list, tuple)) and len(deliverables) > 0
-    )
     if not explicit:
         return None
     stripped = reply.strip()
     if len(stripped) < _DELIVERED_MIN_SUBSTANTIVE_CHARS:
         return None  # a marker on an empty/trivial reply captures nothing
-    marker = "user_facing=true" if data.get("user_facing") else (
-        "delivered=true" if data.get("delivered") else "deliverables present"
-    )
+    marker = "user_facing=true" if data.get("user_facing") else "delivered=true"
     digest8 = hashlib.sha256(stripped.encode("utf-8")).hexdigest()[:8]
     return Candidate(
         basis="conversation_reply_delivered",

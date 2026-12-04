@@ -305,6 +305,21 @@ class SidecarState:
             )
             return True
 
+    def dismiss_hold(self, hold_id: str, reason: str) -> bool:
+        """Close an unresolved hold WITHOUT publishing: it was never a deliverable.
+
+        The record and its preserved bytes stay (nothing is deleted); the
+        resolution says why, so --hold-show --all and audits can see it.
+        publish_resolution refuses a dismissed hold.
+        """
+        resolution = {"dismissed": reason, "resolved_at": _now()}
+        with self._db:
+            cur = self._db.execute(
+                "UPDATE holds SET resolution = ? WHERE hold_id = ? AND resolution IS NULL",
+                (json.dumps(resolution), hold_id),
+            )
+            return cur.rowcount == 1
+
     # -- outbox --------------------------------------------------------------
 
     def enqueue(self, event_id: str, envelope: dict[str, Any], artifact_id: str | None = None, revision: int | None = None) -> bool:
@@ -1028,6 +1043,11 @@ class Sidecar:
                 resolution = None
         if not isinstance(resolution, dict) or not resolution:
             return Disposition(kind="error", detail="hold has no resolution; resolve it first")
+        if resolution.get("dismissed"):
+            return Disposition(
+                kind="error",
+                detail=f"hold was dismissed ({resolution['dismissed']}); not a deliverable",
+            )
         slug = str(resolution.get("slug"))
         entry = self.registry.entry_for_slug(slug)
         if entry is None:
@@ -1078,6 +1098,38 @@ class Sidecar:
         if lp.startswith("inline/mermaid/"):
             return "conversation_reply_mermaid"
         return "conversation_reply_delivered"
+
+    REPLY_TEXT_DISMISS_REASON = (
+        "reply text is conversation, not a deliverable "
+        "(hermes blanket delivered=true retired 2026-12-04)"
+    )
+
+    def dismiss_reply_text_holds(self, *, apply: bool = False) -> dict[str, Any]:
+        """Dismiss held REPLY-TEXT captures (inline/replies/...).
+
+        They were qualified only by the retired Hermes policy that marked
+        every completed reply delivered; under the current gate they would
+        never be captured. Delivered-FILE holds (real bytes from MEDIA:
+        attachments) are left alone. Dry-run by default; idempotent.
+        """
+        matched: list[str] = []
+        for record in self.state.holds():
+            if self.hold_basis(record) != "conversation_reply_delivered":
+                continue
+            if not str(record.get("logical_path") or "").startswith("inline/replies/"):
+                continue
+            matched.append(record["hold_id"])
+        dismissed = 0
+        if apply:
+            for hold_id in matched:
+                if self.state.dismiss_hold(hold_id, self.REPLY_TEXT_DISMISS_REASON):
+                    dismissed += 1
+        return {
+            "mode": "apply" if apply else "dry-run",
+            "matched": len(matched),
+            "dismissed": dismissed,
+            "reason": self.REPLY_TEXT_DISMISS_REASON,
+        }
 
     def reevaluate_holds(
         self,

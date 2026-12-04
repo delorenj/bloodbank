@@ -59,24 +59,47 @@ class HermesNativeWireTest(unittest.TestCase):
         })
         self.assertEqual(data["reply_text"], "")
 
-    def test_completed_reply_is_delivered(self):
+    def test_plain_reply_is_conversation_not_delivered(self):
+        # Policy 2026-12-04: reply text is never an artifact on its own.
         for platform in ("telegram", "cli", "cron", "bloodbank", None):
-            extra = {"final_response": "a reply", "completed": True}
+            extra = {"final_response": "a long, substantive status reply " * 5, "completed": True}
             if platform:
                 extra["platform"] = platform
             data = _shape("bloodbank.conversation.turn.completed", {"cwd": PROJECT, "extra": extra})
-            self.assertIs(data.get("delivered"), True, platform)
+            self.assertNotIn("delivered", data, platform)
+            self.assertNotIn("deliverables", data, platform)
 
-    def test_subagent_empty_and_failed_replies_are_not_delivered(self):
+    def test_media_tokens_become_deliverables(self):
+        reply = ("Here is the chart MEDIA:/home/u/code/p/out/chart.png and the deck "
+                 "MEDIA:/home/u/code/p/out/deck.pdf. Again MEDIA:/home/u/code/p/out/chart.png")
+        for platform in ("telegram", "cli", "cron", "bloodbank", None):
+            extra = {"final_response": reply}
+            if platform:
+                extra["platform"] = platform
+            data = _shape("bloodbank.conversation.turn.completed", {"cwd": PROJECT, "extra": extra})
+            self.assertEqual(
+                data.get("deliverables"),
+                ["/home/u/code/p/out/chart.png", "/home/u/code/p/out/deck.pdf"],
+                platform,
+            )
+            self.assertNotIn("delivered", data, platform)
+
+    def test_subagent_and_failed_media_replies_deliver_nothing(self):
         cases = [
-            {"final_response": "child result", "platform": "subagent"},
-            {"final_response": "   "},
-            {"final_response": "partial", "failed": True},
-            {"final_response": "partial", "interrupted": True},
+            {"final_response": "MEDIA:/tmp/x.png", "platform": "subagent"},
+            {"final_response": "MEDIA:/tmp/x.png", "failed": True},
+            {"final_response": "MEDIA:/tmp/x.png", "interrupted": True},
         ]
         for extra in cases:
             data = _shape("bloodbank.conversation.turn.completed", {"cwd": PROJECT, "extra": extra})
             self.assertNotIn("delivered", data, extra)
+            self.assertNotIn("deliverables", data, extra)
+
+    def test_native_explicit_marker_still_promoted(self):
+        data = _shape("bloodbank.conversation.turn.completed", {
+            "cwd": PROJECT, "extra": {"final_response": "report body", "delivered": True},
+        })
+        self.assertIs(data.get("delivered"), True)
 
     def test_tool_completed_promotes_tool_input(self):
         args = {"path": f"{PROJECT}/_bmad-output/x.md", "content": "# hi"}
