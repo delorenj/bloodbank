@@ -30,6 +30,10 @@ companions:
 above it: every producer that makes an artifact and every destination that receives one. A new
 producer only learns the command. A new destination only subscribes to the fact.
 
+## Rails
+
+Load the `artifact-service` skill (`~/code/skillex/all-skills/artifact-service/SKILL.md`, visible in every bloodbank session and in the loop clone) before touching anything under I-16. It is authoritative for the one-door rule, the hard invariants and which producer path is live right now (its "Construction status" table). `bmad-build-auto` sessions and reviewers load it first; this spine holds the design, the skill holds the rules.
+
 ## Design Paradigm
 
 **Command-sourced single writer.** An artifact exists because a command asked for it. One

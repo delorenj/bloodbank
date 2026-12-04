@@ -23,6 +23,7 @@ destination side working for the whole level, not for one caller.
 
 **Working rules for every story (bmad-loop applies these):**
 
+- **Load the `artifact-service` skill first** (`~/code/skillex/all-skills/artifact-service/SKILL.md`): the one-door rule, hard invariants and the live construction status. It exists already; story 1.1 verifies and extends it rather than creating it.
 - Service tests run as `cd services/artifact-service && python3 -m pytest tests -q -p no:cacheprovider`, with no nats-py or boto3 installed. Runtime imports live only in `artifact_service/adapters/`. Client tests (`~/code/skillex/all-skills/artifacts/scripts`, `python3 -m pytest`) are a `[verify]` command in `.bmad-loop/policy.toml` too, so a client story is gated like a service story.
 - Contract changes pass `mise run smoketest:schemas`.
 - Never write a credential into a file; use `op://DeLoSecrets/...` refs. Never call `/usr/bin/op`.
