@@ -19,9 +19,11 @@ if not p.get("hasTrustDialogAccepted"):
     fd, t = tempfile.mkstemp(dir=os.path.dirname(f)); os.write(fd, json.dumps(d, indent=2).encode()); os.close(fd)
     os.chmod(t, 0o600); os.replace(t, f)
 PY
-# The loop commits but never pushes: land each commit fast-forward (non-ff waits for the epic-end rebase).
+# The loop commits but never pushes. Push each story's FINAL (squashed) commit fast-forward only;
+# pushing the intermediate work commits duplicates them on main and makes the squash conflict.
 cat > "$DST/.git/hooks/post-commit" <<'HOOK'
 #!/usr/bin/env bash
+git log -1 --format=%s | grep -q '^story .*: implemented and reviewed via bmad-loop' || exit 0
 ( git push -q origin HEAD:main >/dev/null 2>&1 || echo "[post-commit] push deferred (non-ff); end-of-epic rebase lands it" >&2 ) &
 exit 0
 HOOK
