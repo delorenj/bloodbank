@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 12-04-2026 13:30
-last_updated: 12-04-2026 13:30
+last_updated: 12-04-2026 14:10
 project: Bloodbank
 project_key: BB
 tracking_system: file-system
@@ -37,24 +37,28 @@ story_location: _bmad-output/implementation-artifacts
 development_status:
   epic-1: in-progress
   1-1-contract: backlog
-  1-2-service-skeleton: backlog
-  1-3-inline-store-to-minio: backlog
-  1-4-publish-py-via-service: backlog
-  1-5-live-proof-and-skill: backlog
+  1-2-ledger-outbox-pipeline: backlog
+  1-3-bus-runtime-and-retention: backlog
+  1-4-inline-store-to-minio: backlog
+  1-5-policy-hubs-metrics: backlog
+  1-6-publish-py-via-service: backlog
+  1-7-live-proof-and-finalized-skill: backlog
   epic-1-retrospective: optional
 
   epic-2: backlog
   2-1-staging-bucket-and-ref-reads: backlog
   2-2-client-staging-and-spool: backlog
   2-3-share-through-the-service: backlog
-  2-4-default-on-and-compatibility: backlog
+  2-4-caller-compatibility-sweep: backlog
+  2-5-default-on: backlog
   epic-2-retrospective: optional
 
   epic-3: backlog
   3-1-video-contract: backlog
-  3-2-service-video-lane: backlog
-  3-3-galleries: backlog
-  3-4-video-py-thin-client: backlog
+  3-2-service-video-encode: backlog
+  3-3-r2-publish-and-token-authority: backlog
+  3-4-galleries: backlog
+  3-5-video-py-thin-client: backlog
   epic-3-retrospective: optional
 
   epic-4: backlog
@@ -64,8 +68,10 @@ development_status:
   epic-4-retrospective: optional
 
   epic-5: backlog
-  5-1-sidecar-sends-commands: backlog
-  5-2-delete-through-the-service: backlog
-  5-3-lock-writes-retire-legacy: backlog
-  5-4-parity-and-live-status: backlog
+  5-1-private-host: backlog
+  5-2-sidecar-sends-commands: backlog
+  5-3-delete-through-the-service: backlog
+  5-4-scoped-credentials-and-inventory: backlog
+  5-5-lock-writes-retire-legacy: backlog
+  5-6-parity-and-live-status: backlog
   epic-5-retrospective: optional
