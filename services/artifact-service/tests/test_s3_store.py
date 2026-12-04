@@ -57,7 +57,7 @@ class FakeClientError(Exception):
 
 
 class FakeBody(io.BytesIO):
-    """A streaming body: records that it was closed."""
+    """A BytesIO standing in for botocore's streaming body."""
 
 
 class FakeS3:
@@ -534,6 +534,24 @@ def test_staging_only_ever_reads_the_staging_bucket():
     S3Staging(s3).fetch(digest)
     assert seen == [{"Bucket": "artifact-staging", "Key": f"sha256/{digest}"}]
     assert s3.calls == ["get"]  # no put, no delete, no list
+
+
+def test_staging_a_read_that_fails_mid_stream_propagates_and_still_closes_the_body():
+    s3 = FakeS3()
+    closed = []
+
+    class Truncated(FakeBody):
+        def read(self, *a):
+            raise OSError("read timed out")
+
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    s3.get_object = lambda **kw: {"Body": Truncated(b"partial")}
+    with pytest.raises(OSError, match="timed out"):
+        S3Staging(s3).fetch(SHA)
+    assert closed == [True]
 
 
 @pytest.mark.parametrize("code", ["NoSuchKey", "NotFound", "404"])

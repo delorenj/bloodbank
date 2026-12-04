@@ -125,3 +125,11 @@ source_spec: `spec-1-3-bus-runtime-and-retention.md`
 severity: low
 reason: The gate fixed the reachable causes (lock waits poll `+WPI` every 10 s, the prune loop sends one per delete, every put and verify already did). What remains is one blocking S3/https call or one hub rewrite (two lists and two puts, no progress inside) lasting over 120 s: boto3 is set to 5 s connect, 30 s read, 3 attempts per call. The client spool recovers such a command (resend after at least 10 minutes). Revisit with a heartbeat thread per running delivery if a 120 s stall is ever observed in the journal.
 status: open
+
+### DW-17: The pipeline holds every materialized file in memory before the first write, so a command with many or very large staged refs can exhaust service memory.
+origin: spec-deferred 66db11277080
+location: services/artifact-service/artifact_service/pipeline.py:493
+source_spec: `spec-2-1-staging-bucket-and-ref-reads.md`
+severity: medium
+reason: Pipeline._materialize builds a list of Material(bytes) for every file before _write (pipeline.py L493-509, L397-402); this predates story 2.1, but refs now let a command carry far more than 512 KiB. 2000 files at the schema's per-file maximum is unbounded. Matters for epic 3 video; settle it with a cumulative materialized-bytes cap or streaming writes when the heavy lane lands.
+status: open

@@ -46,7 +46,7 @@ development_status:
   epic-1-retrospective: optional
 
   epic-2: backlog
-  2-1-staging-bucket-and-ref-reads: backlog
+  2-1-staging-bucket-and-ref-reads: done
   2-2-client-staging-and-spool: backlog
   2-3-share-through-the-service: backlog
   2-4-caller-compatibility-sweep: backlog
