@@ -781,7 +781,10 @@ Since `e02c7cf` (`adapter.py`, `refusals.py`):
   published.
 - A turn whose first final reply is a Hermes refusal notice is not success:
   drain and busy refusals NAK as not run, and error notices close as
-  `hermes_refused` / `hermes_turn_error`.
+  `hermes_refused` / `hermes_turn_error`. A turn the model provider could not
+  serve (rate limit, exhausted quota, billing, overload, server error, timeout)
+  closes as `provider_unavailable` with `failure_reason` set, so a consumer can
+  tell an outage from an agent failure.
 - In-flight turns keep running and close normally during the drain.
 
 Since the follow-up review fix (see the gateway README, "Turns the stop drain

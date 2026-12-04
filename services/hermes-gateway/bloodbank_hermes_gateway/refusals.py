@@ -221,6 +221,71 @@ _ACTION_KEYS = (
 _INTERRUPT_TEXT = re.compile(r"\A\s*Operation interrupted\b[^\n]{0,280}\Z")
 
 
+# Hermes' classified failure reasons (agent.error_classifier.FailoverReason, stamped
+# as ``failure_reason`` on a failed turn result) that mean the model PROVIDER could
+# not serve the turn once Hermes' retries and fallbacks ran out. Auth failures,
+# model_not_found, content policy and context overflow are deliberately absent:
+# a re-run changes nothing for them, and an outage is not their cause.
+PROVIDER_UNAVAILABLE_REASONS = frozenset(
+    {
+        "rate_limit",
+        "upstream_rate_limit",
+        "billing",
+        "billing_unverified",
+        "overloaded",
+        "server_error",
+        "timeout",
+    }
+)
+
+# Only an unclassified error may be promoted by its text: a classified auth or
+# policy verdict must never turn into an outage because a message mentions quota.
+_TEXT_PROMOTABLE_REASONS = frozenset({"", "unknown", "format_error"})
+_QUOTA_TEXT = re.compile(r"insufficient[_ ]quota|account:exhausted", re.IGNORECASE)
+_NO_ROUTE_TEXT = re.compile(r"no eligible (?:\w+ )?route", re.IGNORECASE)
+
+# Error notices (the keys of a Hermes reply) whose cause is the provider, and the
+# classified reason each one stands for. generic_failed_with_hint and the
+# failed-turn boundaries name no cause themselves: the observed API error does.
+NOTICE_PROVIDER_REASONS: dict[str, str] = {
+    "gateway.errors.rate_limited": "rate_limit",
+    "gateway.errors.usage_limit_resets": "rate_limit",
+    "gateway.errors.provider_kept_failing": "server_error",
+    "gateway.errors.unreachable": "timeout",
+    "gateway.errors.connection_interrupted": "timeout",
+    "gateway.errors.connection_unknown": "timeout",
+}
+# Notices that say "a turn failed" without saying why: a provider verdict observed
+# on the turn's own API calls may fill the reason in.
+UNSPECIFIC_FAILURE_NOTICES = frozenset(
+    {
+        "gateway.errors.generic_failed_with_hint",
+        "gateway.errors.generic_failed",
+        "gateway.errors.native_failed_turn_boundary",
+        "gateway.errors.native_partial_failed_turn_boundary",
+    }
+)
+
+
+def provider_failure_reason(reason: Any, message: Any = None) -> str | None:
+    """The provider-outage reason for one failed API call, or None.
+
+    ``reason`` is Hermes' classified FailoverReason value; ``message`` the raw
+    error text, read only when the classifier left the error unclassified (an
+    AutomaticAI "no eligible route ... account:insufficient_quota" 429)."""
+
+    key = str(reason or "").strip().lower()
+    if key in PROVIDER_UNAVAILABLE_REASONS:
+        return key
+    if key in _TEXT_PROMOTABLE_REASONS:
+        text = str(message or "")
+        if _QUOTA_TEXT.search(text):
+            return "insufficient_quota"
+        if _NO_ROUTE_TEXT.search(text):
+            return "no_eligible_route"
+    return None
+
+
 @dataclass(frozen=True)
 class HermesNotice:
     """One recognised Hermes notice: its catalog key and what it means for a command."""

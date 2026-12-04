@@ -2731,7 +2731,7 @@ async def test_a_turn_hermes_refused_is_not_success_and_reruns_on_redelivery(
         ),
         (
             "⏱️ The AI model service is rate-limiting requests. Wait a moment, then use /retry.",
-            "hermes_turn_error",
+            "provider_unavailable",
             "gateway.errors.rate_limited",
         ),
         (
@@ -2790,7 +2790,7 @@ async def test_a_turn_hermes_refused_is_not_success_and_reruns_on_redelivery(
         (
             "⚠️ Hermes could not reach the AI model service (no further detail from the "
             "SDK). Use /retry to try again; if it persists, run `hermes doctor` on the host.",
-            "hermes_turn_error",
+            "provider_unavailable",
             "gateway.errors.connection_unknown",
         ),
         (

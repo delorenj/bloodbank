@@ -15,7 +15,10 @@ def test_registers_standalone_platform_factory():
 
     register(ctx)
 
-    assert set(hooks) == {"pre_llm_call", "post_llm_call", "on_session_end"}
+    assert set(hooks) == {
+        "pre_llm_call", "post_llm_call", "on_session_end",
+        "pre_api_request", "post_api_request", "api_request_error",
+    }
     assert len(calls) == 1
     entry = calls[0]
     assert entry["name"] == "bloodbank"

@@ -18,6 +18,7 @@ from .contract import (
     validate_fact,
 )
 from .execution_state import ExecutionRecord, ExecutionStateStore
+from .refusals import provider_failure_reason
 
 
 @dataclass
@@ -33,6 +34,12 @@ class CommandBinding:
     end_flags: tuple[Any, ...] | None = None
     post_seen: bool = False
     post_evidence: tuple[Any, ...] | None = None
+    # Provider-outage reason of the root turn's LAST model API call, while that
+    # call is the last thing that happened (a later request or a success clears
+    # it). Hermes stamps failure_reason on the failed result, but the handler
+    # hands the adapter only a reply string, so the per-attempt hook is the
+    # narrowest channel that still carries the classifier's verdict.
+    provider_failure: str | None = None
     closed: bool = False
     lock: Any = field(default_factory=threading.RLock)
 
@@ -73,6 +80,16 @@ class CommandBinding:
         # Compaction may rotate the native session during a root turn. Its
         # task/turn remain stable; delegated invocations have their own turn.
         if self.native is None or native[1:] != self.native[1:]:
+            return
+        if phase in {"api_request", "api_ok"}:
+            self.provider_failure = None
+            return
+        if phase == "api_error":
+            error = payload.get("error")
+            message = error.get("message") if isinstance(error, dict) else None
+            self.provider_failure = provider_failure_reason(
+                payload.get("reason"), message
+            )
             return
         if phase == "post":
             text = payload.get("assistant_response")
@@ -160,6 +177,18 @@ def on_session_end(**payload: Any) -> None:
     _observe("end", payload)
 
 
+def pre_api_request(**payload: Any) -> None:
+    _observe("api_request", payload)
+
+
+def post_api_request(**payload: Any) -> None:
+    _observe("api_ok", payload)
+
+
+def api_request_error(**payload: Any) -> None:
+    _observe("api_error", payload)
+
+
 class CaptureUnavailable(RouteInvalid):
     reason = "final_answer_capture_unavailable_before_dispatch"
 
@@ -230,3 +259,8 @@ def register_hooks(ctx: Any) -> None:
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("post_llm_call", post_llm_call)
     ctx.register_hook("on_session_end", on_session_end)
+    # Optional observers (not part of the capture preflight): they only name the
+    # provider outage behind a turn that ends without a native finalizer.
+    ctx.register_hook("pre_api_request", pre_api_request)
+    ctx.register_hook("post_api_request", post_api_request)
+    ctx.register_hook("api_request_error", api_request_error)

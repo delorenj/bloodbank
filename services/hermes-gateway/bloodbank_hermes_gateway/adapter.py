@@ -65,7 +65,14 @@ from .execution_state import (
     envelope_digest,
 )
 from .plugin import CommandBinding, command_binding, prepare_capture, register_hooks
-from .refusals import NOT_RUN, HermesNotice, NoticeClassifier, is_interrupt_text
+from .refusals import (
+    NOT_RUN,
+    NOTICE_PROVIDER_REASONS,
+    UNSPECIFIC_FAILURE_NOTICES,
+    HermesNotice,
+    NoticeClassifier,
+    is_interrupt_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +85,11 @@ ROUTE_REJECTION_MESSAGE = "Hermes route became ineligible before dispatch"
 # cannot help); turn_error = a turn ran and Hermes ended it with an error notice.
 HERMES_REFUSED_CODE = "hermes_refused"
 HERMES_TURN_ERROR_CODE = "hermes_turn_error"
+# invocation.failed error_code for a turn the model PROVIDER could not serve
+# (retries and fallbacks exhausted on rate_limit, billing, overloaded, ...). An
+# outage, not an agent failure: failure_data.failure_reason keeps the classified
+# reason so consumers (krebs) can release the work without a strike.
+PROVIDER_UNAVAILABLE_CODE = "provider_unavailable"
 # A turn still running when Hermes' stop() drain ran out (restart_drain_timeout,
 # or restart_after_turn_timeout on a reload) was hard-interrupted (or cancelled
 # at adapter teardown) and reported as an ordinary reply: it did not finish.
@@ -3095,6 +3107,26 @@ class BloodbankAdapter(BasePlatformAdapter):
                 HermesNotice(OPERATION_INTERRUPTED_REFUSAL, "failed"),
                 record.final_reply,
             )
+        if terminal_outcome == "failure" and failure_code == HERMES_TURN_ERROR_CODE:
+            provider_reason = self._provider_failure_reason(
+                notice, binding, failure_data
+            )
+            if provider_reason is not None:
+                failure_code = PROVIDER_UNAVAILABLE_CODE
+                failure_message = (
+                    f"The model provider was unavailable ({provider_reason}): "
+                    f"{failure_message}"
+                )
+                failure_data = {**(failure_data or {}), "failure_reason": provider_reason}
+                logger.warning(
+                    "Bloodbank turn closed as %s lane=%s profile=%s command_id=%s "
+                    "failure_reason=%s",
+                    PROVIDER_UNAVAILABLE_CODE,
+                    record.invocation.lane,
+                    record.invocation.profile,
+                    record.invocation.invocation_id,
+                    provider_reason,
+                )
         if (
             record.invocation.lane == FEEDBACK.name and terminal_outcome == "success"
             and (
@@ -3202,6 +3234,29 @@ class BloodbankAdapter(BasePlatformAdapter):
             code=INTERRUPTED_BY_SHUTDOWN_CODE,
             data=data,
         )
+
+    @staticmethod
+    def _provider_failure_reason(
+        notice: HermesNotice | None,
+        binding: Any,
+        failure_data: dict[str, Any] | None,
+    ) -> str | None:
+        """The provider-outage reason behind a failed turn, or None for any other cause.
+
+        A notice that names its cause (rate limit, usage limit, provider kept
+        failing, unreachable) answers by itself. Without a notice, or with one
+        that only says "something went wrong", the verdict Hermes classified on
+        the root turn's last model API call decides. Any other notice (auth,
+        context overflow, rejected request, ...) is not an outage, whatever the
+        API hook saw before it."""
+
+        if (failure_data or {}).get("refusal") == OPERATION_INTERRUPTED_REFUSAL:
+            return None
+        if notice is not None and notice.key in NOTICE_PROVIDER_REASONS:
+            return NOTICE_PROVIDER_REASONS[notice.key]
+        if notice is not None and notice.key not in UNSPECIFIC_FAILURE_NOTICES:
+            return None
+        return getattr(binding, "provider_failure", None)
 
     @staticmethod
     def _notice_failure(
