@@ -548,6 +548,9 @@ def main():
             if not a.correlation:
                 correlationid = envelope["correlationid"] = (
                     os.environ.get("BLOODBANK_CORRELATION_ID", "").strip() or command_id)
+            # ... and causationid = --causation, else $BLOODBANK_CAUSATION_ID, else null.
+            if not a.causation:
+                envelope["causationid"] = os.environ.get("BLOODBANK_CAUSATION_ID", "").strip() or None
             try:
                 envelope["idempotency_key"] = _ARTIFACT_CREATE_KEY(data)
             except (KeyError, TypeError, AttributeError):

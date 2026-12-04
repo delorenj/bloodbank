@@ -27,9 +27,10 @@ def fixture(name: str) -> dict:
 
 def run(*args: str, data: dict | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     argv = [sys.executable, str(BB_EMIT), "--check", *args]
-    # An inherited $BLOODBANK_CORRELATION_ID (agent sessions export one) would change the
-    # derived correlationid, so each test states the environment it means.
-    proc_env = {k: v for k, v in os.environ.items() if k != "BLOODBANK_CORRELATION_ID"}
+    # An inherited $BLOODBANK_CORRELATION_ID / $BLOODBANK_CAUSATION_ID (agent sessions export
+    # them) would change the derived lineage, so each test states the environment it means.
+    proc_env = {k: v for k, v in os.environ.items()
+                if k not in ("BLOODBANK_CORRELATION_ID", "BLOODBANK_CAUSATION_ID")}
     proc_env.update(env or {})
     return subprocess.run(
         argv, input=json.dumps(data) if data is not None else "", capture_output=True, text=True,
@@ -89,6 +90,16 @@ class CheckDerivesTheCommand(unittest.TestCase):
                    env={"BLOODBANK_CORRELATION_ID": env_corr})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1])["correlationid"], flag_corr)
+
+    def test_causation_env_fills_a_null_causationid(self):
+        cmd = fixture("command.inline")
+        cause = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+        proc = run("--type", TYPE, "--command-id", cmd["command_id"], data=cmd["data"],
+                   env={"BLOODBANK_CAUSATION_ID": cause})
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertEqual(printed(proc.stdout).get("causationid"), cause)
+        proc = run("--type", TYPE, "--command-id", cmd["command_id"], data=cmd["data"])
+        self.assertEqual(printed(proc.stdout).get("causationid"), "None")
 
     def test_ref_and_share_payloads(self):
         for name in ("command.ref", "command.share"):

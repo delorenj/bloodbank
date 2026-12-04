@@ -897,7 +897,9 @@ destination only subscribes to the fact.
   is `{path, sha256, bytes, media_type}` plus EXACTLY ONE of `inline {encoding
   utf8|base64, data}` or `ref` (`"sha256:" + sha256`, a claim check into the
   staging bucket). A path is relative: at most 512 characters, no leading slash,
-  no `..` segment, no control character and no newline. `manifest_sha256` is the
+  no `..`, `.` or empty segment (so no `a//b` and no trailing slash), no
+  backslash, no control character and no newline. `entry` is one of the
+  `files[].path` values. `manifest_sha256` is the
   sha256 over the sorted lines `"<path> <sha256>\n"` and is recomputed.
 - **Size.** The compact JSON of the whole command (`separators=(",", ":")`,
   `ensure_ascii=False`, UTF-8) is at most 524288 bytes (512 KiB, AD-8); a client
@@ -915,10 +917,11 @@ destination only subscribes to the fact.
   the same formula as the fact's `id` with the share-token refinement above. The
   validator recomputes it from the payload and `bin/bb-emit` derives it, as it
   does for `system.multiplexer.resume`. For page, file and folder the key equals
-  the id of the fact the service emits. `correlationid` is the exported
-  `BLOODBANK_CORRELATION_ID` or the `command_id` (`bin/bb-emit` applies the same
-  default when `--correlation` is not passed); `causationid` is the exported
-  `BLOODBANK_CAUSATION_ID` or null.
+  the id of the fact the service emits (except a folder over 255 files: the
+  fact's manifest stays capped at 255, so its id differs from the key). `correlationid` is the exported
+  `BLOODBANK_CORRELATION_ID` or the `command_id`; `causationid` is the exported
+  `BLOODBANK_CAUSATION_ID` or null (`bin/bb-emit` applies both defaults when
+  `--correlation` / `--causation` are not passed).
 - **Duplicate is judged against the location's current head, not history
   (AD-5).** The service keeps per location (`host|slug|url_date|name[|token
   hash]`) the `head_key` (the key currently live), `head_meta_sha256` (sha256 over

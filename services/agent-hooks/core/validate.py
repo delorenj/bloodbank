@@ -1010,6 +1010,13 @@ def _create_safe_path(value: object, where: str) -> str:
         raise ContractViolation(
             f"project {where} must be relative with no leading slash and no '..' segment"
         )
+    # An empty or '.' segment ('a//b', './a', 'dir/') or a backslash names no object key
+    # the store keeps distinct from another path, so it would pass the duplicate check here
+    # and collide or fail at the service.
+    if "\\" in value or any(seg in ("", ".") for seg in value.split("/")):
+        raise ContractViolation(
+            f"project {where} must not hold an empty or '.' segment, a trailing slash or a backslash"
+        )
     return value
 
 
@@ -1157,7 +1164,7 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
         )
     if "title" in artifact:
         _published_str(artifact["title"], "data.artifact.title", lo=1, hi=300)
-    _create_safe_path(artifact["entry"], "data.artifact.entry")
+    entry = _create_safe_path(artifact["entry"], "data.artifact.entry")
     if audience == "internal":
         if "share_token" in artifact:
             raise ContractViolation(
@@ -1218,6 +1225,10 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
         raise ContractViolation(
             "project data.artifact.manifest_sha256 does not recompute from files "
             f"(expected {project_artifact_manifest_sha256(files)})"
+        )
+    if entry not in seen:
+        raise ContractViolation(
+            f"project data.artifact.entry {entry!r} must be one of data.artifact.files[].path"
         )
 
     if "options" in data:

@@ -257,6 +257,7 @@ class NegativeCommand(Gates):
             "/index.html", "/etc/passwd", "../x.html", "a/../b.html", "a/..", "..",
             "index.html\n", "a\nb.html", "a\rb.html", "a\x07b.html", "a\x00b.html", "a\x7fb.html",
             "a" * 513, "",
+            "a//b.html", "./a.html", "a/./b.html", "dir/", ".", "a\\b.html",
         )
         for bad in bad_paths:
             with self.subTest(path=bad):
@@ -264,7 +265,7 @@ class NegativeCommand(Gates):
                 self.both_fail(env, "path")
 
     def test_path_at_the_limit_is_legal(self):
-        env = self.mutate(lambda e: e["data"]["artifact"]["files"][0].update(path="a" * 512))
+        env = self.mutate(lambda e: e["data"]["artifact"]["files"][1].update(path="a" * 512))
         self.ok(env)
 
     def test_entry_is_held_to_the_same_path_rules(self):
@@ -272,6 +273,14 @@ class NegativeCommand(Gates):
             with self.subTest(entry=bad):
                 env = self.mutate(lambda e, bad=bad: e["data"]["artifact"].update(entry=bad))
                 self.both_fail(env, "entry")
+
+    def test_entry_must_name_a_file(self):
+        env = self.mutate(lambda e: e["data"]["artifact"].update(entry="nope.html"))
+        self.contract_fails(env, "must be one of data.artifact.files[].path")
+
+    def test_dot_led_names_stay_legal(self):
+        env = self.mutate(lambda e: e["data"]["artifact"]["files"][1].update(path=".well-known/a..b.css"))
+        self.ok(env)
 
     def test_duplicate_paths(self):
         env = self.mutate(lambda e: e["data"]["artifact"]["files"][1].update(path="index.html"))

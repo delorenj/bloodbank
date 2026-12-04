@@ -151,8 +151,8 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 512,
-      "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$))",
-      "description": "A path relative to the artifact root: no leading slash, no '..' segment, no control character (a newline included), at most 512 characters, never a workstation path."
+      "pattern": "^(?!/)(?!.*\\\\)(?!(.*/)?\\.{1,2}(/|$))(?!.*//)(?!.*/$)",
+      "description": "A path relative to the artifact root: no leading slash, no '..', '.' or empty segment, no trailing slash, no backslash, no control character (a newline included), at most 512 characters, never a workstation path."
     },
     "https_url": {
       "type": "string",
