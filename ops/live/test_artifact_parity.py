@@ -16,6 +16,7 @@ from pathlib import Path
 SPEC = importlib.util.spec_from_file_location("artifact_parity", Path(__file__).with_name("artifact-parity.py"))
 ap = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ap)
+REAL_SEND_NTFY = ap.send_ntfy  # other tests monkeypatch ap.send_ntfy
 
 NOW = dt.datetime(2026, 12, 4, 12, 0, tzinfo=dt.timezone.utc)
 
@@ -104,6 +105,33 @@ class PublishedLeg(unittest.TestCase):
         self.assertEqual(leg["expected"], 5 - 0)  # seen, lost, fresh, share, video (ancient is out of window)
         self.assertNotIn(share_token, json.dumps(leg))  # bearer token never reported
 
+    def test_republish_after_event_is_a_miss_but_inside_slack_is_not(self):
+        ev = lambda name, mins_ago: {"host": "minio-projects", "project": "p", "url_date": "2026-12-04",
+                                      "name": name, "time": iso(mins_ago)}
+        src = FakeSources(
+            self.tmp,
+            mc=[self.row("p/2026-12-04/stale/index.html", minutes_ago=120),    # re-uploaded 2h ago
+                self.row("p/2026-12-04/ok/index.html", minutes_ago=120),       # event 100 min ago, after upload
+                self.row("p/2026-12-04/near/index.html", minutes_ago=120),     # event 10 min before upload: slack
+                self.row("p/2026-12-04/young/index.html", minutes_ago=5)],     # republish inside grace: pending
+            events=[ev("stale", 600), ev("ok", 100), ev("near", 140), ev("young", 600)])
+        leg = ap.leg_published(src, NOW, args(self.tmp))
+        self.assertEqual({m["id"] for m in leg["misses"]}, {"minio-projects:p/2026-12-04/stale#republished"})
+        self.assertTrue(leg["misses"][0]["republished"])
+        self.assertEqual(leg["pending_in_grace"], 1)
+
+    def test_event_without_time_is_trusted(self):
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/n/index.html")],
+                          events=[{"host": "minio-projects", "project": "p", "url_date": "2026-12-04", "name": "n"}])
+        self.assertEqual(ap.leg_published(src, NOW, args(self.tmp))["missing"], 0)
+
+    def test_nonstandard_layout_is_counted_not_hidden(self):
+        src = FakeSources(self.tmp, mc=[self.row("pjangler/pjan-200/6d56280/build.log", minutes_ago=60),
+                                        self.row("pjangler/index-abc.html", minutes_ago=60),
+                                        self.row("pjangler/pjan-1/old/x.log", minutes_ago=60 * 24 * 90)])
+        leg = ap.leg_published(src, NOW, args(self.tmp))
+        self.assertEqual(leg["detail"]["nonstandard_layout_objects_in_window"], {"pjangler/pjan-200": 1})
+
     def test_share_matched_by_token_hash(self):
         tok = "b" * 24
         src = FakeSources(self.tmp, share=[self.row(f"{tok}/n/index.html")],
@@ -146,7 +174,7 @@ class SidecarVaultHook(unittest.TestCase):
         self.assertEqual(leg["detail"]["outbox_exhausted"], 1)
         self.assertEqual(leg["stages"]["sidecar_outbox_exhausted"]["count"], 1)
         self.assertEqual(leg["stages"]["sidecar_hold_tool_write"]["oldest_age_seconds"], 3000 * 60)
-        self.assertTrue(any(i.startswith("sidecar-archive-delta:3") for i in ids))  # 3 outbox rows, 0 archived
+        self.assertTrue(any(i == "sidecar-archive-delta" for i in ids))  # 3 outbox rows, 0 archived
 
     def test_vault_classifies_unprojected(self):
         src = FakeSources(
@@ -213,6 +241,26 @@ class OutputsAndAlerts(unittest.TestCase):
         ap.apply_alert(rep0, a, NOW + dt.timedelta(hours=14))
         self.assertEqual(ap.load_state(a.state_dir / "state.json")["alerted"]["published"], [])
         self.assertTrue(ap.apply_alert(rep, a, NOW + dt.timedelta(hours=15))["sent"])  # leg was clean: immediate
+
+    def test_ntfy_alert_silent_noop_counts_as_not_sent(self):
+        import os, stat
+        exe = self.tmp / "ntfy-noop"
+        exe.write_text("#!/bin/sh\necho 'ntfy-alert: no NTFY_TOKEN (set x) - not sending: t' >&2\nexit 0\n")
+        exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+        ok = self.tmp / "ntfy-ok"
+        ok.write_text("#!/bin/sh\nexit 0\n")
+        ok.chmod(ok.stat().st_mode | stat.S_IXUSR)
+        old = os.environ.get("ARTIFACT_PARITY_NTFY_CMD")
+        try:
+            os.environ["ARTIFACT_PARITY_NTFY_CMD"] = str(exe)
+            self.assertFalse(REAL_SEND_NTFY("t", "m"))
+            os.environ["ARTIFACT_PARITY_NTFY_CMD"] = str(ok)
+            self.assertTrue(REAL_SEND_NTFY("t", "m"))
+        finally:
+            if old is None:
+                os.environ.pop("ARTIFACT_PARITY_NTFY_CMD", None)
+            else:
+                os.environ["ARTIFACT_PARITY_NTFY_CMD"] = old
 
     def test_failed_ntfy_does_not_mark_alerted(self):
         ap.send_ntfy = lambda title, msg: False

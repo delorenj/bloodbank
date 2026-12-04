@@ -13,7 +13,9 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
              (host, project, url_date, name); share keyed (name, share_token_sha256);
              R2 keyed by name. Window --window-days (default 30). Index hubs
              (<project>/index-*.html) and the legacy <project>/<uuid>/ layout are
-             not artifacts and are ignored.
+             not artifacts and are ignored (other layouts are counted in the leg detail).
+             A key that has an event but whose objects are newer than that event by more
+             than --republish-slack-minutes is a missed republish (id suffix #republished).
   sidecar    unresolved artifact-sidecar holds (qualified artifacts that never got an
              artifact.created event), outbox rows pending/exhausted, and outbox count
              vs Candystore artifact.created count.
@@ -249,6 +251,22 @@ def minio_artifacts(rows: list[dict]) -> dict:
     return out
 
 
+def nonstandard_recent(rows: list[dict], cutoff: dt.datetime) -> dict:
+    """Recent objects in the projects bucket that sit outside <project>/<date>/<name>/ (and are not hubs).
+
+    Another writer (pjangler evidence, pre-date layouts) bypasses publish.py, so no published event can
+    exist for them; they are counted in the leg detail so the gap is visible instead of silently ignored."""
+    out: Counter = Counter()
+    for row in rows:
+        parts = row["key"].split("/")
+        if parts[-1].startswith("index-") or (len(parts) >= 4 and DATE_RE.match(parts[1])):
+            continue
+        mtime = parse_ts(row.get("mtime"))
+        if mtime is not None and mtime >= cutoff:
+            out["/".join(parts[:2])] += 1
+    return dict(out)
+
+
 def share_artifacts(rows: list[dict]) -> dict:
     """share bucket rows -> {(name, sha256(token)): {...}}; the token itself is never reported."""
     out: dict = {}
@@ -271,7 +289,9 @@ def leg_published(src: Sources, now: dt.datetime, a) -> dict:
     cutoff = now - dt.timedelta(days=a.window_days)
     grace = now - dt.timedelta(minutes=a.grace_minutes)
     try:
-        projects = minio_artifacts(src.mc_list("projects"))
+        project_rows = src.mc_list("projects")
+        projects = minio_artifacts(project_rows)
+        nonstandard = nonstandard_recent(project_rows, cutoff)
         share = share_artifacts(src.mc_list("share"))
         videos = src.r2_videos()
         since = (now - dt.timedelta(days=a.window_days * 2 + 7)).isoformat()
@@ -283,15 +303,22 @@ def leg_published(src: Sources, now: dt.datetime, a) -> dict:
     except SourceError as exc:
         return errored("published", exc)
 
-    seen_projects, seen_share, seen_r2 = set(), set(), set()
+    # key -> latest event time; presence in the dict is the "an event exists" test.
+    seen_projects, seen_share, seen_r2 = {}, {}, {}
+
+    def note(table: dict, key, ev) -> None:
+        t, old = parse_ts(ev.get("time")), table.get(key)
+        table[key] = t if old is None else (old if t is None else max(old, t))
+
     for ev in events:
         host = ev.get("host")
         if host == "minio-share":
-            seen_share.add((ev.get("name"), ev.get("share_sha")))
+            note(seen_share, (ev.get("name"), ev.get("share_sha")), ev)
         elif host == "r2-video":
-            seen_r2.add(ev.get("name"))
+            note(seen_r2, ev.get("name"), ev)
         else:
-            seen_projects.add((ev.get("project"), ev.get("url_date") or "", ev.get("name")))
+            note(seen_projects, (ev.get("project"), ev.get("url_date") or "", ev.get("name")), ev)
+    slack = dt.timedelta(minutes=a.republish_slack_minutes)
 
     expected: list[tuple[str, str, dt.datetime, dict]] = []  # (host, id, newest, ctx)
     for (project, date, name), ent in projects.items():
@@ -312,23 +339,32 @@ def leg_published(src: Sources, now: dt.datetime, a) -> dict:
     for host, mid, newest, ctx in expected:
         expected_by_host[host] += 1
         if host == "minio-projects":
-            hit = (ctx["project"], ctx["url_date"], ctx["name"]) in seen_projects
+            ekey, table = (ctx["project"], ctx["url_date"], ctx["name"]), seen_projects
         elif host == "minio-share":
             sha = next(k[1] for k in share if k[0] == ctx["name"] and k[1].startswith(ctx["share_token_sha256"][:12]))
-            hit = (ctx["name"], sha) in seen_share
+            ekey, table = (ctx["name"], sha), seen_share
         else:
-            hit = ctx["name"] in seen_r2
-        if hit:
-            continue
+            ekey, table = ctx["name"], seen_r2
+        republished = False
+        if ekey in table:
+            last_event = table[ekey]
+            # An event exists. A republish keeps the (host, project, date, name) key, so only the clock can
+            # tell: objects written well after the newest event for that key mean a republish never reached
+            # the bus (the event is emitted after the upload, so it is never older than the objects).
+            if last_event is None or newest <= last_event + slack:
+                continue  # unknown event time: cannot tell a republish, trust the match
+            republished = True
         if newest > grace:
             pending += 1
             continue
         by_host[host] += 1
-        misses.append({"id": mid, "age_s": age_s(newest, now), "host": host, **ctx})
+        misses.append({"id": mid + ("#republished" if republished else ""), "age_s": age_s(newest, now),
+                       "host": host, **({"republished": True} if republished else {}), **ctx})
     leg["expected"] = len(expected)
     leg["pending_in_grace"] = pending
     leg["detail"] = {"window_days": a.window_days, "events_seen": len(events),
-                     "expected_by_host": dict(expected_by_host), "missing_by_host": dict(by_host)}
+                     "expected_by_host": dict(expected_by_host), "missing_by_host": dict(by_host),
+                     "nonstandard_layout_objects_in_window": nonstandard}
     return finish_leg(leg, misses, a.max_list)
 
 
@@ -391,7 +427,7 @@ def leg_sidecar(src: Sources, now: dt.datetime, a) -> dict:
     delta = outbox_before - created_n
     if delta > 0:
         # Rows published by the sidecar that Candystore never archived: count-only, no per-id key.
-        misses.append({"id": f"sidecar-archive-delta:{delta}", "age_s": 0, "stage": "outbox_vs_candystore",
+        misses.append({"id": "sidecar-archive-delta", "age_s": 0, "stage": "outbox_vs_candystore",
                        "count": delta})
     leg["expected"] = len(outbox) + len(holds)
     leg["pending_in_grace"] = pending
@@ -602,7 +638,13 @@ def send_ntfy(title: str, message: str) -> bool:
         return False
     if proc.returncode != 0:
         print(f"artifact-parity: ntfy exit {proc.returncode}: {proc.stderr.strip()[:200]}", file=sys.stderr)
-    return proc.returncode == 0
+        return False
+    if "not sending" in (proc.stderr or ""):
+        # ntfy-alert exits 0 when it has no token ("Silent no-op ... never breaks a caller"); that is a
+        # dropped alert, not a delivered one, so the misses must stay un-alerted and retry next run.
+        print(f"artifact-parity: ntfy did not send: {proc.stderr.strip()[:200]}", file=sys.stderr)
+        return False
+    return True
 
 
 def apply_alert(report: dict, a, now: dt.datetime) -> dict:
@@ -652,6 +694,8 @@ def parse_args(argv=None):
     ap.add_argument("--window-days", type=int, default=30)
     ap.add_argument("--grace-minutes", type=float, default=15)
     ap.add_argument("--hook-hours", type=float, default=24)
+    ap.add_argument("--republish-slack-minutes", type=float, default=30,
+                    help="objects newer than the latest published event by more than this count as a missed republish")
     ap.add_argument("--max-list", type=int, default=200, help="missing keys listed per leg; 0 = all")
     ap.add_argument("--alert", action="store_true", help="ntfy one summary on NEW misses")
     ap.add_argument("--alert-min-interval-hours", type=float, default=12)
