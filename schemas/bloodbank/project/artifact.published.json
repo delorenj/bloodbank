@@ -252,7 +252,7 @@
         },
         "manifest_sha256": {
           "$ref": "#/$defs/sha256",
-          "description": "sha256 over the files sorted by path, one line each: '<path> <sha256 or etag:<etag>>\\n'. Recomputed by assert_project_invariants."
+          "description": "sha256 over the SORTED LINES (one per file) '<path> <sha256 or etag:<etag>>\\n'. Recomputed by assert_project_invariants."
         }
       },
       "required": [

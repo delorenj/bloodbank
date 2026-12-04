@@ -551,12 +551,21 @@ def project_artifact_manifest_sha256(files: list) -> str:
 
 
 _SHARE_URL_MARKER = "s3.delo.sh/share/"
+# A share-bucket URL on ANY host (ARTIFACTS_PUBLIC_BASE can move it), in any
+# letter case, or a presigned URL: all are bearer secrets.
+_SHARE_URL_RE = re.compile(r"://[^/\s]+/share/|x-amz-signature=|x-amz-credential=", re.IGNORECASE)
+_PUBLISHED_SLUG_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
+_PUBLISHED_MEDIA_TYPE_RE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]+")
+_PUBLISHED_MACHINE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_PUBLISHED_UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
 
 
 def _project_refuse_share_urls(value: object, where: str) -> None:
     """A minio-share link is a bearer secret: no string of the payload may hold one."""
     if isinstance(value, str):
-        if _SHARE_URL_MARKER in value:
+        if _SHARE_URL_MARKER in value or _SHARE_URL_RE.search(value):
             raise ContractViolation(
                 f"project {where} contains a share-bucket URL (share links are "
                 "bearer secrets; carry share_token_sha256 instead)"
@@ -735,6 +744,84 @@ def _assert_project_artifact_published(envelope: dict, data: dict, slug: str) ->
         raise ContractViolation(
             "project data.origin.published_at must be an RFC 3339 date-time"
         )
+    _assert_project_artifact_published_shape(envelope, data, artifact, origin)
+
+
+def _published_str(value: object, where: str, *, lo: int, hi: int, pattern=None) -> None:
+    if not isinstance(value, str) or not (lo <= len(value) <= hi):
+        raise ContractViolation(f"project {where} must be a string of {lo}..{hi} characters")
+    if pattern is not None and not pattern.fullmatch(value):
+        raise ContractViolation(f"project {where} does not match {pattern.pattern}")
+
+
+def _published_keys(obj: dict, allowed: set, where: str) -> None:
+    extra = sorted(set(obj) - allowed)
+    if extra:
+        raise ContractViolation(f"project {where} has unknown keys {extra}")
+
+
+def _assert_project_artifact_published_shape(
+    envelope: dict, data: dict, artifact: dict, origin: dict
+) -> None:
+    """The JSON Schema's field shapes, mirrored for producers that only have the
+    stdlib gate (the artifacts skill): a payload this accepts must never be one
+    the schema rejects, or a bad event would reach the bus silently."""
+    if type(data.get("schema_version")) is not int:
+        raise ContractViolation("project data.schema_version must be the integer 1")
+    _published_keys(data, {"schema_version", "project", "artifact", "origin"}, "data")
+    project = data["project"]
+    _published_keys(project, {"slug", "name"}, "data.project")
+    _published_str(project["slug"], "data.project.slug", lo=1, hi=64, pattern=_PUBLISHED_SLUG_RE)
+    _published_str(project.get("name"), "data.project.name", lo=1, hi=120)
+
+    _published_keys(
+        artifact,
+        {"artifact_id", "name", "title", "kind", "host", "url_date", "entry_url",
+         "share_token_sha256", "files", "file_count", "bytes_total", "manifest_sha256"},
+        "data.artifact",
+    )
+    _published_str(artifact["name"], "data.artifact.name", lo=1, hi=200)
+    if "title" in artifact:
+        _published_str(artifact["title"], "data.artifact.title", lo=1, hi=300)
+    if "url_date" in artifact and not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", artifact["url_date"]):
+        raise ContractViolation("project data.artifact.url_date must be zero-padded YYYY-MM-DD")
+    if "entry_url" in artifact and len(artifact["entry_url"]) > 2048:
+        raise ContractViolation("project data.artifact.entry_url is longer than 2048 characters")
+    if not _is_sha256_hex(artifact.get("manifest_sha256")):
+        raise ContractViolation("project data.artifact.manifest_sha256 must be sha256 hex")
+    for index, item in enumerate(artifact["files"]):
+        where = f"data.artifact.files[{index}]"
+        _published_keys(item, {"path", "sha256", "etag", "bytes", "media_type"}, where)
+        if "sha256" not in item:
+            raise ContractViolation(f"project {where}.sha256 is required (null only with an etag)")
+        _published_str(item["path"], f"{where}.path", lo=1, hi=1024)
+        if "\x00" in item["path"]:
+            raise ContractViolation(f"project {where}.path holds a NUL byte")
+        _published_str(item.get("media_type"), f"{where}.media_type", lo=3, hi=127,
+                       pattern=_PUBLISHED_MEDIA_TYPE_RE)
+        if "etag" in item:
+            _published_str(item["etag"], f"{where}.etag", lo=1, hi=128)
+        if item["bytes"] > 9007199254740991:
+            raise ContractViolation(f"project {where}.bytes exceeds 2^53-1")
+
+    _published_keys(origin, {"basis", "tool", "machine", "agent", "published_at"}, "data.origin")
+    _published_str(origin.get("machine"), "data.origin.machine", lo=1, hi=63,
+                   pattern=_PUBLISHED_MACHINE_RE)
+    if "agent" in origin:
+        agent = origin["agent"]
+        if not isinstance(agent, dict):
+            raise ContractViolation("project data.origin.agent must be an object")
+        _published_keys(agent, {"cli", "session_id", "agent_name"}, "data.origin.agent")
+        for key, hi in (("cli", 40), ("session_id", 160), ("agent_name", 120)):
+            if agent.get(key) is not None:
+                _published_str(agent[key], f"data.origin.agent.{key}", lo=0, hi=hi)
+
+    for field in ("correlationid", "causationid"):
+        value = envelope.get(field)
+        if value is None and field == "causationid":
+            continue
+        if not isinstance(value, str) or not _PUBLISHED_UUID_RE.fullmatch(value):
+            raise ContractViolation(f"project artifact.published envelope.{field} must be a uuid")
 
 
 def _project_refuse_paths_anywhere(value: object, where: str) -> None:

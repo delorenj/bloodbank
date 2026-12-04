@@ -307,5 +307,62 @@ class NegativeContract(Gates):
                 validate_envelope(env)
 
 
+class StdlibGateMirrorsSchema(Gates):
+    """assert_contract alone (the artifacts skill's gate) must refuse what the schema refuses."""
+
+    def mut(self, fn):
+        env = sample()
+        fn(env)
+        return rebind(env)
+
+    def both_fail(self, fn):
+        env = self.mut(fn)
+        with self.assertRaises(ContractViolation):
+            assert_contract(env)
+        self.schema_fails(env)
+
+    def test_media_type_shapes(self):
+        for bad in ("Text/Plain", "text/html; charset=utf-8", None):
+            self.both_fail(lambda e, bad=bad: e["data"]["artifact"]["files"][0].update(media_type=bad))
+
+    def test_length_and_pattern_limits(self):
+        self.both_fail(lambda e: e["data"]["artifact"].update(name="a" * 201))
+        self.both_fail(lambda e: e["data"]["artifact"].update(title="t" * 301))
+        self.both_fail(lambda e: e["data"]["artifact"].update(title=None))
+        self.both_fail(lambda e: e["data"]["project"].update(name=""))
+        self.both_fail(lambda e: e["data"]["origin"].update(machine="a" * 64))
+        self.both_fail(lambda e: e["data"]["artifact"].update(url_date="2026-1-5"))
+
+    def test_slug_pattern(self):
+        for bad in ("Foo", "foo_bar", "foo.bar"):
+            self.both_fail(lambda e, bad=bad: e["data"]["project"].update(slug=bad))
+
+    def test_unknown_keys_and_agent_shape(self):
+        self.both_fail(lambda e: e["data"]["origin"]["agent"].update(x="1"))
+        self.both_fail(lambda e: e["data"]["origin"].update(agent=None))
+        self.both_fail(lambda e: e["data"].update(extra=1))
+        self.both_fail(lambda e: e["data"].update(schema_version=True))
+
+    def test_sha256_key_required(self):
+        self.both_fail(lambda e: e["data"]["artifact"]["files"][0].pop("sha256"))
+
+    def test_envelope_ids_must_be_uuids(self):
+        for field in ("correlationid", "causationid"):
+            env = sample()
+            env[field] = "garbage"
+            with self.assertRaises(ContractViolation):
+                assert_contract(env)
+
+    def test_share_urls_any_case_any_host_and_presigned(self):
+        for url in (
+            "https://S3.DELO.SH/SHARE/abcd/index.html",
+            "https://minio.delo.sh/share/abcd/index.html",
+            "https://s3.delo.sh/projects/x/y?X-Amz-Signature=abc",
+        ):
+            env = self.mut(lambda e, url=url: e["data"]["artifact"].update(entry_url=url))
+            with self.assertRaises(ContractViolation):
+                assert_contract(env)
+
+
 if __name__ == "__main__":
     unittest.main()
