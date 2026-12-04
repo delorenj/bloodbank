@@ -1,0 +1,249 @@
+"""The service's one durable state: a sqlite file with the ledger, the location heads, the
+transactional outbox and the dead-letter table (AD-10, AD-11, AD-12).
+
+One transaction per command commit: the ledger row, the outbox row (the fact), the location
+head and the dead-letter row land together or not at all. Rows never hold inline bytes or the
+share token: a share location is keyed by ``share_token_sha256`` (AD-19).
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+import threading
+from pathlib import Path
+
+__all__ = ["Ledger", "default_path"]
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ledger (
+    command_id      TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL,
+    artifact_id     TEXT,
+    state           TEXT NOT NULL,
+    final           INTEGER NOT NULL,
+    reply_json      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS location (
+    location          TEXT PRIMARY KEY,
+    artifact_id       TEXT NOT NULL,
+    head_key          TEXT NOT NULL,
+    head_meta_sha256  TEXT NOT NULL,
+    watermark         TEXT NOT NULL,
+    deleted           INTEGER NOT NULL DEFAULT 0,
+    share_token_sha256 TEXT
+);
+CREATE TABLE IF NOT EXISTS outbox (
+    event_id      TEXT PRIMARY KEY,
+    command_id    TEXT NOT NULL,
+    envelope_json TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    published_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS dead_letter (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    command_id      TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    artifact_id     TEXT,
+    error_code      TEXT NOT NULL,
+    error           TEXT NOT NULL,
+    deliveries      INTEGER NOT NULL,
+    created_at      TEXT NOT NULL
+);
+"""
+
+_LOCATION_COLUMNS = (
+    "location",
+    "artifact_id",
+    "head_key",
+    "head_meta_sha256",
+    "watermark",
+    "deleted",
+    "share_token_sha256",
+)
+
+
+def default_path() -> Path:
+    """``~/.local/state/artifact-service/state.sqlite3`` (resolved at call time)."""
+    return Path(os.path.expanduser("~/.local/state/artifact-service/state.sqlite3"))
+
+
+class Ledger:
+    """sqlite-backed ledger. Thread-safe: every operation runs under one lock."""
+
+    def __init__(self, path: str | os.PathLike | None = None) -> None:
+        self.path = Path(path) if path is not None else default_path()
+        parent = self.path.parent
+        parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(parent, 0o700)
+        # Create the file 0600 before sqlite touches it; -wal/-shm inherit the db file's mode.
+        os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
+        os.chmod(self.path, 0o600)
+        self._lock = threading.RLock()
+        # isolation_level=None: autocommit, so BEGIN IMMEDIATE / COMMIT are ours to place.
+        self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA synchronous=FULL")
+        self._db.execute("PRAGMA busy_timeout=5000")
+        self._db.executescript(_SCHEMA)
+        self._secure()
+
+    # ------------------------------------------------------------------ housekeeping
+
+    def _secure(self) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            target = Path(f"{self.path}{suffix}")
+            if target.exists():
+                os.chmod(target, 0o600)
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    # ------------------------------------------------------------------ reads
+
+    def row(self, command_id: str) -> dict | None:
+        with self._lock:
+            cur = self._db.execute(
+                "SELECT command_id, idempotency_key, artifact_id, state, final, reply_json, "
+                "updated_at FROM ledger WHERE command_id = ?",
+                (command_id,),
+            )
+            found = cur.fetchone()
+        if found is None:
+            return None
+        keys = ("command_id", "idempotency_key", "artifact_id", "state", "final", "reply_json", "updated_at")
+        return dict(zip(keys, found))
+
+    def final_reply(self, command_id: str) -> str | None:
+        """The stored reply of a FINAL row (published|duplicate|superseded|rejected), else None.
+        A ``failed`` row is not final: a resend re-runs the pipeline (AD-7)."""
+        found = self.row(command_id)
+        if found is not None and found["final"]:
+            return found["reply_json"]
+        return None
+
+    def head(self, location: str) -> dict | None:
+        with self._lock:
+            cur = self._db.execute(
+                f"SELECT {', '.join(_LOCATION_COLUMNS)} FROM location WHERE location = ?",
+                (location,),
+            )
+            found = cur.fetchone()
+        return dict(zip(_LOCATION_COLUMNS, found)) if found else None
+
+    def pending_outbox(self, limit: int = 100) -> list[tuple[str, str, str]]:
+        """``(event_id, command_id, envelope_json)`` of facts not yet acknowledged by the bus."""
+        with self._lock:
+            cur = self._db.execute(
+                "SELECT event_id, command_id, envelope_json FROM outbox "
+                "WHERE published_at IS NULL ORDER BY created_at, rowid LIMIT ?",
+                (limit,),
+            )
+            return list(cur.fetchall())
+
+    def dead_letters(self) -> list[dict]:
+        with self._lock:
+            cur = self._db.execute(
+                "SELECT id, command_id, idempotency_key, artifact_id, error_code, error, "
+                "deliveries, created_at FROM dead_letter ORDER BY id"
+            )
+            keys = (
+                "id", "command_id", "idempotency_key", "artifact_id", "error_code", "error",
+                "deliveries", "created_at",
+            )
+            return [dict(zip(keys, r)) for r in cur.fetchall()]
+
+    # ------------------------------------------------------------------ writes
+
+    def commit(
+        self,
+        *,
+        command_id: str,
+        idempotency_key: str,
+        artifact_id: str | None,
+        state: str,
+        final: bool,
+        reply_json: str,
+        now: str,
+        outbox: dict | None = None,
+        location: dict | None = None,
+        dead_letter: dict | None = None,
+    ) -> bool:
+        """One transaction: ledger upsert + optional outbox insert-or-ignore + optional location
+        upsert + optional dead-letter insert.
+
+        Returns False (and writes nothing) when the command already has a FINAL row: a final
+        row is never overwritten, the caller answers from it instead. Any exception rolls the
+        whole transaction back.
+        """
+        with self._lock:
+            db = self._db
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                existing = db.execute(
+                    "SELECT final FROM ledger WHERE command_id = ?", (command_id,)
+                ).fetchone()
+                if existing is not None and existing[0]:
+                    db.execute("ROLLBACK")
+                    return False
+                db.execute(
+                    "INSERT INTO ledger(command_id, idempotency_key, artifact_id, state, final, "
+                    "reply_json, updated_at) VALUES(?,?,?,?,?,?,?) "
+                    "ON CONFLICT(command_id) DO UPDATE SET idempotency_key=excluded.idempotency_key, "
+                    "artifact_id=excluded.artifact_id, state=excluded.state, final=excluded.final, "
+                    "reply_json=excluded.reply_json, updated_at=excluded.updated_at",
+                    (command_id, idempotency_key, artifact_id, state, 1 if final else 0, reply_json, now),
+                )
+                if outbox is not None:
+                    db.execute(
+                        "INSERT OR IGNORE INTO outbox(event_id, command_id, envelope_json, created_at) "
+                        "VALUES(?,?,?,?)",
+                        (outbox["event_id"], command_id, outbox["envelope_json"], now),
+                    )
+                if location is not None:
+                    values = tuple(location[column] for column in _LOCATION_COLUMNS)
+                    db.execute(
+                        "INSERT INTO location(location, artifact_id, head_key, head_meta_sha256, "
+                        "watermark, deleted, share_token_sha256) VALUES(?,?,?,?,?,?,?) "
+                        "ON CONFLICT(location) DO UPDATE SET artifact_id=excluded.artifact_id, "
+                        "head_key=excluded.head_key, head_meta_sha256=excluded.head_meta_sha256, "
+                        "watermark=excluded.watermark, deleted=excluded.deleted, "
+                        "share_token_sha256=excluded.share_token_sha256",
+                        values,
+                    )
+                if dead_letter is not None:
+                    db.execute(
+                        "INSERT INTO dead_letter(command_id, idempotency_key, artifact_id, "
+                        "error_code, error, deliveries, created_at) VALUES(?,?,?,?,?,?,?)",
+                        (
+                            dead_letter["command_id"],
+                            dead_letter["idempotency_key"],
+                            dead_letter.get("artifact_id"),
+                            dead_letter["error_code"],
+                            dead_letter["error"],
+                            dead_letter["deliveries"],
+                            now,
+                        ),
+                    )
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            self._secure()
+            return True
+
+    def mark_published(self, event_id: str, now: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "UPDATE outbox SET published_at = ? WHERE event_id = ? AND published_at IS NULL",
+                (now, event_id),
+            )
+
+    def tombstone(self, location: str) -> bool:
+        """Mark a location deleted (AD-17) so the same content republished later is applied,
+        not answered ``duplicate``. Returns False when the location is unknown."""
+        with self._lock:
+            cur = self._db.execute("UPDATE location SET deleted = 1 WHERE location = ?", (location,))
+            return cur.rowcount > 0

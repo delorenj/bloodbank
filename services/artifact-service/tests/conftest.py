@@ -1,0 +1,464 @@
+"""Fakes for every pipeline port, a crash injector and command builders.
+
+Nothing here imports nats-py or boto3. Commands are built by re-deriving the manifest and the
+idempotency key from the story 1.1 fixtures (never edited), so every one passes the real contract.
+"""
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import json
+import sys
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from artifact_service import contract  # noqa: E402
+from artifact_service.contract import (  # noqa: E402
+    project_artifact_create_idempotency_key,
+    project_artifact_manifest_sha256,
+)
+from artifact_service.ledger import Ledger  # noqa: E402
+from artifact_service.pipeline import (  # noqa: E402
+    Pipeline,
+    Ports,
+    Refusal,
+    StagedBlobMissing,
+)
+
+FIXTURES = ROOT.parent / "agent-hooks" / "tests" / "fixtures"
+T0 = datetime(2026, 12, 4, 16, 0, 0, tzinfo=timezone.utc)
+PUBLIC = "https://s3.delo.sh"
+
+DEFAULT_FILES = {
+    "index.html": "<!doctype html><title>Contract probe</title><p>create</p>\n",
+    "assets/style.css": "body{margin:0}\n",
+}
+_MEDIA = {".html": "text/html", ".css": "text/css", ".txt": "text/plain", ".json": "application/json"}
+
+
+class Crash(BaseException):
+    """Simulated process death: not an Exception, so nothing in the pipeline may swallow it."""
+
+
+class Chaos:
+    """Arm a crash at a named point; it fires once (the restart must not crash again)."""
+
+    def __init__(self) -> None:
+        self.armed: dict[str, int] = {}
+
+    def arm(self, point: str, after: int = 0) -> None:
+        self.armed[point] = after
+
+    def hit(self, point: str) -> None:
+        if point in self.armed:
+            if self.armed[point] == 0:
+                del self.armed[point]
+                raise Crash(point)
+            self.armed[point] -= 1
+
+
+# --------------------------------------------------------------------------- fakes
+
+
+class FakeDelivery:
+    def __init__(self, payload, num_delivered=1, headers=None, log=None, chaos=None):
+        if not isinstance(payload, (bytes, bytearray)):
+            payload = payload if isinstance(payload, str) else json.dumps(payload)
+            payload = payload.encode("utf-8")
+        self.payload = bytes(payload)
+        self.num_delivered = num_delivered
+        self.headers = headers or {}
+        self.log = log if log is not None else []
+        self.chaos = chaos or Chaos()
+        self.acked = 0
+        self.naks: list[float] = []
+        self.progress_calls = 0
+
+    def ack(self):
+        self.chaos.hit("ack")
+        self.log.append("ack")
+        self.acked += 1
+
+    def nak(self, delay):
+        self.log.append("nak")
+        self.naks.append(delay)
+
+    def progress(self):
+        self.progress_calls += 1
+
+
+class FakeStore:
+    def __init__(self, log=None, chaos=None):
+        self.log = log if log is not None else []
+        self.chaos = chaos or Chaos()
+        self.objects: dict[tuple[str, str], tuple[bytes, str]] = {}
+        self.put_count = 0
+        self.fail_put: Exception | None = None
+        self.gate: threading.Event | None = None  # block put until set (concurrency tests)
+        self.gate_match: str | None = None  # only block keys containing this text
+        self.entered = threading.Event()
+        self._lock = threading.Lock()
+
+    def seed(self, host, key, data=b"stale"):
+        self.objects[(host, key)] = (data, "text/plain")
+
+    def put(self, host, key, data, content_type):
+        self.log.append("put")
+        if self.gate is not None and (self.gate_match is None or self.gate_match in key):
+            self.entered.set()
+            assert self.gate.wait(10), "test gate never opened"
+        self.chaos.hit("put")
+        if self.fail_put is not None:
+            raise self.fail_put
+        with self._lock:
+            self.objects[(host, key)] = (bytes(data), content_type)
+            self.put_count += 1
+
+    def list_keys(self, host, prefix):
+        self.log.append("list")
+        self.chaos.hit("list")
+        with self._lock:
+            return sorted(k for (h, k) in self.objects if h == host and k.startswith(prefix))
+
+    def delete(self, host, key):
+        self.log.append("delete")
+        self.chaos.hit("delete")
+        with self._lock:
+            self.objects.pop((host, key), None)
+
+    def keys(self, host="minio-projects"):
+        with self._lock:
+            return sorted(k for (h, k) in self.objects if h == host)
+
+
+class FakeVerifier:
+    def __init__(self, store, log=None, chaos=None):
+        self.store = store
+        self.log = log if log is not None else []
+        self.chaos = chaos or Chaos()
+        self.corrupt = False
+
+    def sha256(self, host, key):
+        self.log.append("verify")
+        self.chaos.hit("verify")
+        found = self.store.objects.get((host, key))
+        if found is None:
+            return None
+        digest = hashlib.sha256(found[0]).hexdigest()
+        return "0" * 64 if self.corrupt else digest
+
+
+class FakeBus:
+    """Replies are kept in order; facts are deduped by Nats-Msg-Id like JetStream."""
+
+    def __init__(self, log=None, chaos=None):
+        self.log = log if log is not None else []
+        self.chaos = chaos or Chaos()
+        self.replies: list[tuple[bytes, str]] = []
+        self.fact_publishes: list[tuple[bytes, str]] = []
+        self.facts_by_id: dict[str, bytes] = {}
+        self.fail_fact: Exception | None = None
+        self.fail_reply: Exception | None = None
+
+    def publish_reply(self, payload, msg_id):
+        self.chaos.hit("reply.before")
+        if self.fail_reply is not None:
+            raise self.fail_reply
+        self.log.append("reply")
+        self.replies.append((bytes(payload), msg_id))
+
+    def publish_fact(self, payload, msg_id):
+        self.chaos.hit("fact.before")
+        if self.fail_fact is not None:
+            raise self.fail_fact
+        self.log.append("fact")
+        self.fact_publishes.append((bytes(payload), msg_id))
+        self.facts_by_id.setdefault(msg_id, bytes(payload))
+        self.chaos.hit("fact.after")
+
+    def reply_docs(self):
+        return [json.loads(p) for p, _ in self.replies]
+
+    def fact_docs(self):
+        return [json.loads(p) for p in self.facts_by_id.values()]
+
+
+class FakePolicy:
+    def __init__(self, log=None, chaos=None):
+        self.log = log if log is not None else []
+        self.chaos = chaos or Chaos()
+        self.refusal: Refusal | None = None
+        self.calls = 0
+
+    def check(self, view, items):
+        self.log.append("policy")
+        self.chaos.hit("policy")
+        self.calls += 1
+        return self.refusal
+
+
+class FakeHubs:
+    def __init__(self, log=None, chaos=None):
+        self.log = log if log is not None else []
+        self.chaos = chaos or Chaos()
+        self.raises: Exception | None = None
+        self.calls = 0
+        self.active = 0
+        self.max_active = 0
+        self.dwell = 0.0
+        self.barrier: threading.Barrier | None = None  # passes only if callers overlap
+        self._lock = threading.Lock()
+
+    def rewrite(self, view):
+        self.log.append("hubs")
+        self.chaos.hit("hubs")
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            self.calls += 1
+        try:
+            if self.dwell:
+                threading.Event().wait(self.dwell)
+            if self.barrier is not None:
+                self.barrier.wait(5)
+            if self.raises is not None:
+                raise self.raises
+            return {
+                "date_index_url": f"{PUBLIC}/projects/{view.slug}/{view.url_date}/index-0a1b2c3d4e5f6a7b.html",
+                "project_index_url": f"{PUBLIC}/projects/{view.slug}/index-0a1b2c3d4e5f6a7b.html",
+            }
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
+class FakeStaging:
+    def __init__(self, log=None, chaos=None):
+        self.log = log if log is not None else []
+        self.chaos = chaos or Chaos()
+        self.blobs: dict[str, bytes] = {}
+
+    def add(self, data: bytes) -> str:
+        digest = hashlib.sha256(data).hexdigest()
+        self.blobs[digest] = data
+        return digest
+
+    def fetch(self, sha256):
+        self.log.append("stage")
+        self.chaos.hit("stage")
+        if sha256 not in self.blobs:
+            raise StagedBlobMissing(sha256)
+        return self.blobs[sha256]
+
+
+class RecordingLedger(Ledger):
+    """Records the ledger steps of AD-10 and can crash at the commit."""
+
+    def __init__(self, path, log, chaos):
+        super().__init__(path)
+        self.log = log
+        self.chaos = chaos
+
+    def final_reply(self, command_id):
+        self.log.append("ledger")
+        return super().final_reply(command_id)
+
+    def head(self, location):
+        self.log.append("head")
+        return super().head(location)
+
+    def commit(self, **kwargs):
+        self.log.append("commit")
+        self.chaos.hit("commit.before")
+        return super().commit(**kwargs)
+
+
+# --------------------------------------------------------------------------- commands
+
+
+def _media_type(path: str) -> str:
+    return _MEDIA.get(Path(path).suffix, "application/octet-stream")
+
+
+def make_command(
+    *,
+    files: dict | None = None,
+    name: str = "contract-probe-artifact-create",
+    command_id: str | None = None,
+    requested_at: str = "2026-12-04T16:00:00Z",
+    title: str | None = "Contract probe: artifact create",
+    entry: str | None = None,
+    index: bool = True,
+    share: bool = False,
+    token: str = "0123456789abcdef0123456789abcdef",
+    refs: set | frozenset = frozenset(),
+    media_types: dict | None = None,
+    url_date: str = "2026-12-04",
+    slug: str = "bloodbank",
+) -> dict:
+    """A valid artifact.create command. ``files`` maps path -> str | bytes; paths in ``refs``
+    are sent as claim-check refs (the test stages the blob), the rest inline."""
+    base = json.loads((FIXTURES / "project.artifact.create.command.inline.json").read_text())
+    env = copy.deepcopy(base)
+    cid = command_id or str(uuid.uuid4())
+    env["id"] = env["command_id"] = env["correlationid"] = cid
+    env["ordering_key"] = f"project:{slug}"
+    data = env["data"]
+    data["project"] = {"slug": slug, "name": slug}
+    art = data["artifact"]
+    art["name"] = name
+    if title is None:
+        art.pop("title", None)
+    else:
+        art["title"] = title
+    if share:
+        art["audience"] = "external"
+        art.pop("url_date", None)
+        art["share_token"] = token
+    else:
+        art["url_date"] = url_date
+    entries = []
+    for path, content in (files if files is not None else DEFAULT_FILES).items():
+        raw = content if isinstance(content, bytes) else content.encode("utf-8")
+        item = {
+            "path": path,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "bytes": len(raw),
+            "media_type": (media_types or {}).get(path) or _media_type(path),
+        }
+        if path in refs:
+            item["ref"] = f"sha256:{item['sha256']}"
+        else:
+            try:
+                item["inline"] = {"encoding": "utf8", "data": raw.decode("utf-8")}
+            except UnicodeDecodeError:
+                item["inline"] = {"encoding": "base64", "data": base64.b64encode(raw).decode()}
+        entries.append(item)
+    art["files"] = entries
+    art["entry"] = entry or ("index.html" if "index.html" in (files or DEFAULT_FILES) else entries[0]["path"])
+    art["manifest_sha256"] = project_artifact_manifest_sha256(entries)
+    data["options"] = {"index": index, "allow_link": []}
+    data["origin"]["requested_at"] = requested_at
+    env["idempotency_key"] = project_artifact_create_idempotency_key(data)
+    return env
+
+
+def raw_bytes(files: dict, path: str) -> bytes:
+    content = files[path]
+    return content if isinstance(content, bytes) else content.encode("utf-8")
+
+
+def view_of(env: dict):
+    return contract.validate_command(env)
+
+
+def manifest_keys(env: dict, host="minio-projects") -> list[str]:
+    view = view_of(env)
+    return sorted(view.prefix + f.path for f in view.files)
+
+
+# --------------------------------------------------------------------------- rig
+
+
+class Rig:
+    """A pipeline over fakes. ``restart()`` builds a new Pipeline + Ledger on the same db,
+    store and bus (a process restart: durable things survive, memory does not)."""
+
+    def __init__(self, tmp_path, *, staging=True, hubs=True, recording=False):
+        self.db = tmp_path / "state" / "state.sqlite3"
+        self.log: list[str] = []
+        self.chaos = Chaos()
+        self.store = FakeStore(self.log, self.chaos)
+        self.verifier = FakeVerifier(self.store, self.log, self.chaos)
+        self.bus = FakeBus(self.log, self.chaos)
+        self.policy = FakePolicy(self.log, self.chaos)
+        self.hubs = FakeHubs(self.log, self.chaos) if hubs else None
+        self.staging = FakeStaging(self.log, self.chaos) if staging else None
+        self.recording = recording
+        self.pipeline = None
+        self.ledger = None
+        self.restart()
+
+    def restart(self):
+        if self.ledger is not None:
+            self.ledger.close()
+        self.ledger = (
+            RecordingLedger(self.db, self.log, self.chaos) if self.recording else Ledger(self.db)
+        )
+        ports = Ports(
+            store=self.store,
+            verifier=self.verifier,
+            bus=self.bus,
+            policy=self.policy,
+            hubs=self.hubs,
+            staging=self.staging,
+            clock=lambda: T0,
+        )
+        self.pipeline = Pipeline(self.ledger, ports, public_base=PUBLIC)
+        return self.pipeline
+
+    def delivery(self, payload, n=1, headers=None):
+        return FakeDelivery(payload, n, headers, self.log, self.chaos)
+
+    def deliver(self, payload, n=1, headers=None):
+        delivery = self.delivery(payload, n, headers)
+        outcome = self.pipeline.handle(delivery)
+        return outcome, delivery
+
+    def stage(self, files: dict, refs):
+        for path in refs:
+            self.staging.add(raw_bytes(files, path))
+
+    def table_text(self) -> str:
+        """Every cell of every table as one string (for token/bytes leak checks)."""
+        import sqlite3
+
+        db = sqlite3.connect(self.db)
+        try:
+            chunks = []
+            for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                for row in db.execute(f"SELECT * FROM {table}").fetchall():
+                    chunks.append(repr(row))
+            return "\n".join(chunks)
+        finally:
+            db.close()
+
+
+@pytest.fixture
+def rig(tmp_path):
+    made = []
+
+    def build(**kwargs):
+        sub = tmp_path / f"rig{len(made)}"
+        sub.mkdir()
+        r = Rig(sub, **kwargs)
+        made.append(r)
+        return r
+
+    yield build
+    for r in made:
+        r.ledger.close()
+
+
+@pytest.fixture
+def r(rig):
+    return rig()
+
+
+def assert_wire_valid(bus: FakeBus) -> None:
+    """Every reply and every fact the service sent passes the real validator."""
+    from core.validate import validate_envelope
+
+    for doc in bus.reply_docs():
+        validate_envelope(doc)
+    for doc in bus.fact_docs():
+        validate_envelope(doc)

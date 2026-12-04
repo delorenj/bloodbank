@@ -1,0 +1,551 @@
+"""The artifact-service contract surface: validate a command, build its reply and its fact.
+
+Everything here is pure. The wire rules live in ``services/agent-hooks/core/validate.py`` (the
+one source of truth for ``bloodbank.project.artifact.*``); this module reuses them and never
+re-implements a rule. Every envelope the service emits (reply, fact) is validated with
+``validate_envelope`` before it leaves this module, so a bad envelope fails loudly here instead
+of reaching the bus.
+
+No share token ever leaves this module in an envelope: a share location carries
+``share_token_sha256`` only (AD-19).
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import sys
+import urllib.parse
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+# services/artifact-service/artifact_service/contract.py -> services/agent-hooks (precedent:
+# services/artifact-sidecar/sidecar.py).
+_HOOKS = Path(__file__).resolve().parents[2] / "agent-hooks"
+if str(_HOOKS) not in sys.path:
+    sys.path.insert(0, str(_HOOKS))
+
+from core.validate import (  # noqa: E402
+    PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS,
+    PROJECT_ARTIFACT_PUBLISHED_MAX_FILES,
+    PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
+    ContractViolation,
+    EnvelopeInvalid,
+    ValidationUnavailable,
+    project_artifact_create_idempotency_key,
+    project_artifact_location,
+    project_artifact_manifest_sha256,
+    project_artifact_published_ids,
+    validate_envelope,
+)
+
+__all__ = [
+    "ContractViolation",
+    "EnvelopeInvalid",
+    "ValidationUnavailable",
+    "CommandView",
+    "FileSpec",
+    "Recovered",
+    "COMMAND_TYPE",
+    "FACT_TYPE",
+    "SERVICE",
+    "SERVICE_ACTOR",
+    "DEFAULT_PUBLIC_BASE",
+    "MAX_FACT_FILES",
+    "build_fact",
+    "build_reply",
+    "cap_files",
+    "content_type_for",
+    "dumps",
+    "entry_url",
+    "fact_event_id",
+    "head_meta_sha256",
+    "iso",
+    "parse_time",
+    "recover_ids",
+    "validate_command",
+]
+
+COMMAND_TYPE = "bloodbank.project.artifact.create"
+FACT_TYPE = "bloodbank.project.artifact.published"
+SERVICE = "artifact-service"
+SOURCE = "urn:33god:service:artifact-service"
+SERVICE_ACTOR = {
+    "type": "service",
+    "agent_id": "bloodbank.service.artifact-service",
+    "cli": None,
+    "provider": None,
+    "model": None,
+}
+DEFAULT_PUBLIC_BASE = "https://s3.delo.sh"
+MAX_FACT_FILES = PROJECT_ARTIFACT_PUBLISHED_MAX_FILES  # 255
+SHARE_PLACEHOLDER = "<share-token>"
+
+_GENERIC_ERRORS = {
+    "rejected": "the command was refused",
+    "failed": "the command could not be completed; resend it to retry",
+}
+_UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+_SLUG_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
+_ORDERING_RE = re.compile(r"project:([a-z0-9]([a-z0-9-]*[a-z0-9])?)")
+_TEXT_TYPES = frozenset(
+    {
+        "application/json",
+        "application/javascript",
+        "application/xml",
+        "application/xhtml+xml",
+        "application/x-yaml",
+        "image/svg+xml",
+    }
+)
+_REPLY_ARTIFACT_STATES = frozenset({"accepted", "published", "duplicate", "superseded"})
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def iso(moment: datetime) -> str:
+    """RFC 3339 UTC with a trailing Z (the contract's time format)."""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_time(value: str) -> datetime:
+    """An RFC 3339 string as an aware UTC datetime. Raises ContractViolation when it is not one."""
+    try:
+        moment = datetime.fromisoformat(value)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        raise ContractViolation(f"not an RFC 3339 date-time: {value!r}") from None
+
+
+def dumps(envelope: dict) -> str:
+    """The one serialization a reply or fact is stored and sent in (compact, sorted keys)."""
+    return json.dumps(envelope, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+
+
+def content_type_for(media_type: str) -> str:
+    """Content-Type for a stored object: text types carry charset=utf-8 (bytes stay verbatim)."""
+    bare = media_type.split(";")[0].strip().lower()
+    if bare.startswith("text/") or bare in _TEXT_TYPES or bare.endswith(("+json", "+xml")):
+        return f"{bare}; charset=utf-8"
+    return bare
+
+
+def entry_url(public_base: str, view: "CommandView") -> str | None:
+    """Deterministic public URL of a minio-projects entry file (``None`` for minio-share:
+    a share link is a bearer secret and never travels)."""
+    if view.host != "minio-projects":
+        return None
+    parts = [view.slug, view.url_date, view.name, *view.entry.split("/")]
+    return f"{public_base.rstrip('/')}/projects/" + "/".join(urllib.parse.quote(p) for p in parts)
+
+
+def head_meta_sha256(data: dict) -> str:
+    """sha256 of the metadata the location head tracks (AD-5): entry, title, every media_type
+    and options.index. Same bytes with changed metadata must be applied, not deduped."""
+    artifact = data["artifact"]
+    options = data.get("options") or {}
+    meta = {
+        "entry": artifact["entry"],
+        "title": artifact.get("title") or None,
+        "media_types": sorted([item["path"], item["media_type"]] for item in artifact["files"]),
+        "index": options.get("index", True),
+    }
+    blob = json.dumps(meta, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def cap_files(files: list[dict], entry_path: str | None = None) -> list[dict]:
+    """The published fact holds at most 255 files: keep the entry file, then the rest in path
+    order, re-sorted by path (same rule as the artifacts client's ``bus.cap_files``)."""
+    files = sorted(files, key=lambda f: f["path"])
+    if len(files) <= MAX_FACT_FILES:
+        return files
+    head = [f for f in files if f["path"] == entry_path][:1]
+    rest = [f for f in files if f not in head]
+    return sorted(head + rest[: MAX_FACT_FILES - len(head)], key=lambda f: f["path"])
+
+
+def _scrub(text: str, secrets: tuple[str, ...]) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, SHARE_PLACEHOLDER)
+    return text
+
+
+def _uuid_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) and _UUID_RE.fullmatch(value) else None
+
+
+# --------------------------------------------------------------------------- command view
+
+
+@dataclass(frozen=True)
+class FileSpec:
+    path: str
+    sha256: str
+    bytes: int
+    media_type: str
+    encoding: str | None = None  # inline
+    data: str | None = field(default=None, repr=False)  # inline payload: content, never logged
+    ref: str | None = None  # "sha256:<hex>" claim check
+
+
+@dataclass(frozen=True)
+class CommandView:
+    """What the pipeline needs from a validated command. Never log or persist one whole: it
+    holds inline bytes and the share token."""
+
+    command_id: str
+    correlation_id: str
+    slug: str
+    project_name: str
+    host: str
+    kind: str
+    name: str
+    title: str | None
+    entry: str
+    url_date: str | None
+    location: str
+    artifact_id: str
+    idempotency_key: str
+    manifest_sha256: str
+    meta_sha256: str
+    requested_at: datetime
+    files: tuple[FileSpec, ...]
+    bytes_total: int
+    index: bool
+    allow_link: tuple[str, ...]
+    origin: dict
+    actor: dict
+    audience: str
+    share_token_sha256: str | None
+    prefix: str  # storage key prefix, trailing "/" (minio-share: starts with the token)
+    share_token: str | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_envelope(cls, envelope: dict) -> "CommandView":
+        data = envelope["data"]
+        artifact = data["artifact"]
+        slug = data["project"]["slug"]
+        host = PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS[artifact["audience"]]
+        token = artifact.get("share_token") if host == "minio-share" else None
+        token_sha = hashlib.sha256(token.encode("utf-8")).hexdigest() if token else None
+        url_date = artifact.get("url_date")
+        location = project_artifact_location(host, slug, url_date, artifact["name"], token_sha)
+        artifact_id = str(uuid.uuid5(PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, location))
+        prefix = (
+            f"{slug}/{url_date}/{artifact['name']}/"
+            if host == "minio-projects"
+            else f"{token}/{artifact['name']}/"
+        )
+        files = []
+        for item in artifact["files"]:
+            inline = item.get("inline")
+            files.append(
+                FileSpec(
+                    path=item["path"],
+                    sha256=item["sha256"],
+                    bytes=item["bytes"],
+                    media_type=item["media_type"],
+                    encoding=inline["encoding"] if inline else None,
+                    data=inline["data"] if inline else None,
+                    ref=item.get("ref"),
+                )
+            )
+        options = data.get("options") or {}
+        return cls(
+            command_id=envelope["command_id"],
+            correlation_id=envelope["correlationid"],
+            slug=slug,
+            project_name=data["project"]["name"],
+            host=host,
+            kind=artifact["kind"],
+            name=artifact["name"],
+            title=artifact.get("title"),
+            entry=artifact["entry"],
+            url_date=url_date,
+            location=location,
+            artifact_id=artifact_id,
+            idempotency_key=envelope["idempotency_key"],
+            manifest_sha256=artifact["manifest_sha256"],
+            meta_sha256=head_meta_sha256(data),
+            requested_at=parse_time(data["origin"]["requested_at"]),
+            files=tuple(files),
+            bytes_total=sum(f.bytes for f in files),
+            index=options.get("index", True),
+            allow_link=tuple(options.get("allow_link", ())),
+            origin=copy.deepcopy(data["origin"]),
+            actor=copy.deepcopy(envelope["actor"]),
+            audience=artifact["audience"],
+            share_token_sha256=token_sha,
+            prefix=prefix,
+            share_token=token,
+        )
+
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        return (self.share_token,) if self.share_token else ()
+
+
+def validate_command(envelope: object) -> CommandView:
+    """Validate an ``artifact.create`` command (stdlib contract + JSON Schema) and return its view.
+
+    Raises ContractViolation / EnvelopeInvalid for a command the contract refuses, and
+    ValidationUnavailable when the validator itself cannot run (a transient, not a refusal).
+    """
+    if not isinstance(envelope, dict):
+        raise ContractViolation(f"envelope must be an object, got {type(envelope).__name__}")
+    if envelope.get("type") != COMMAND_TYPE or envelope.get("kind") != "command":
+        raise ContractViolation(f"not a {COMMAND_TYPE} command")
+    try:
+        validate_envelope(envelope)
+        return CommandView.from_envelope(envelope)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ContractViolation(f"malformed command ({type(exc).__name__})") from None
+
+
+@dataclass(frozen=True)
+class Recovered:
+    """The ids that survive even when a command is refused: enough to answer it."""
+
+    command_id: str
+    idempotency_key: str
+    slug: str
+    correlation_id: str
+    actor: dict | None
+    secrets: tuple[str, ...]
+
+
+def recover_ids(envelope: object) -> Recovered | None:
+    """command_id, idempotency_key and slug from a possibly-broken command, or None when any
+    of them cannot be recovered (then the command is acked and nothing is answered)."""
+    if not isinstance(envelope, dict):
+        return None
+    command_id = _uuid_or_none(envelope.get("command_id")) or _uuid_or_none(envelope.get("id"))
+    data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
+    project = data.get("project") if isinstance(data.get("project"), dict) else {}
+    slug = project.get("slug")
+    if not (isinstance(slug, str) and len(slug) <= 64 and _SLUG_RE.fullmatch(slug)):
+        bucket = _ORDERING_RE.fullmatch(str(envelope.get("ordering_key")))
+        slug = bucket.group(1) if bucket and len(bucket.group(1)) <= 64 else None
+    key = _uuid_or_none(envelope.get("idempotency_key"))
+    if key is None:
+        try:
+            key = project_artifact_create_idempotency_key(data)
+        except (KeyError, TypeError, AttributeError, ValueError):  # ValueError: lone surrogates
+            key = None
+    if not (command_id and slug and key):
+        return None
+    actor = envelope.get("actor")
+    if not (
+        isinstance(actor, dict)
+        and isinstance(actor.get("type"), str)
+        and isinstance(actor.get("agent_id"), str)
+        and actor["type"]
+        and actor["agent_id"]
+    ):
+        actor = None
+    artifact = data.get("artifact") if isinstance(data.get("artifact"), dict) else {}
+    token = artifact.get("share_token")
+    return Recovered(
+        command_id=command_id,
+        idempotency_key=key,
+        slug=slug,
+        correlation_id=_uuid_or_none(envelope.get("correlationid")) or command_id,
+        actor=copy.deepcopy(actor) if actor else None,
+        secrets=(token,) if isinstance(token, str) and token else (),
+    )
+
+
+# --------------------------------------------------------------------------- reply
+
+
+def _reply_artifact(view: CommandView, public_base: str) -> dict:
+    artifact = {
+        "artifact_id": view.artifact_id,
+        "host": view.host,
+        "kind": view.kind,
+        "name": view.name,
+        "file_count": len(view.files),
+        "bytes_total": view.bytes_total,
+        "manifest_sha256": view.manifest_sha256,
+    }
+    if view.host == "minio-projects":
+        artifact["url_date"] = view.url_date
+        artifact["entry_url"] = entry_url(public_base, view)
+    else:
+        artifact["share_token_sha256"] = view.share_token_sha256
+    return artifact
+
+
+def build_reply(
+    *,
+    command_id: str,
+    idempotency_key: str,
+    slug: str,
+    state: str,
+    now: datetime,
+    correlation_id: str | None = None,
+    actor: dict | None = None,
+    view: CommandView | None = None,
+    public_base: str = DEFAULT_PUBLIC_BASE,
+    event_ids: list[str] | None = None,
+    indexes: dict | None = None,
+    error: dict | None = None,
+    secrets: tuple[str, ...] = (),
+) -> dict:
+    """A reply envelope, validated before it is returned.
+
+    A rejected/failed reply whose detailed message fails validation (a path or share link in
+    the text) falls back to a generic message instead of raising: the client must still get
+    an answer.
+    """
+    data: dict = {
+        "schema_version": 1,
+        "command_id": command_id,
+        "idempotency_key": idempotency_key,
+        "state": state,
+    }
+    if state in _REPLY_ARTIFACT_STATES:
+        if view is None:
+            raise ValueError(f"a {state!r} reply needs the command view")
+        data["artifact"] = _reply_artifact(view, public_base)
+    if event_ids:
+        data["event_ids"] = list(event_ids)
+    if indexes:
+        data["indexes"] = dict(indexes)
+
+    base = {
+        "specversion": "1.0",
+        "id": str(uuid.uuid4()),
+        "source": SOURCE,
+        "type": COMMAND_TYPE,
+        "subject": "bloodbank.rpy.project.artifact.create",
+        "time": iso(now),
+        "datacontenttype": "application/json",
+        "dataschema": f"apicurio://holyfields/{COMMAND_TYPE}/versions/1",
+        "correlationid": correlation_id or command_id,
+        "causationid": command_id,
+        "producer": SERVICE,
+        "service": SERVICE,
+        "domain": "project",
+        "kind": "reply",
+        "schemaref": f"{COMMAND_TYPE}.v1",
+        "ordering_key": f"project:{slug}",
+    }
+
+    attempts: list[tuple[dict, dict | None]] = []
+    if error is not None:
+        generic = _GENERIC_ERRORS.get(state, _GENERIC_ERRORS["failed"])
+        message = _scrub(str(error.get("message") or ""), secrets)[:1000].strip() or generic
+        retryable = bool(error.get("retryable", state == "failed"))
+        for text in (message, generic):
+            for who in (actor, SERVICE_ACTOR) if actor else (SERVICE_ACTOR,):
+                attempts.append((who, {"code": error["code"], "message": text, "retryable": retryable}))
+    else:
+        for who in (actor, SERVICE_ACTOR) if actor else (SERVICE_ACTOR,):
+            attempts.append((who, None))
+
+    last: Exception | None = None
+    for who, err in attempts:
+        envelope = {**base, "actor": copy.deepcopy(who), "data": {**data}}
+        if err is not None:
+            envelope["data"]["error"] = err
+        try:
+            validate_envelope(envelope)
+            return envelope
+        except (ContractViolation, EnvelopeInvalid) as exc:
+            last = exc
+    assert last is not None
+    raise last
+
+
+# --------------------------------------------------------------------------- fact
+
+
+def _fact_data(view: CommandView, published_at: str, public_base: str) -> dict:
+    files = cap_files(
+        [
+            {"path": f.path, "sha256": f.sha256, "bytes": f.bytes, "media_type": f.media_type}
+            for f in view.files
+        ],
+        view.entry,
+    )
+    artifact: dict = {
+        "artifact_id": view.artifact_id,
+        "name": view.name,
+        "kind": view.kind,
+        "host": view.host,
+    }
+    if view.title:
+        artifact["title"] = view.title
+    if view.host == "minio-projects":
+        artifact["url_date"] = view.url_date
+        artifact["entry_url"] = entry_url(public_base, view)
+    else:
+        artifact["share_token_sha256"] = view.share_token_sha256
+    artifact["files"] = files
+    artifact["file_count"] = len(files)
+    artifact["bytes_total"] = sum(f["bytes"] for f in files)
+    artifact["manifest_sha256"] = project_artifact_manifest_sha256(files)
+
+    origin = {
+        "basis": "artifact_service",
+        "tool": view.origin["tool"],
+        "machine": view.origin["machine"],
+    }
+    if "agent" in view.origin:
+        origin["agent"] = copy.deepcopy(view.origin["agent"])
+    origin["published_at"] = published_at
+    return {
+        "schema_version": 1,
+        "project": {"slug": view.slug, "name": view.project_name},
+        "artifact": artifact,
+        "origin": origin,
+    }
+
+
+def fact_event_id(view: CommandView, public_base: str = DEFAULT_PUBLIC_BASE) -> str:
+    """The id of the fact this command publishes (== idempotency_key unless the file list is capped)."""
+    return project_artifact_published_ids(_fact_data(view, "1970-01-01T00:00:00Z", public_base))[1]
+
+
+def build_fact(
+    view: CommandView, *, now: datetime, public_base: str = DEFAULT_PUBLIC_BASE
+) -> dict:
+    """The ``project.artifact.published`` fact for a command, validated. Its id is the event id
+    (``Nats-Msg-Id``); causation is the command."""
+    data = _fact_data(view, iso(now), public_base)
+    _, event_id = project_artifact_published_ids(data)
+    envelope = {
+        "specversion": "1.0",
+        "id": event_id,
+        "source": SOURCE,
+        "type": FACT_TYPE,
+        "subject": "bloodbank.evt.project.artifact.published",
+        "time": iso(now),
+        "datacontenttype": "application/json",
+        "dataschema": f"apicurio://holyfields/{FACT_TYPE}/versions/1",
+        "correlationid": view.correlation_id,
+        "causationid": view.command_id,
+        "producer": SERVICE,
+        "service": SERVICE,
+        "domain": "project",
+        "kind": "event",
+        "schemaref": f"{FACT_TYPE}.v1",
+        "actor": copy.deepcopy(SERVICE_ACTOR),
+        "ordering_key": f"project:{view.slug}",
+        "data": data,
+    }
+    validate_envelope(envelope)
+    return envelope

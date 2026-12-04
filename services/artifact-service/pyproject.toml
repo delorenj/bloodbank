@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "artifact-service"
+version = "0.1.0"
+description = "I-16 artifact-service: the single writer behind bloodbank.project.artifact.create"
+requires-python = ">=3.12"
+# Runtime only. The tests need none of these but jsonschema (validate_envelope), and run
+# with nats-py and boto3 absent: the adapters that import them arrive in stories 1.3 / 1.4.
+dependencies = [
+    "jsonschema==4.26.0",
+    "nats-py==2.17.0",
+    "boto3==1.44.18",
+]
+
+[tool.setuptools.packages.find]
+include = ["artifact_service*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

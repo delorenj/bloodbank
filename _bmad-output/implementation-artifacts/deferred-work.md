@@ -21,3 +21,11 @@ source_spec: `spec-1-1-contract.md`
 severity: medium
 reason: Pre-existing: .github/workflows/ci.yml and mise validate:agent-hooks select test_attention*.py, test_asm.py, test_statekit.py and test_hotreload.py only. Wiring it in needs a skillex checkout (or SKILLEX_ALL_SKILLS) on the self-hosted runner.
 status: open
+
+### DW-4: The dead-letter error text scrubs only the exact raw share token, so an adapter exception that percent-encodes or truncates a share storage key could leave a token fragment in the dead_letter row.
+origin: spec-deferred 866f71a6d4a5
+location: services/artifact-service/artifact_service/pipeline.py _exhausted (dead_letter["error"])
+source_spec: `spec-1-2-ledger-outbox-pipeline.md`
+severity: medium
+reason: maybe-false: the fake ports raise plain messages, and no real store/verify adapter exists yet. Settle in story 1.4 by checking what text the boto3 and https-verify adapters put in their exceptions for a minio-share key (prefix "<token>/<name>/"); if it can carry an encoded token, store the exception type only. (declared severity: medium (unverified))
+status: open
