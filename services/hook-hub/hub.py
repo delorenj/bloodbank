@@ -47,6 +47,7 @@ from receipts import (SCHEMA_VERSION, ReceiptStore, invocation_identity,
 from facts import configuration_fingerprint
 from dependencies import missing_dependencies
 from observations import OutboxWorker
+from request_failures import RequestFailures, sniff
 
 SERVICE_DIR = Path(__file__).resolve().parent
 AGENT_HOOKS_DIR = SERVICE_DIR.parent / "agent-hooks"
@@ -59,7 +60,12 @@ OVERLAY_DIR = Path(
     os.environ.get("HOOK_HUB_OVERLAY_DIR", Path.home() / ".config" / "33god")
 )
 
-MAX_REQUEST_BYTES = 1 << 20
+# One hook request carries the whole native payload, tool_input included. 4 MiB
+# matches agent-hooks/clients/base.py MAX_TURN_PAYLOAD_BYTES: a request the
+# adapters would accept must not be refused by the hub. The client trims heavy
+# tool_response bodies (bb-hook), so this is headroom, not the normal size.
+MAX_REQUEST_BYTES = 4 << 20
+READ_CHUNK = 1 << 18
 ASYNC_SLOTS = int(os.environ.get("HOOK_HUB_ASYNC_SLOTS", "8"))
 PUBLISH_SLOTS = max(1, int(os.environ.get("HOOK_HUB_PUBLISH_SLOTS", "2")))
 SHUTDOWN_GRACE = min(2.0, max(0.0, float(os.environ.get("HOOK_HUB_SHUTDOWN_GRACE", "2.0"))))
@@ -72,6 +78,7 @@ STATE_DIR = Path(
 ) / "33god/hook-hub"
 LOG_PATH = Path(os.environ.get("HOOK_HUB_LOG", STATE_DIR / "hub.log"))
 RECEIPT_PATH = Path(os.environ.get("HOOK_HUB_RECEIPTS", STATE_DIR / "receipts.sqlite3"))
+FAILURE_PATH = Path(os.environ.get("HOOK_HUB_REQUEST_FAILURES", LOG_PATH.with_name("request-failures.jsonl")))
 HTTP_HOST = os.environ.get("HOOK_HUB_HTTP_HOST", "127.0.0.1")
 HTTP_PORT = int(os.environ.get("HOOK_HUB_HTTP_PORT", "8685"))
 PUBLISH_ENABLED = os.environ.get("HOOK_HUB_PUBLISH", "true") == "true"
@@ -634,6 +641,7 @@ class Server:
         self.inventory_lock = asyncio.Lock()
         self.socket_path: Path | None = None
         self.socket_activated = False
+        self.failures = RequestFailures(FAILURE_PATH)
 
     async def journal(self, method: str, *args, **kwargs):
         try:
@@ -902,7 +910,8 @@ class Server:
                         "socket": {"path": str(self.socket_path) if self.socket_path else None,
                                    "present": socket_present, "activated": self.socket_activated},
                         "publish_enabled": PUBLISH_ENABLED, "async_running": len(self.background),
-                        "observation_delivery": observation_delivery},
+                        "observation_delivery": observation_delivery,
+                        "request_failures": self.failures.summary()},
                 "bindings": bindings, "handlers": handlers, "installed_inventory": inventory, **summary}
 
     async def observe(self) -> None:
@@ -1026,24 +1035,85 @@ class Server:
                      writer: asyncio.StreamWriter) -> None:
         await self.connection(self.handle_request, reader, writer)
 
+    async def read_request(self, reader: asyncio.StreamReader) -> tuple[dict, int]:
+        """Read one whole request frame and parse it.
+
+        StreamReader.read(n) returns whatever is buffered, not n bytes: a request
+        bigger than one socket chunk (~200 KB over a unix socket) used to arrive
+        truncated, fail json.loads and be dropped. Read until the client's EOF
+        (it SHUT_WRs after sending) or until a newline-terminated frame parses,
+        bounded by MAX_REQUEST_BYTES and one deadline for the whole frame.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SYNC_BUDGET + 1
+        buf = bytearray()
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise RequestError("read_timeout", len(buf), buf)
+            try:
+                chunk = await asyncio.wait_for(reader.read(READ_CHUNK), timeout=remaining)
+            except asyncio.TimeoutError:
+                raise RequestError("read_timeout", len(buf), buf) from None
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > MAX_REQUEST_BYTES:
+                raise RequestError("too_large", len(buf), buf)
+            if chunk.endswith(b"\n"):
+                try:
+                    req = json.loads(buf)
+                except ValueError:
+                    continue            # a newline inside pretty-printed JSON; keep reading
+                if not isinstance(req, dict):
+                    raise RequestError("not_object", len(buf), buf)
+                return req, len(buf)
+        try:
+            req = json.loads(buf)
+        except ValueError:
+            raise RequestError("invalid_json", len(buf), buf) from None
+        if not isinstance(req, dict):
+            raise RequestError("not_object", len(buf), buf)
+        return req, len(buf)
+
+    def record_failure(self, reason: str, size: int, *, cli: str = "", native: str = "") -> None:
+        binding = self.cfg.bindings.get((cli, native)) if cli and native else None
+        row = self.failures.record(reason=reason, size=size, cli=cli, native=native,
+                                   role=binding.get("role") if binding else None)
+        log(f"request failed: {reason} cli={row['cli']} native={row['native']} role={row['role']} bytes={size}")
+
     async def handle_request(self, reader: asyncio.StreamReader,
                              writer: asyncio.StreamWriter) -> None:
+        cli = native = ""
+        size = 0
         try:
-            raw = await asyncio.wait_for(reader.read(MAX_REQUEST_BYTES + 1), timeout=SYNC_BUDGET + 1)
-            if len(raw) > MAX_REQUEST_BYTES:
-                raise ValueError("request too large")
-            req = json.loads(raw)
-            if not isinstance(req, dict):
-                raise ValueError("request must be a JSON object")
-            reply = await self.dispatch(req)
+            try:
+                req, size = await self.read_request(reader)
+            except RequestError as exc:
+                cli, native = sniff(bytes(exc.head))
+                self.record_failure(exc.reason, exc.size, cli=cli, native=native)
+                req = None
+            if req is not None:
+                cli, native = str(req.get("cli", ""))[:64], str(req.get("native", ""))[:128]
+                reply = await self.dispatch(req)
+            else:
+                reply = {"v": 1, "stdout": "", "exit_code": 0, "handled": []}
         except Exception as exc:
-            log(f"request failed: {type(exc).__name__}")
+            self.record_failure(f"dispatch:{type(exc).__name__}", size, cli=cli, native=native)
             reply = {"v": 1, "stdout": "", "exit_code": 0, "handled": []}
         try:
             writer.write(json.dumps(reply, separators=(",", ":")).encode() + b"\n")
             await writer.drain()
         except (OSError, ConnectionError):
             pass
+
+
+class RequestError(Exception):
+    def __init__(self, reason: str, size: int, buf: bytearray) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.size = size
+        self.head = bytes(buf[:512])
 
 
 def listener() -> socket.socket | None:
@@ -1096,14 +1166,14 @@ async def main() -> int:
         kwargs = {"cleanup_socket": False} if sys.version_info >= (3, 13) else {}
         server_obj.socket_path = Path(os.fsdecode(sock.getsockname()))
         server_obj.socket_activated = True
-        server = await asyncio.start_unix_server(server_obj.handle, sock=sock, **kwargs)
+        server = await asyncio.start_unix_server(server_obj.handle, sock=sock, limit=MAX_REQUEST_BYTES, **kwargs)
         log("listening on systemd-activated socket")
     else:
         path = default_socket_path()
         Path(path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if Path(path).exists():
             Path(path).unlink()        # stale socket from an unclean exit
-        server = await asyncio.start_unix_server(server_obj.handle, path=path)
+        server = await asyncio.start_unix_server(server_obj.handle, path=path, limit=MAX_REQUEST_BYTES)
         server_obj.socket_path = Path(path)
         os.chmod(path, 0o600)
         log(f"listening on {path}")

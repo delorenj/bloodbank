@@ -25,6 +25,7 @@ every default must be correct with no configuration present.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -35,7 +36,9 @@ import time
 
 START = time.monotonic()
 
-MAX_PAYLOAD_BYTES = 1 << 20          # 1 MiB, matching forward_envelope
+# 4 MiB matches agent-hooks/clients/base.py MAX_TURN_PAYLOAD_BYTES and the hub's
+# MAX_REQUEST_BYTES. The old 1 MiB cut a large Write/Read payload mid-JSON.
+MAX_PAYLOAD_BYTES = 4 << 20
 STDIN_BUDGET = 0.5                   # payload is already buffered by the CLI
 TOTAL_BUDGET = float(os.environ.get("BB_HOOK_DEADLINE", "3.0"))
 
@@ -278,6 +281,81 @@ def read_payload() -> object:
     return parsed if isinstance(parsed, dict) else {"raw": parsed}
 
 
+# --------------------------------------------------------------------------
+# Heavy tool-result bodies.
+#
+# A post-tool payload carries the tool's whole result next to its input. A Read
+# or a Write echoes the file (median 254 KB on the calls that used to be lost,
+# p90 643 KB), none of it is read downstream, and it can push the request past
+# the hub's frame limit and the bus's 1 MiB message cap. Consumers read only
+# the SHAPE of the result and a short head of it:
+#   claude.py _tool_outcome/_tool_error_text   error / is_error, then the first
+#       string of error|stderr|message|content|output|stdout (cut to 600 chars)
+#   session_capture.record_edit                error / is_error / success
+#   codex/hermes/copilot clients               carry `result` into the event
+# The artifact sidecar reads tool_input (data.arguments), never the response.
+# So a big body is kept in shape: every key survives, every long string is cut
+# to RESPONSE_STRING_KEEP chars, and the dropped body is accounted for by its
+# byte size and sha256 under `_bb_trimmed`. Small results are sent untouched.
+#
+# This set MUST equal the post_tool natives of hooks.master.json; the hook-hub
+# test suite fails when they drift (single source of truth stays the master).
+POST_TOOL_NATIVES = frozenset({
+    "PostToolUse", "PostToolUseFailure", "postToolUse", "postToolUseFailure",
+    "AfterTool", "post_tool_call", "tool.post", "tool.execute.after",
+})
+RESPONSE_KEYS = ("tool_response", "tool_result", "toolResult", "tool_output", "toolOutput",
+                 "result", "output")
+RESPONSE_TRIM_ABOVE = int(os.environ.get("BB_HOOK_RESPONSE_TRIM_ABOVE", "32768"))
+RESPONSE_STRING_KEEP = 2048
+RESPONSE_LIST_KEEP = 20
+_TRIM_DEPTH = 6
+
+
+def _shrink(value: object, depth: int = 0) -> object:
+    if isinstance(value, str):
+        if len(value) <= RESPONSE_STRING_KEEP:
+            return value
+        return value[:RESPONSE_STRING_KEEP] + f"...[+{len(value) - RESPONSE_STRING_KEEP} chars trimmed]"
+    if depth >= _TRIM_DEPTH:
+        return value if isinstance(value, (bool, int, float, type(None))) else None
+    if isinstance(value, dict):
+        return {k: _shrink(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_shrink(v, depth + 1) for v in value[:RESPONSE_LIST_KEEP]]
+    return value
+
+
+def trim_response(value: object) -> object:
+    """`value` unchanged when small, else a same-shaped head plus size and sha256."""
+    try:
+        body = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "replace")
+    except (TypeError, ValueError):
+        return value
+    if len(body) <= RESPONSE_TRIM_ABOVE:
+        return value
+    note = {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    shrunk = _shrink(value)
+    if isinstance(shrunk, dict):
+        shrunk["_bb_trimmed"] = note
+        return shrunk
+    if isinstance(shrunk, list):
+        return shrunk + [{"_bb_trimmed": note}]
+    return {"_bb_trimmed": note, "head": shrunk}
+
+
+def trim_payload(native: str, payload: object) -> object:
+    if native not in POST_TOOL_NATIVES or not isinstance(payload, dict):
+        return payload
+    for key in RESPONSE_KEYS:
+        if key in payload:
+            try:
+                payload[key] = trim_response(payload[key])
+            except Exception:
+                pass
+    return payload
+
+
 def _stall_marker() -> str:
     return socket_path() + ".stalled"
 
@@ -457,7 +535,7 @@ def main(argv: list[str]) -> int:
         )
         return finish(0)
 
-    payload = read_payload()
+    payload = trim_payload(native, read_payload())
 
     request = {
         "v": 1,

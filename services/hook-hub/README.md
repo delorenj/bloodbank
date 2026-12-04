@@ -794,3 +794,29 @@ client's fail-open code runs. A host can replace the `~/.agents/hooks/bb-hook` a
 `services/agent-hooks/sync.py --install` keeps a regular file in place only when
 it contains the marker `33god-bb-hook-host-wrapper` and names this checkout's
 client path; any other regular file there still aborts the install.
+
+## Large requests and request failures
+
+A hook request carries the whole native payload. The hub reads one frame until
+the client's EOF (or a newline-terminated frame that parses), bounded by
+`MAX_REQUEST_BYTES` (4 MiB, equal to `MAX_TURN_PAYLOAD_BYTES` in
+`agent-hooks/clients/base.py`) and one deadline. It used to do a single
+`StreamReader.read(n)`, which returns only the first buffered chunk
+(~200 KB), so a bigger request failed `json.loads` and its `tool.completed`
+event vanished (1.7% of claude tool calls over 7 days, mostly successful
+Read/Edit/Write).
+
+`client/bb-hook` trims heavy tool-result bodies on post-tool natives before
+sending. Results over 32 KiB keep their shape (every key, strings cut to 2048
+chars, lists to 20 items) and gain `_bb_trimmed: {bytes, sha256}`; `tool_input`
+is never touched (the artifact sidecar reads it). Smaller results pass
+unchanged. `POST_TOOL_NATIVES` in the client must equal the post_tool natives
+of `hooks.master.json`; `tests/test_large_requests.py` fails on drift.
+
+Any request that cannot be parsed or dispatched (`too_large`, `invalid_json`,
+`read_timeout`, `not_object`, `dispatch:<Exception>`) is answered fail-open
+with exit 0 but is no longer silent: a payload-free row (cli, native, role,
+reason, bytes) is appended to `request-failures.jsonl` beside the hub log and
+counted under `hub.request_failures` in `/status` (socket `{"op":"status"}`
+and `GET :8685/v1/hooks/status`). Counters resume from the file after a
+restart (`recorded`); `since_start` counts this process only.
