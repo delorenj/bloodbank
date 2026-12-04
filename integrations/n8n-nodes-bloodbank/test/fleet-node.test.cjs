@@ -370,6 +370,17 @@ test('both lanes tell the agent agent:working is pipeline-owned and labels chang
   }
 });
 
+test('both lanes name the px label verbs and the scope directory they run from', () => {
+  // TOLT-110: a multi-scope PM ran px from the root, was refused a repo:game write,
+  // called it a board limitation and asked a person to add lifecycle:triaged three times.
+  const facts = ticketFactsFromEnvelope(CREATED);
+  for (const prompt of [groomingPrompt(facts, ''), delegationPrompt(facts, '')]) {
+    assert.match(prompt, /px label add <ref> <label>/);
+    assert.match(prompt, /scope label matches the ticket's\s+`repo:\*` label/);
+    assert.match(prompt, /wrong directory, not a board limitation/);
+  }
+});
+
 test('the delegation prompt hands back by label and never moves the ticket', () => {
   const prompt = delegationPrompt(ticketFactsFromEnvelope(MOVED_TO_TODO), '/home/delorenj/code/james-brennan');
   assert.match(prompt, /lifecycle:triaged/);

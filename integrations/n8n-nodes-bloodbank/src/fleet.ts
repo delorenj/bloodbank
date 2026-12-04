@@ -283,7 +283,14 @@ const LABEL_RULES =
   'actions; never rewrite the whole label list. `agent:working` belongs to the ' +
   'pipeline: it shows a turn is running on this ticket and is cleared ' +
   'automatically when your turn ends. Never add or remove it yourself, and never ' +
-  'touch another lifecycle label except the ones this prompt names.\n';
+  'touch another lifecycle label except the ones this prompt names.\n' +
+  'The label verbs are `px label add <ref> <label>` and `px label remove <ref> ' +
+  '<label>`. On a shared board px writes only tickets of its own scope: run it ' +
+  'from the checkout whose `.project.json` scope label matches the ticket\'s ' +
+  '`repo:*` label (it may be a submodule below the repo checkout above). If px ' +
+  'refuses the ticket as another scope\'s, change to that directory and retry; ' +
+  'the refusal is a wrong directory, not a board limitation, and a person is ' +
+  'never asked to add a label for you.\n';
 
 /** Triage (Krebs lifecycle v2): refine one Todo ticket in place and stamp it.
  *
