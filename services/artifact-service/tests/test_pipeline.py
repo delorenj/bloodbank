@@ -350,6 +350,45 @@ def test_missing_staged_blob_is_failed_retryable(r):
     assert r.ledger.row(env["command_id"])["final"] == 0
 
 
+def test_mixed_inline_and_ref_files_land_in_one_artifact_and_one_fact(r):
+    files = {"index.html": "<p>inline</p>\n", "blob.bin": b"\x00\x01big\xff" * 50}
+    env = make_command(files=files, refs={"blob.bin"})
+    r.stage(files, {"blob.bin"})
+    outcome, _ = r.deliver(env)
+    assert outcome.state == "published"
+    keys = r.store.keys()
+    assert keys == manifest_keys(env) and len(keys) == 2
+    prefix = view_of(env).prefix
+    assert r.store.objects[("minio-projects", prefix + "blob.bin")][0] == files["blob.bin"]
+    assert len(r.bus.fact_docs()) == 1
+
+
+def test_a_blob_that_vanishes_between_reads_publishes_nothing_and_a_restage_resend_publishes(r):
+    files = {"a.css": "x{}\n", "b.bin": b"B" * 64, "index.html": "<p>i</p>\n"}
+    env = make_command(files=files, refs={"a.css", "b.bin"})
+    r.stage(files, {"a.css", "b.bin"})
+    staging = r.staging
+    gone = hashlib.sha256(files["b.bin"]).hexdigest()
+    real_fetch = staging.fetch
+
+    def fetch(sha256):
+        data = real_fetch(sha256)
+        staging.blobs.pop(gone, None)  # blob 2 expires right after blob 1 was read
+        return data
+
+    staging.fetch = fetch
+    outcome, delivery = r.deliver(env)
+    assert outcome.state == "failed" and delivery.acked == 1
+    error = last_reply(r)["data"]["error"]
+    assert (error["code"], error["retryable"]) == ("staged_blob_missing", True)
+    assert r.store.put_count == 0
+    assert r.ledger.row(env["command_id"])["final"] == 0
+    staging.fetch = real_fetch
+    r.stage(files, {"a.css", "b.bin"})
+    assert r.deliver(env, n=2)[0].state == "published"
+    assert len(r.store.keys()) == 3 and r.ledger.row(env["command_id"])["final"] == 1
+
+
 def test_staged_blob_with_wrong_bytes_is_rejected(r):
     files = {"index.html": "<p>big</p>\n"}
     env = make_command(files=files, refs={"index.html"})

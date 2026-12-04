@@ -1,0 +1,18 @@
+staged          artifact-staging/sha256/a53f14e22826fa6210cecc091f635da722a782c17dbc52141f18ac961f29f011 (3145728 bytes)
+command_id      fb609cae-fe3b-4149-b45d-a3330375a48e
+ok   terminal reply arrived
+reply state     published
+ok   mixed inline + ref command is published
+  GET index.html status=200 sha256=098334d7c84bf4f848aa43c302bee90dd6c024edcee41ad715272d590bf28eb2
+ok   anonymous index.html sha256 equals local (098334d7c84b)
+  GET blob.bin status=200 sha256=a53f14e22826fa6210cecc091f635da722a782c17dbc52141f18ac961f29f011
+ok   anonymous blob.bin sha256 equals local (a53f14e22826)
+ok   staged blob is not anonymously readable (403)
+command_id      f300247b-f1ea-47ea-a0ef-e668b51c3b9b
+ok   missing-ref reply arrived
+reply state     failed
+reply error     code=staged_blob_missing retryable=True
+ok   missing ref is failed
+ok   error code is staged_blob_missing
+ok   error is retryable
+ok   nothing published for the missing-ref command

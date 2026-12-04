@@ -96,6 +96,7 @@ def _run(settings: Settings) -> int:
     from .policy import ContentPolicy
     from .runtime import RuntimeRefused
 
+    staging = None
     if client is None:
         store = MemoryStore()
         verifier = MemoryVerifier(store)
@@ -103,10 +104,14 @@ def _run(settings: Settings) -> int:
         from .adapters.https_verify import HttpsVerifier
 
         store = s3_store.S3Store(client)
+        staging = s3_store.S3Staging(client)
         verifier = HttpsVerifier(settings.public_base)
     hubs = hubs_mod.StoreHubs(store, hub_token, settings.public_base) if hub_token else None
     ledger = ledger_mod.Ledger(settings.resolved_state_path())
-    runtime = Runtime(settings, ledger, store, verifier, ContentPolicy(), hubs=hubs)
+    logging.getLogger("artifact_service").info(
+        "staging=%s", staging.bucket if staging is not None else "off"
+    )
+    runtime = Runtime(settings, ledger, store, verifier, ContentPolicy(), hubs=hubs, staging=staging)
     try:
         return asyncio.run(runtime.run())
     except RuntimeRefused as exc:

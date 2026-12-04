@@ -16,7 +16,7 @@ from artifact_service.runtime import Settings
 from artifact_service.pipeline import MAX_DELIVER
 from artifact_service.adapters import s3_store
 from artifact_service.adapters.https_verify import HttpsVerifier
-from artifact_service.adapters.s3_store import S3Store
+from artifact_service.adapters.s3_store import S3Staging, S3Store
 from artifact_service.fake_storage import MemoryStore, MemoryVerifier
 from artifact_service.hubs import HUB_TOKEN_ENV, StoreHubs
 from artifact_service.policy import ContentPolicy
@@ -180,9 +180,9 @@ def wired(tmp_path, monkeypatch):
         return sentinel
 
     class FakeRuntime:
-        def __init__(self, settings, ledger, store, verifier, policy, hubs=None):
+        def __init__(self, settings, ledger, store, verifier, policy, hubs=None, staging=None):
             seen["runtime"] = types.SimpleNamespace(
-                settings=settings, store=store, verifier=verifier, policy=policy, hubs=hubs
+                settings=settings, store=store, verifier=verifier, policy=policy, hubs=hubs, staging=staging
             )
 
         async def run(self):
@@ -214,6 +214,8 @@ def test_run_with_credentials_wires_s3_store_and_https_verifier(wired, monkeypat
     assert isinstance(runtime.verifier, HttpsVerifier)
     assert runtime.verifier._base == "https://public.example"
     assert isinstance(runtime.policy, ContentPolicy)
+    assert isinstance(runtime.staging, S3Staging) and runtime.staging._client is wired["client"]
+    assert runtime.staging.bucket == "artifact-staging"
     assert isinstance(runtime.hubs, StoreHubs) and runtime.hubs._store is runtime.store
     assert runtime.hubs._base == "https://public.example"
     assert runtime.settings.s3_endpoint == "https://minio.example"
@@ -228,6 +230,7 @@ def test_run_with_the_fake_flag_wires_memory_storage_and_never_builds_a_client(w
     assert isinstance(runtime.verifier, MemoryVerifier) and runtime.verifier._store is runtime.store
     assert isinstance(runtime.policy, ContentPolicy)
     assert runtime.hubs is None  # fake storage without a hub token: no hubs
+    assert runtime.staging is None  # refs stay staging_unavailable under the fake
 
 
 def test_run_with_the_fake_flag_and_a_hub_token_wires_hubs_over_the_memory_store(wired, monkeypatch):

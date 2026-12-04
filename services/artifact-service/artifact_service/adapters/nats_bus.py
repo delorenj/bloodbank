@@ -169,10 +169,12 @@ class Runtime:
         verifier: Any,
         policy: Any,
         hubs: Any = None,
+        staging: Any = None,
     ) -> None:
         self.settings = settings
         self.ledger = ledger
         self._store, self._verifier, self._policy, self._hubs = store, verifier, policy, hubs
+        self._staging = staging
         self.stats = metrics.CommandStats()
         self._stop = asyncio.Event()
         self.pipeline: Pipeline | None = None
@@ -203,6 +205,7 @@ class Runtime:
                 bus=JsBus(js, loop),
                 policy=self._policy,
                 hubs=self._hubs,
+                staging=self._staging,
             )
             self.pipeline = Pipeline(self.ledger, ports, public_base=self.settings.public_base)
             lanes = Lanes(self._handle)

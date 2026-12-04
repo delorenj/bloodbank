@@ -121,6 +121,22 @@ delivery 20 answers `failed` with a dead letter. A host with no bucket entry is 
 before any write. A hub error never fails the command: the reply simply has no `indexes`. The S3 client drops `Expect: 100-continue`, because behind Cloudflare a
 denied put otherwise hangs until the read timeout.
 
+## Claim check: staged refs (story 2.1)
+
+A file that does not fit inline travels as `ref: "sha256:<hex>"`. The real runtime resolves it through
+`adapters/s3_store.py` `S3Staging`, which reads `artifact-staging/sha256/<hex>` with the service's own
+credential (policy `artifact-service-staging-ro`: `GetObject` plus `ListBucket`, no write and no delete;
+policy source in the `~/docker` repo `stacks/persistence/minio/policies/`). The bucket is private
+(anonymous GET is 403), unversioned, ILM expiry 10 days; the service never deletes a staged blob, ILM is
+the only reaper. The pipeline re-hashes every byte it reads, and every file is materialized before the
+first write, so a bad or missing blob publishes nothing. Errors: wrong bytes are `rejected`
+`digest_mismatch` (permanent); a missing or vanished blob is `failed` `staged_blob_missing`,
+`retryable: true`, not final (re-stage and resend); any other S3 error is transient (nak with backoff).
+`--fake-storage` wires no staging, so refs answer `failed` `staging_unavailable`. `ListBucket` is granted so
+a missing key is `NoSuchKey`, not a 403 that would burn 20 deliveries. Live proof (stages a 3 MiB blob with
+`mc`, publishes a mixed inline and ref command, anonymous sha256 compare; `--negatives` adds the missing
+ref): `ops/live/artifact-service-staging-proof.py`, evidence `ops/live/evidence/artifact-service-2-1/`.
+
 ## Ports
 
 `Delivery` (one message: payload, `num_delivered`, headers, `ack`/`nak`/`progress`), `Store`
