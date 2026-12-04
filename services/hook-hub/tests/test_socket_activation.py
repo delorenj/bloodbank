@@ -81,6 +81,8 @@ def test_missing_native_socket_degrades_status_even_when_receipts_work(tmp_path)
     server.started_at = "2026-09-13T00:00:00Z"
     server.journal_error = None
     server.background = set()
+    from request_failures import RequestFailures
+    server.failures = RequestFailures(tmp_path / "request-failures.jsonl")
     async def journal(_):
         return {"native_activity": []}
     async def inventory():
