@@ -1,0 +1,42 @@
+[
+ {
+  "key": "index-0123456789abcdef.html",
+  "lastModified": "2026-12-04T09:00:00-05:00"
+ },
+ {
+  "key": "2026-12-04/index-0123456789abcdef.html",
+  "lastModified": "2026-12-04T09:00:00-05:00"
+ },
+ {
+  "key": "2026-12-04/atlas/index.html",
+  "lastModified": "2026-12-04T14:33:36.22-05:00"
+ },
+ {
+  "key": "2026-12-04/atlas/assets/app.js",
+  "lastModified": "2026-12-04T14:33:36.2-05:00"
+ },
+ {
+  "key": "2026-12-04/chart/plot.png",
+  "lastModified": "2026-12-04T16:05:00-05:00"
+ },
+ {
+  "key": "2026-11-21/one/index.html",
+  "lastModified": "2026-11-21T14:33:36.22-05:00"
+ },
+ {
+  "key": "2026-11-21/two/index.html",
+  "lastModified": "2026-11-21T14:33:36.22-05:00"
+ },
+ {
+  "key": "2026-11-20/solo/a.txt",
+  "lastModified": "2026-11-20T01:00:00Z"
+ },
+ {
+  "key": "not-a-date/x/y.txt",
+  "lastModified": "2026-11-20T01:00:00Z"
+ },
+ {
+  "key": "2026-11-19/loose.txt",
+  "lastModified": "2026-11-19T01:00:00Z"
+ }
+]

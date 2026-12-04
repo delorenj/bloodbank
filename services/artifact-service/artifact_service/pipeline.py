@@ -18,7 +18,7 @@ import json
 import logging
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Protocol
 
@@ -175,6 +175,8 @@ class Outcome:
     replayed: bool = False
     delay: float | None = None
     code: str | None = None
+    kind: str | None = None  # the validated command's kind and host, when a view exists (metrics)
+    host: str | None = None
 
 
 # --------------------------------------------------------------------------- pipeline
@@ -515,7 +517,13 @@ class Pipeline:
                 return self._replay(delivery, stored)
         self.ports.bus.publish_reply(reply_json.encode("utf-8"), reply["id"])
         delivery.ack()
-        return Outcome("acked", state=data["state"], command_id=data["command_id"])
+        return Outcome(
+            "acked",
+            state=data["state"],
+            command_id=data["command_id"],
+            kind=view.kind if view else None,
+            host=view.host if view else None,
+        )
 
     def _replay(self, delivery: Delivery, stored: str) -> Outcome:
         """A final row exists: resend its reply byte-identical, no new write, no new fact."""
@@ -551,7 +559,7 @@ class Pipeline:
             secrets=rec.secrets,
         )
         outcome = self._commit_and_answer(delivery, view, reply, final=final, now=now)
-        return Outcome(outcome.disposition, outcome.state, outcome.command_id, outcome.replayed, code=code)
+        return replace(outcome, code=code)
 
     # ------------------------------------------------------------------ failure
 
@@ -563,7 +571,13 @@ class Pipeline:
         if n < MAX_DELIVER:
             delay = nak_delay(n)
             delivery.nak(delay)
-            return Outcome("nak", command_id=rec.command_id, delay=delay)
+            return Outcome(
+                "nak",
+                command_id=rec.command_id,
+                delay=delay,
+                kind=view.kind if view else None,
+                host=view.host if view else None,
+            )
         try:
             return self._exhausted(delivery, rec, view, exc, n)
         except Exception as inner:  # even the dead-letter path failed: last resort
@@ -613,6 +627,4 @@ class Pipeline:
         outcome = self._commit_and_answer(
             delivery, view, reply, final=False, now=now, dead_letter=dead_letter
         )
-        return Outcome(
-            outcome.disposition, outcome.state, outcome.command_id, outcome.replayed, code="retries_exhausted"
-        )
+        return replace(outcome, code="retries_exhausted")

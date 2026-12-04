@@ -1,0 +1,13 @@
+log-leak grep over the runtime stderr log, proof-transcript.txt and metrics-samples.prom (counts, 0 = clean).
+The runtime stderr log was kept local (/tmp, not committed: logs are never committed); it held only command ids and states.
+Commands (TOKEN and SK are read with `op read` from the vault refs in artifact-service.env.op, never written down):
+  cat <stderr-log> proof-transcript.txt metrics-samples.prom | grep -c -F -e "$TOKEN"
+  cat <stderr-log> proof-transcript.txt metrics-samples.prom | grep -c -F -e "$SK"
+  cat <stderr-log> proof-transcript.txt metrics-samples.prom | grep -c -i 'X-Amz-Signature'
+  cat <stderr-log> proof-transcript.txt metrics-samples.prom | grep -c -E 'proof-not-a-secret|this-is-not-a-real-key|hubs proof [0-9a-f]{32}'
+Counts:
+hub token:        0
+s3 secret key:    0
+X-Amz-Signature:  0
+inline data:      0
+runtime after proof: stopped (SIGTERM, 'stopping: letting running commands finish'), textfile removed; unit not installed (systemctl --user is-enabled: not-found)

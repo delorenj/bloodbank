@@ -11,6 +11,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.parse
+from datetime import timedelta
 
 import pytest
 
@@ -63,6 +64,7 @@ class FakeS3:
             "Body": bytes(kw["Body"]),
             "ContentType": kw["ContentType"],
             "CacheControl": kw["CacheControl"],
+            "LastModified": T0 + timedelta(seconds=len(self.objects)),
         }
 
     def list_objects_v2(self, **kw):
@@ -70,7 +72,12 @@ class FakeS3:
         keys = sorted(k for (b, k) in self.objects if b == kw["Bucket"] and k.startswith(kw["Prefix"]))
         start = int(kw["ContinuationToken"]) if "ContinuationToken" in kw else 0
         page = keys[start : start + self.page_size]
-        out: dict = {"Contents": [{"Key": k} for k in page], "IsTruncated": start + self.page_size < len(keys)}
+        out: dict = {
+            "Contents": [
+                {"Key": k, "LastModified": self.objects[(kw["Bucket"], k)].get("LastModified", T0)} for k in page
+            ],
+            "IsTruncated": start + self.page_size < len(keys),
+        }
         if out["IsTruncated"]:
             out["NextContinuationToken"] = str(start + self.page_size)
         return out
@@ -178,12 +185,49 @@ def test_list_follows_every_page():
     assert s3.calls.count("list") == 3
 
 
+def test_list_objects_follows_every_page_and_carries_last_modified():
+    s3 = FakeS3(page_size=1000)
+    for i in range(2503):
+        s3.objects[("projects", f"p/d/n/f{i:05d}.txt")] = {"LastModified": T0 + timedelta(seconds=i)}
+    s3.objects[("projects", "p/d/n-other/x")] = {}
+    rows = S3Store(s3).list_objects("minio-projects", "p/d/n/")
+    assert len(rows) == 2503 and [k for k, _ in rows] == sorted(k for k, _ in rows)
+    assert rows[0] == ("p/d/n/f00000.txt", T0) and rows[-1][1] == T0 + timedelta(seconds=2502)
+    assert s3.calls.count("list") == 3
+    with pytest.raises(Refusal):
+        S3Store(s3).list_objects("minio-share", "x/")
+
+
 def test_list_stops_on_a_truncated_page_without_a_token():
     class Odd(FakeS3):
         def list_objects_v2(self, **kw):
             return {"Contents": [{"Key": "a"}], "IsTruncated": True}
 
     assert S3Store(Odd()).list_keys("minio-projects", "") == ["a"]
+
+
+def test_the_real_policy_and_hubs_over_the_s3_store_write_hub_pages_with_the_store_headers(tmp_path):
+    from artifact_service.hubs import StoreHubs
+    from artifact_service.policy import ContentPolicy
+
+    rig = S3Rig(tmp_path)
+    try:
+        hub_file = "index-0123456789abcdef.html"
+        rig.pipeline.ports.policy = ContentPolicy()
+        rig.pipeline.ports.hubs = StoreHubs(rig.store, "0123456789abcdef", PUBLIC)
+        outcome, _ = rig.deliver(make_command(name="s3-hubs"))
+        assert outcome.state == "published"
+        (reply,) = rig.bus.reply_docs()
+        assert reply["data"]["indexes"]["date_index_url"] == f"{PUBLIC}/projects/bloodbank/2026-12-04/{hub_file}"
+        page = rig.s3.objects[("projects", f"bloodbank/2026-12-04/{hub_file}")]
+        assert page["ContentType"] == "text/html; charset=utf-8" and page["CacheControl"] == CACHE_CONTROL
+        assert b'<a href="s3-hubs/index.html">' in page["Body"]
+        assert ("projects", f"bloodbank/{hub_file}") in rig.s3.objects
+        refused, _ = rig.deliver(make_command(name="s3-env", files={".env": "A=1\n"}))
+        assert refused.state == "rejected" and refused.code == "credential_file"
+        assert not [k for k in rig.keys() if k.endswith(".env")]
+    finally:
+        rig.ledger.close()
 
 
 def test_delete_removes_the_key():

@@ -407,6 +407,7 @@ def test_exhausted_retries_reply_failed_and_dead_letter(r):
     r.store.fail_put = RuntimeError("minio down")
     outcome, delivery = r.deliver(env, n=MAX_DELIVER)
     assert outcome.state == "failed" and outcome.code == "retries_exhausted"
+    assert (outcome.kind, outcome.host) == ("page", "minio-projects")  # metrics must not relabel it unknown
     assert delivery.acked == 1 and not delivery.naks
     error = last_reply(r)["data"]["error"]
     assert error["code"] == "retries_exhausted" and error["retryable"] is True

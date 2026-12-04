@@ -17,7 +17,9 @@ from artifact_service.pipeline import MAX_DELIVER
 from artifact_service.adapters import s3_store
 from artifact_service.adapters.https_verify import HttpsVerifier
 from artifact_service.adapters.s3_store import S3Store
-from artifact_service.fake_storage import AllowAllPolicy, MemoryStore, MemoryVerifier
+from artifact_service.fake_storage import MemoryStore, MemoryVerifier
+from artifact_service.hubs import HUB_TOKEN_ENV, StoreHubs
+from artifact_service.policy import ContentPolicy
 from conftest import ROOT, FakeDelivery, Rig, make_command
 
 
@@ -178,9 +180,9 @@ def wired(tmp_path, monkeypatch):
         return sentinel
 
     class FakeRuntime:
-        def __init__(self, settings, ledger, store, verifier, policy):
+        def __init__(self, settings, ledger, store, verifier, policy, hubs=None):
             seen["runtime"] = types.SimpleNamespace(
-                settings=settings, store=store, verifier=verifier, policy=policy
+                settings=settings, store=store, verifier=verifier, policy=policy, hubs=hubs
             )
 
         async def run(self):
@@ -192,6 +194,7 @@ def wired(tmp_path, monkeypatch):
     monkeypatch.setattr(s3_store, "make_client", fake_make_client)
     monkeypatch.setenv("ARTIFACT_SERVICE_STATE", str(tmp_path / "state.sqlite3"))
     monkeypatch.delenv("ARTIFACT_SERVICE_FAKE_STORAGE", raising=False)
+    monkeypatch.delenv(HUB_TOKEN_ENV, raising=False)
     seen["client"] = sentinel
     return seen
 
@@ -201,6 +204,7 @@ def test_run_with_credentials_wires_s3_store_and_https_verifier(wired, monkeypat
     monkeypatch.setenv("ARTIFACT_SERVICE_S3_SECRET_KEY", "sk")
     monkeypatch.setenv("ARTIFACT_SERVICE_S3_ENDPOINT", "https://minio.example")
     monkeypatch.setenv("ARTIFACT_SERVICE_PUBLIC_BASE", "https://public.example")
+    monkeypatch.setenv(HUB_TOKEN_ENV, HUB_TOKEN)
     assert main(["run"]) == 0
     (call,) = wired["make_client"]
     assert call["endpoint"] == "https://minio.example"
@@ -209,8 +213,11 @@ def test_run_with_credentials_wires_s3_store_and_https_verifier(wired, monkeypat
     assert isinstance(runtime.store, S3Store) and runtime.store._client is wired["client"]
     assert isinstance(runtime.verifier, HttpsVerifier)
     assert runtime.verifier._base == "https://public.example"
-    assert isinstance(runtime.policy, AllowAllPolicy)
+    assert isinstance(runtime.policy, ContentPolicy)
+    assert isinstance(runtime.hubs, StoreHubs) and runtime.hubs._store is runtime.store
+    assert runtime.hubs._base == "https://public.example"
     assert runtime.settings.s3_endpoint == "https://minio.example"
+    assert HUB_TOKEN not in repr(runtime.settings) and HUB_TOKEN not in repr(runtime.hubs)
 
 
 def test_run_with_the_fake_flag_wires_memory_storage_and_never_builds_a_client(wired):
@@ -219,7 +226,71 @@ def test_run_with_the_fake_flag_wires_memory_storage_and_never_builds_a_client(w
     runtime = wired["runtime"]
     assert isinstance(runtime.store, MemoryStore)
     assert isinstance(runtime.verifier, MemoryVerifier) and runtime.verifier._store is runtime.store
-    assert isinstance(runtime.policy, AllowAllPolicy)
+    assert isinstance(runtime.policy, ContentPolicy)
+    assert runtime.hubs is None  # fake storage without a hub token: no hubs
+
+
+def test_run_with_the_fake_flag_and_a_hub_token_wires_hubs_over_the_memory_store(wired, monkeypatch):
+    monkeypatch.setenv(HUB_TOKEN_ENV, HUB_TOKEN)
+    assert main(["run", "--fake-storage"]) == 0
+    runtime = wired["runtime"]
+    assert isinstance(runtime.hubs, StoreHubs) and runtime.hubs._store is runtime.store
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "short", "ZZZZZZZZZZZZZZZZ", "ABCDEF0123456789", "0123456789abcdef" * 5])
+def test_real_storage_with_a_missing_or_malformed_hub_token_exits_2_before_nats(wired, monkeypatch, capsys, bad):
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_ACCESS_KEY", "ak")
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_SECRET_KEY", "sk")
+    monkeypatch.setenv(HUB_TOKEN_ENV, bad)
+    assert main(["run"]) == 2
+    err = capsys.readouterr().err
+    assert HUB_TOKEN_ENV in err and (bad.strip() == "" or bad not in err)
+    assert "runtime" not in wired  # the Runtime (the nats import) was never built
+    assert not (Path(os.environ["ARTIFACT_SERVICE_STATE"])).exists()  # no ledger
+
+
+def test_a_malformed_hub_token_is_refused_even_with_the_fake_flag(wired, monkeypatch, capsys):
+    monkeypatch.setenv(HUB_TOKEN_ENV, "not-hex-at-all-!!")
+    assert main(["run", "--fake-storage"]) == 2
+    assert "not-hex-at-all" not in capsys.readouterr().err
+    assert "runtime" not in wired
+
+
+def test_run_without_a_hub_token_exits_2_names_the_env_var_and_creates_nothing(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k not in {"ARTIFACT_SERVICE_FAKE_STORAGE", HUB_TOKEN_ENV}}
+    env.update(HOME=str(tmp_path), ARTIFACT_SERVICE_S3_ACCESS_KEY="ak", ARTIFACT_SERVICE_S3_SECRET_KEY="sk")
+    code = (
+        "import sys, types; sys.argv=['artifact_service','run']; "
+        "from artifact_service.adapters import s3_store; s3_store.make_client = lambda env, endpoint=None: object(); "
+        "from artifact_service.__main__ import main; rc=main(); "
+        "assert 'nats' not in sys.modules and 'boto3' not in sys.modules; sys.exit(rc)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30
+    )
+    assert proc.returncode == 2
+    assert HUB_TOKEN_ENV in proc.stderr
+    assert not (tmp_path / ".local").exists()  # no ledger, no connect
+
+
+def test_run_installs_the_log_scrub_and_clamps_third_party_loggers(wired, monkeypatch):
+    import logging
+
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_ACCESS_KEY", "ak")
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_SECRET_KEY", "super-secret-key-value")
+    monkeypatch.setenv(HUB_TOKEN_ENV, HUB_TOKEN)
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    assert main(["run"]) == 0
+    from artifact_service.logscrub import RedactingFilter
+
+    assert any(
+        isinstance(f, RedactingFilter) for h in logging.getLogger().handlers for f in h.filters
+    )
+    for name in ("botocore", "boto3", "urllib3", "s3transfer", "nats"):
+        assert logging.getLogger(name).level == logging.WARNING
+
+
+HUB_TOKEN = "0123456789abcdef" * 2  # a dummy, built so no literal looks like a credential
 
 
 def test_env_file_carries_the_env_names_the_code_reads():
@@ -232,3 +303,4 @@ def test_env_file_carries_the_env_names_the_code_reads():
     assert values[s3_store.ACCESS_KEY_ENV].startswith("op://DeLoSecrets/")
     assert values[s3_store.SECRET_KEY_ENV].startswith("op://DeLoSecrets/")
     assert values[s3_store.ENDPOINT_ENV]
+    assert values[HUB_TOKEN_ENV] == "op://DeLoSecrets/osv2ikrkqowlquv6vkyn3xx6au/credential"

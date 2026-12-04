@@ -6,13 +6,15 @@ Design: `_bmad-output/planning-artifacts/architecture-artifact-service/ARCHITECT
 (AD-10 order, AD-11 crash and replay, AD-12 concurrency). Rules while under construction: the
 `artifact-service` skill (`~/code/skillex/all-skills/artifact-service/SKILL.md`).
 
-Status (story 1.4): the stdlib-only core is wrapped in a live NATS runtime and now stores to real
-MinIO. It consumes the durable `bloodbank-artifact-service` on `BLOODBANK_COMMANDS`, runs fast and
-heavy lanes with `+WPI` progress acks, drains the outbox and writes a metrics textfile. `run`
-writes inline artifacts to the `projects` bucket through an S3 adapter, verifies each object with
-an anonymous https GET (sha256), prunes stale keys after verify, and answers the command. The
-in-memory fake stays behind `--fake-storage`. There is no policy or hubs (1.5) yet: `AllowAllPolicy`
-still allows everything, and share is refused (`host_unavailable`) until 2.3.
+Status (story 1.5): the stdlib-only core is wrapped in a live NATS runtime, stores to real MinIO,
+enforces content policy and writes the hubs. It consumes the durable `bloodbank-artifact-service` on
+`BLOODBANK_COMMANDS`, runs fast and heavy lanes with `+WPI` progress acks, drains the outbox and
+writes a metrics textfile. `run` materializes each command, refuses credential-named files and
+private-key material (`rejected`, nothing written), writes inline artifacts to the `projects`
+bucket through an S3 adapter, verifies each object with an anonymous https GET (sha256), prunes
+stale keys after verify, rewrites the day and project hub pages (when `options.index` is true) and
+answers the command with `indexes`. The in-memory fake stays behind `--fake-storage`. Share is
+refused (`host_unavailable`) until 2.3.
 
 ## Layout
 
@@ -25,8 +27,11 @@ still allows everything, and share is refused (`host_unavailable`) until 2.3.
 | `artifact_service/adapters/nats_bus.py` | the only nats-py module: `JsDelivery`, `JsBus`, `ensure_consumer`, `Runtime.run()` |
 | `artifact_service/adapters/s3_store.py` | boto3 `Store` (lazy import): host -> bucket map (`minio-projects` -> `projects`), `Content-Type` + `Cache-Control`, paged listing, `make_client(env)` |
 | `artifact_service/adapters/https_verify.py` | stdlib `Verifier`: anonymous https GET of `<public_base>/<bucket>/<key>`, sha256 of the body |
-| `artifact_service/fake_storage.py` | `MemoryStore`, `MemoryVerifier` (behind `--fake-storage`), `AllowAllPolicy` (until 1.5) |
-| `artifact_service/metrics.py` | node-exporter textfile, label-free gauges, atomic 0644 write |
+| `artifact_service/policy.py` | stdlib: `ContentPolicy` over an ordered rule tuple (`credential_file`, `key_material`); same patterns as `publish.py` `guard()` |
+| `artifact_service/hubs.py` | stdlib: `PAGE`, `render_day`/`render_project` (byte-identical to `publish.py build_indexes()`), `mc_time`, `StoreHubs` over any store with `list_objects` |
+| `artifact_service/logscrub.py` | stdlib: `RedactingFilter` (S3 secret, hub token, share tokens, presigned params) on the root handlers; clamps botocore/boto3/urllib3/s3transfer/nats to WARNING |
+| `artifact_service/fake_storage.py` | `MemoryStore` (with `list_objects`), `MemoryVerifier` (behind `--fake-storage`), `AllowAllPolicy` (tests only) |
+| `artifact_service/metrics.py` | node-exporter textfile: label-free gauges plus `CommandStats` (`artifact_service_commands_total{state,kind,host}`, `artifact_service_command_seconds_sum/_count{kind}`, `artifact_service_last_success_timestamp`), atomic 0644 write |
 | `artifact_service/__main__.py` | `run`, `--status`, `--dead-letters` |
 | `tests/` | fakes for every port; crash, replay, duplicate, supersede, dead-letter, concurrency, runtime, lanes, CLI |
 
@@ -47,6 +52,10 @@ python3 -m artifact_service --dead-letters [--fake-storage]  # dead-letter rows 
 Settings come from env: `ARTIFACT_SERVICE_NATS_URL`, `ARTIFACT_SERVICE_NATS_MONITOR_URL`,
 `ARTIFACT_SERVICE_STATE`, `ARTIFACT_SERVICE_FAKE_STORAGE`, `ARTIFACT_SERVICE_TEXTFILE`,
 `ARTIFACT_SERVICE_PUBLIC_BASE`, `ARTIFACT_SERVICE_S3_ENDPOINT` (default `https://s3.delo.sh`), `LOG_LEVEL`.
+The hub token is `ARTIFACT_SERVICE_HUB_TOKEN` (`op://DeLoSecrets/osv2ikrkqowlquv6vkyn3xx6au/credential`, item
+"Artifacts hub token", the same token legacy `publish.py` uses; 12-64 lowercase hex). With real storage
+a missing or malformed token exits 2 before NATS or the ledger is touched; `--fake-storage` without
+it runs with no hubs. It never enters `Settings`, logs or errors.
 The credentials are `ARTIFACT_SERVICE_S3_ACCESS_KEY` and `ARTIFACT_SERVICE_S3_SECRET_KEY`, resolved by
 `op run` from `op://DeLoSecrets/<item-uuid>/{username,credential}` (item "MinIO projects writer
 (artifact-service)"; MinIO user `artifact-service`, policy `artifact-service-projects-rw`: write on
@@ -58,7 +67,7 @@ durable but refuses to create a missing one. A durable whose config drifted is u
 canonical one (`ack_wait` 120 s, `max_deliver` 20, explicit ack, deliver policy `all`).
 
 Exit codes of `run`: 0 clean stop; 1 transient failure (systemd restarts it); 2 storage not
-configured (S3 credentials missing; nothing is created, no NATS connect); 3 another durable's filter
+configured (S3 credentials or the hub token missing or malformed; nothing is created, no NATS connect); 3 another durable's filter
 overlaps ours. 2 and 3 are permanent, and the unit
 sets `RestartPreventExitStatus=2 3`. `run` cannot be combined with `--status` / `--dead-letters`.
 A clean stop removes the metrics textfile.
@@ -68,20 +77,23 @@ The unit is a template, never installed or enabled by the repo:
 shows the optional fake-storage drop-in). Live store proof (runtime up under `op run`):
 `op run --no-masking --env-file ops/systemd/artifact-service/artifact-service.env.op -- python3 ops/live/artifact-service-store-proof.py`
 (A, A2 with fewer files, late resend B; anonymous GET checks; fact in Candystore; scope: a put to
-`share` is denied). Bus-only probe: `python3 ops/live/artifact-service-command-probe.py`;
+`share` is denied). Policy + hubs proof (runtime up under `op run`): `op run --no-masking --env-file ops/systemd/artifact-service/artifact-service.env.op -- python3 ops/live/artifact-service-policy-hubs-proof.py`
+(a published page with `indexes`; anonymous hub bytes equal the legacy `build_indexes` render; a `.env` and a key-material
+command are `rejected` and their URLs are 404). Bus-only probe: `python3 ops/live/artifact-service-command-probe.py`;
 stream size: `python3 ops/live/command-stream-report.py`. Both need nats-py (the mise python has it).
-Evidence: `ops/live/evidence/artifact-service-1-3/` and `artifact-service-1-4/` (before/after MinIO state, proof transcript).
+Evidence: `ops/live/evidence/artifact-service-1-3/`, `artifact-service-1-4/` (before/after MinIO state, proof transcript) and `artifact-service-1-5/` (proof transcript, textfile samples, leak check; the runtime stderr log was kept local and is not committed, the leak check records the grep commands used on it).
 
 A verify mismatch, a 404, a 5xx or a network error is transient: the pipeline naks with backoff and
 delivery 20 answers `failed` with a dead letter. A host with no bucket entry is `rejected`
-(`host_unavailable`). The S3 client drops `Expect: 100-continue`, because behind Cloudflare a
+(`host_unavailable`). A credential-named file or private-key material is `rejected` (`credential_file` / `key_material`)
+before any write. A hub error never fails the command: the reply simply has no `indexes`. The S3 client drops `Expect: 100-continue`, because behind Cloudflare a
 denied put otherwise hangs until the read timeout.
 
 ## Ports
 
 `Delivery` (one message: payload, `num_delivered`, headers, `ack`/`nak`/`progress`), `Store`
 (`put`/`list_keys`/`delete`), `Verifier` (`sha256`), `Bus` (`publish_reply`/`publish_fact`),
-`Policy` (`check` returns a `Refusal` or None), `Hubs` (optional), `Staging` (optional,
+`Policy` (`check` returns a `Refusal` or None; `ContentPolicy` is the service's), `Hubs` (optional; `StoreHubs` rewrites the day and project pages), `Staging` (optional,
 `fetch`), and a clock. An adapter plugs into one port; the pipeline never changes.
 
 ## Tests

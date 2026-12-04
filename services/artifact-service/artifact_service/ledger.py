@@ -213,6 +213,15 @@ class Ledger:
             )
             return [dict(zip(_DEAD_LETTER_KEYS, r)) for r in cur.fetchall()]
 
+    def last_success_time(self) -> str | None:
+        """Newest ``updated_at`` over ``published`` / ``duplicate`` rows (seeds the last-success
+        gauge, so a restart does not look like a stall). None when there is none."""
+        with self._lock:
+            (found,) = self._db.execute(
+                "SELECT MAX(updated_at) FROM ledger WHERE state IN ('published', 'duplicate')"
+            ).fetchone()
+        return found
+
     def counts(self) -> dict:
         """Counts by state, outbox pending/published, dead letters and locations."""
         with self._lock:

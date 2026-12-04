@@ -69,3 +69,19 @@ source_spec: `spec-1-4-inline-store-to-minio.md`
 severity: low
 reason: Pre-existing: `op run` wrapped ExecStart since story 1.3. Story 1.4 adds the first real op:// refs, so a resolve failure is now possible. RestartSec=5 against the default StartLimitIntervalSec=10s / Burst=5 never trips the start limit, so the loop is unbounded and polls op-router every 5 s. The unit is not installed yet, so nothing loops today. Settle it when story 1.7 installs the unit: add StartLimitIntervalSec/StartLimitBurst (or a longer RestartSec), and check how op-router reports a failed resolve.
 status: open
+
+### DW-10: The content-policy patterns inherited verbatim from publish.py miss case variants (.ENV, ID_RSA, Credentials.json, x.PEM), armored PGP private-key blocks and other credential formats (.p12, .pfx,
+origin: spec-deferred 05a069ccd8c8
+location: services/artifact-service/artifact_service/policy.py:37-38
+source_spec: `spec-1-5-policy-hubs-metrics.md`
+severity: low
+reason: Pre-existing: publish.py REFUSE_FILES / KEY_MATERIAL (lines 61-62) have the same gaps today, and story 1.5 AC1 requires the service to behave exactly like the legacy path (moved, not copied; parity-tested). Widening the rules is a policy change: make it once in artifact_service/policy.py (append to DEFAULT_RULES or widen the patterns with re.IGNORECASE and a PGP alternative) and either mirror it in publish.py with the parity tests updated, or land it after story 5.5 deletes the legacy copy.
+status: open
+
+### DW-11: Hub page hrefs are HTML-escaped but not URL-quoted, so an entry path containing '#', '?', '%' or a space yields a broken link (the reply's index URLs are quoted, the page links are not).
+origin: spec-deferred 4acabb1233d7
+location: services/artifact-service/artifact_service/hubs.py:render_day
+source_spec: `spec-1-5-policy-hubs-metrics.md`
+severity: low
+reason: Pre-existing: publish.py build_indexes renders the same href (html.escape only), and story 1.5 AC2 requires byte-identical hub output to the legacy path (golden fixture plus live parity). Artifact names are slug-safe (^[a-z0-9][a-z0-9._-]*$) but entry paths are only safe_path. Fix in hubs.render_day by quoting name/entry in the href, deliberately regenerating tests/fixtures/hubs/*.html, once parity with the legacy renderer no longer binds (story 5.5) or with publish.py changed in the same commit.
+status: open

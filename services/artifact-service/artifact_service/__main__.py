@@ -1,12 +1,15 @@
 """``python3 -m artifact_service run | --status | --dead-letters`` (stdlib only until ``run``).
 
 ``run`` stores to MinIO (story 1.4) with credentials from ``ARTIFACT_SERVICE_S3_ACCESS_KEY`` /
-``ARTIFACT_SERVICE_S3_SECRET_KEY`` (``op run`` resolves them from ``op://`` refs). The in-memory
-fake stays behind ``--fake-storage`` / ``ARTIFACT_SERVICE_FAKE_STORAGE=1``, on its own sqlite.
+``ARTIFACT_SERVICE_S3_SECRET_KEY`` (``op run`` resolves them from ``op://`` refs), refuses credential
+files and key material (story 1.5 policy) and rewrites the day and project hubs with the token in
+``ARTIFACT_SERVICE_HUB_TOKEN``. The in-memory fake stays behind ``--fake-storage`` /
+``ARTIFACT_SERVICE_FAKE_STORAGE=1``, on its own sqlite; without a hub token it runs with no hubs.
 
 Exit codes of ``run``: 0 clean stop; 1 transient failure (restartable: NATS down, fetch gave up,
-consumer update failed); 2 storage not configured: S3 credentials missing (permanent); 3 another
-durable's filter overlaps ours (permanent). The unit sets ``RestartPreventExitStatus=2 3``.
+consumer update failed); 2 storage not configured: S3 credentials or the hub token missing or
+malformed (permanent); 3 another durable's filter overlaps ours (permanent). The unit sets
+``RestartPreventExitStatus=2 3``.
 """
 from __future__ import annotations
 
@@ -17,7 +20,9 @@ import logging
 import os
 import sys
 
+from . import hubs as hubs_mod
 from . import ledger as ledger_mod
+from . import logscrub
 from .runtime import OverlapError, Settings
 
 __all__ = ["main"]
@@ -71,12 +76,24 @@ def _run(settings: Settings) -> int:
         except s3_store.StorageConfigError as exc:
             print(f"artifact-service: storage not configured: {exc}", file=sys.stderr)
             return 2
+    # The hub token: required with real storage, optional with the fake (then: no hubs). Checked
+    # before NATS or the ledger is touched; the value never enters Settings, logs or errors.
+    raw_token = os.environ.get(hubs_mod.HUB_TOKEN_ENV, "")
+    hub_token = None
+    if client is not None or raw_token.strip():
+        try:
+            hub_token = hubs_mod.check_token(raw_token)
+        except hubs_mod.HubConfigError as exc:
+            print(f"artifact-service: storage not configured: {exc}", file=sys.stderr)
+            return 2
     logging.basicConfig(
         level=_log_level(),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    logscrub.install(os.environ)
     from .adapters.nats_bus import Runtime  # the first nats-py import
-    from .fake_storage import AllowAllPolicy, MemoryStore, MemoryVerifier
+    from .fake_storage import MemoryStore, MemoryVerifier
+    from .policy import ContentPolicy
     from .runtime import RuntimeRefused
 
     if client is None:
@@ -87,8 +104,9 @@ def _run(settings: Settings) -> int:
 
         store = s3_store.S3Store(client)
         verifier = HttpsVerifier(settings.public_base)
+    hubs = hubs_mod.StoreHubs(store, hub_token, settings.public_base) if hub_token else None
     ledger = ledger_mod.Ledger(settings.resolved_state_path())
-    runtime = Runtime(settings, ledger, store, verifier, AllowAllPolicy())
+    runtime = Runtime(settings, ledger, store, verifier, ContentPolicy(), hubs=hubs)
     try:
         return asyncio.run(runtime.run())
     except RuntimeRefused as exc:

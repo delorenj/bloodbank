@@ -1,8 +1,11 @@
-# bloodbank-artifact-service systemd --user unit TEMPLATE (I-16, stories 1.3 and 1.4).
+# bloodbank-artifact-service systemd --user unit TEMPLATE (I-16, stories 1.3, 1.4 and 1.5).
 #
 # NOT INSTALLED and NOT ENABLED by the repo. It runs REAL storage by default: `op run` resolves
 # the two ARTIFACT_SERVICE_S3_* refs in the env file (MinIO user artifact-service, write on
-# `projects` only) and the runtime stores to MinIO. Without those credentials it exits 2.
+# `projects` only) and the runtime stores to MinIO. It also resolves ARTIFACT_SERVICE_HUB_TOKEN (the
+# secret suffix of the day and project hub pages, item "Artifacts hub token"). Without the S3
+# credentials or a well-formed hub token it exits 2. Policy (credential files, key material) and
+# the hub rewrite run in the service; secrets and presigned URLs are redacted from every log line.
 # The in-memory fake is an optional throwaway drop-in for a bus-only proof; remove it afterwards:
 #
 #   cp bloodbank-artifact-service.service ~/.config/systemd/user/
@@ -32,7 +35,7 @@ WorkingDirectory=%h/code/33GOD/bloodbank/services/artifact-service
 # blanks that word out of the runtime's own log lines. The runtime never logs env or secrets (AD-19).
 ExecStart=%h/.local/bin/op run --no-masking --env-file=%h/code/33GOD/bloodbank/ops/systemd/artifact-service/artifact-service.env.op -- %h/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m artifact_service run
 Restart=on-failure
-# 2: S3 credentials missing (storage not configured); 3: another durable overlaps our filter. Both are
+# 2: S3 credentials or hub token missing/malformed (storage not configured); 3: another durable overlaps our filter. Both are
 # permanent, so a restart every 5 s would only loop.
 RestartPreventExitStatus=2 3
 RestartSec=5

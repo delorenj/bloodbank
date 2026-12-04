@@ -20,7 +20,7 @@ from typing import Any
 import nats
 import nats.errors
 
-from .. import metrics
+from .. import contract, metrics
 from ..ledger import Ledger
 from ..pipeline import Pipeline, Ports
 from ..runtime import (
@@ -157,10 +157,19 @@ async def ensure_consumer(nc: Any, settings: Settings) -> str:
 
 
 class Runtime:
-    def __init__(self, settings: Settings, ledger: Ledger, store: Any, verifier: Any, policy: Any) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        ledger: Ledger,
+        store: Any,
+        verifier: Any,
+        policy: Any,
+        hubs: Any = None,
+    ) -> None:
         self.settings = settings
         self.ledger = ledger
-        self._store, self._verifier, self._policy = store, verifier, policy
+        self._store, self._verifier, self._policy, self._hubs = store, verifier, policy, hubs
+        self.stats = metrics.CommandStats()
         self._stop = asyncio.Event()
         self.pipeline: Pipeline | None = None
 
@@ -189,12 +198,14 @@ class Runtime:
                 verifier=self._verifier,
                 bus=JsBus(js, loop),
                 policy=self._policy,
+                hubs=self._hubs,
             )
             self.pipeline = Pipeline(self.ledger, ports, public_base=self.settings.public_base)
             lanes = Lanes(self._handle)
             log.info("artifact-service running (fake_storage=%s)", self.settings.fake_storage)
 
             await asyncio.to_thread(self.pipeline.drain_outbox)
+            await self._seed_last_success()
             await self._write_metrics(js)
             last_drain = last_metrics = time.monotonic()
             fetch_failures = 0
@@ -263,7 +274,11 @@ class Runtime:
 
     def _handle(self, delivery: JsDelivery) -> None:
         assert self.pipeline is not None
+        started = time.monotonic()
         outcome = self.pipeline.handle(delivery)
+        if outcome.disposition == "acked" and outcome.state and not outcome.replayed:
+            # Only answered, non-replayed commands count (a replay re-sends an old answer).
+            self.stats.record(outcome.state, outcome.kind, outcome.host, time.monotonic() - started, time.time())
         log.info(
             "command %s: %s%s",
             outcome.command_id,
@@ -271,8 +286,17 @@ class Runtime:
             f" ({outcome.code})" if outcome.code else "",
         )
 
+    async def _seed_last_success(self) -> None:
+        try:
+            newest = await asyncio.to_thread(self.ledger.last_success_time)
+            if newest:
+                self.stats.seed_last_success(contract.parse_time(newest).timestamp())
+        except Exception as exc:
+            log.warning("last success time unavailable (%s)", type(exc).__name__)
+
     async def _write_metrics(self, js: Any) -> None:
         snapshot: dict[str, Any] = {"fake_storage": self.settings.fake_storage, "timestamp": time.time()}
+        snapshot.update(self.stats.snapshot())
         try:
             state = (await js.stream_info(STREAM)).state
             snapshot["stream_bytes"] = state.bytes

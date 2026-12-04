@@ -1,0 +1,83 @@
+# three textfile samples ~30 s apart (runtime up 49 s, 79 s ...); labels seen: state, kind, host only
+## sample 1
+# HELP artifact_service_stream_bytes Bytes held by the BLOODBANK_COMMANDS stream.
+# TYPE artifact_service_stream_bytes gauge
+artifact_service_stream_bytes 97725
+# HELP artifact_service_stream_messages Messages held by the BLOODBANK_COMMANDS stream.
+# TYPE artifact_service_stream_messages gauge
+artifact_service_stream_messages 84
+# HELP artifact_service_outbox_pending Facts committed but not yet acknowledged by the bus.
+# TYPE artifact_service_outbox_pending gauge
+artifact_service_outbox_pending 0
+# HELP artifact_service_dead_letters Commands that exhausted their deliveries.
+# TYPE artifact_service_dead_letters gauge
+artifact_service_dead_letters 0
+# HELP artifact_service_fake_storage 1 while the service runs against in-memory fake storage.
+# TYPE artifact_service_fake_storage gauge
+artifact_service_fake_storage 0
+# HELP artifact_service_metrics_timestamp_seconds Unix time this file was written.
+# TYPE artifact_service_metrics_timestamp_seconds gauge
+artifact_service_metrics_timestamp_seconds 1796417985.7539585
+# HELP artifact_service_last_success_timestamp Unix time of the newest published or duplicate answer.
+# TYPE artifact_service_last_success_timestamp gauge
+artifact_service_last_success_timestamp 1796416750
+## sample 2
+# HELP artifact_service_stream_bytes Bytes held by the BLOODBANK_COMMANDS stream.
+# TYPE artifact_service_stream_bytes gauge
+artifact_service_stream_bytes 117296
+# HELP artifact_service_stream_messages Messages held by the BLOODBANK_COMMANDS stream.
+# TYPE artifact_service_stream_messages gauge
+artifact_service_stream_messages 92
+# HELP artifact_service_outbox_pending Facts committed but not yet acknowledged by the bus.
+# TYPE artifact_service_outbox_pending gauge
+artifact_service_outbox_pending 0
+# HELP artifact_service_dead_letters Commands that exhausted their deliveries.
+# TYPE artifact_service_dead_letters gauge
+artifact_service_dead_letters 0
+# HELP artifact_service_fake_storage 1 while the service runs against in-memory fake storage.
+# TYPE artifact_service_fake_storage gauge
+artifact_service_fake_storage 0
+# HELP artifact_service_metrics_timestamp_seconds Unix time this file was written.
+# TYPE artifact_service_metrics_timestamp_seconds gauge
+artifact_service_metrics_timestamp_seconds 1796418016.367913
+# HELP artifact_service_commands_total Commands answered by this process, by terminal state, kind and host.
+# TYPE artifact_service_commands_total counter
+artifact_service_commands_total{state="published",kind="page",host="minio-projects"} 1
+artifact_service_commands_total{state="rejected",kind="page",host="minio-projects"} 2
+# HELP artifact_service_command_seconds Seconds spent handling answered commands, by kind.
+# TYPE artifact_service_command_seconds summary
+artifact_service_command_seconds_sum{kind="page"} 0.183056
+artifact_service_command_seconds_count{kind="page"} 3
+# HELP artifact_service_last_success_timestamp Unix time of the newest published or duplicate answer.
+# TYPE artifact_service_last_success_timestamp gauge
+artifact_service_last_success_timestamp 1796417996.126074
+## sample 3
+# HELP artifact_service_stream_bytes Bytes held by the BLOODBANK_COMMANDS stream.
+# TYPE artifact_service_stream_bytes gauge
+artifact_service_stream_bytes 137058
+# HELP artifact_service_stream_messages Messages held by the BLOODBANK_COMMANDS stream.
+# TYPE artifact_service_stream_messages gauge
+artifact_service_stream_messages 92
+# HELP artifact_service_outbox_pending Facts committed but not yet acknowledged by the bus.
+# TYPE artifact_service_outbox_pending gauge
+artifact_service_outbox_pending 0
+# HELP artifact_service_dead_letters Commands that exhausted their deliveries.
+# TYPE artifact_service_dead_letters gauge
+artifact_service_dead_letters 0
+# HELP artifact_service_fake_storage 1 while the service runs against in-memory fake storage.
+# TYPE artifact_service_fake_storage gauge
+artifact_service_fake_storage 0
+# HELP artifact_service_metrics_timestamp_seconds Unix time this file was written.
+# TYPE artifact_service_metrics_timestamp_seconds gauge
+artifact_service_metrics_timestamp_seconds 1796418046.4078944
+# HELP artifact_service_commands_total Commands answered by this process, by terminal state, kind and host.
+# TYPE artifact_service_commands_total counter
+artifact_service_commands_total{state="published",kind="page",host="minio-projects"} 1
+artifact_service_commands_total{state="rejected",kind="page",host="minio-projects"} 2
+# HELP artifact_service_command_seconds Seconds spent handling answered commands, by kind.
+# TYPE artifact_service_command_seconds summary
+artifact_service_command_seconds_sum{kind="page"} 0.183056
+artifact_service_command_seconds_count{kind="page"} 3
+# HELP artifact_service_last_success_timestamp Unix time of the newest published or duplicate answer.
+# TYPE artifact_service_last_success_timestamp gauge
+artifact_service_last_success_timestamp 1796417996.126074

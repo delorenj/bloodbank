@@ -11,6 +11,7 @@ in the boto3 client; they are never put in ``Settings``, logs or errors.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Mapping
 
 from ..pipeline import Refusal
@@ -65,21 +66,28 @@ class S3Store:
             CacheControl=CACHE_CONTROL,
         )
 
-    def list_keys(self, host: str, prefix: str) -> list[str]:
+    def _list(self, host: str, prefix: str) -> list[dict]:
         bucket = self._bucket(host)
-        keys: list[str] = []
+        items: list[dict] = []
         token: str | None = None
         while True:
             args: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
             if token:
                 args["ContinuationToken"] = token
             page = self._client.list_objects_v2(**args)
-            keys.extend(item["Key"] for item in page.get("Contents") or [])
+            items.extend(page.get("Contents") or [])
             if not page.get("IsTruncated"):
-                return sorted(keys)
+                return items
             token = page.get("NextContinuationToken")
             if not token:
-                return sorted(keys)
+                return items
+
+    def list_keys(self, host: str, prefix: str) -> list[str]:
+        return sorted(item["Key"] for item in self._list(host, prefix))
+
+    def list_objects(self, host: str, prefix: str) -> list[tuple[str, datetime]]:
+        """``(key, LastModified)`` under ``prefix``, in key order: what the hub writer lists."""
+        return sorted((item["Key"], item["LastModified"]) for item in self._list(host, prefix))
 
     def delete(self, host: str, key: str) -> None:
         self._client.delete_object(Bucket=self._bucket(host), Key=key)

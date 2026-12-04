@@ -1,7 +1,7 @@
 """In-memory stand-ins for storage, verification and policy (story 1.3).
 
-The live bus runtime runs against these behind an explicit flag until real MinIO arrives
-(story 1.4) and policy arrives (story 1.5). Nothing here persists: a restart forgets every
+The live bus runtime runs against these behind an explicit flag (``--fake-storage``). Nothing
+here persists: a restart forgets every
 object, while the fake-storage sqlite (kept apart so the real ledger never holds a fake row)
 still says ``published``. A resend after a restart is therefore answered ``duplicate`` for
 bytes that are gone; that is acceptable for a fake and impossible with real storage.
@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from datetime import datetime, timezone
+from typing import Callable
 
 from .contract import CommandView
 from .pipeline import Material, Refusal
@@ -17,14 +19,28 @@ from .pipeline import Material, Refusal
 __all__ = ["AllowAllPolicy", "MemoryStore", "MemoryVerifier"]
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 class MemoryStore:
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], datetime] = _utcnow) -> None:
         self._objects: dict[tuple[str, str], tuple[bytes, str]] = {}
+        self._times: dict[tuple[str, str], datetime] = {}
+        self._clock = clock
         self._lock = threading.Lock()
 
     def put(self, host: str, key: str, data: bytes, content_type: str) -> None:
         with self._lock:
             self._objects[(host, key)] = (bytes(data), content_type)
+            self._times[(host, key)] = self._clock()
+
+    def list_objects(self, host: str, prefix: str) -> list[tuple[str, datetime]]:
+        """``(key, put time)`` under ``prefix``, in key order (what the hub writer lists)."""
+        with self._lock:
+            return sorted(
+                (k, self._times[(h, k)]) for (h, k) in self._objects if h == host and k.startswith(prefix)
+            )
 
     def list_keys(self, host: str, prefix: str) -> list[str]:
         with self._lock:
@@ -33,6 +49,7 @@ class MemoryStore:
     def delete(self, host: str, key: str) -> None:
         with self._lock:
             self._objects.pop((host, key), None)
+            self._times.pop((host, key), None)
 
     def get(self, host: str, key: str) -> bytes | None:
         with self._lock:
@@ -52,7 +69,7 @@ class MemoryVerifier:
 
 
 class AllowAllPolicy:
-    """Content policy arrives in story 1.5; until then nothing is refused."""
+    """Refuses nothing. Tests use it; the service runs ``policy.ContentPolicy`` (story 1.5)."""
 
     def check(self, view: CommandView, items: "list[Material]") -> Refusal | None:
         return None

@@ -1,0 +1,52 @@
+P: a page with options.index true
+  sent command_id=1be8ea15-7337-4b65-8737-d06b8ce5b4a2 key=15dc3387-c40b-5086-9c4c-b84c45029a3b stream_seq=611701
+ok   P: terminal reply arrived
+  reply state=published id=5d2fc5f7-198d-4148-bc5b-c3500672413b
+ok   P: state published
+ok   P: reply carries indexes
+ok   P: date_index_url is the deterministic day hub URL
+ok   P: project_index_url is the deterministic project hub URL
+ok   P: index.html anonymous GET 200 + sha256 == sent
+ok   P: assets/style.css anonymous GET 200 + sha256 == sent
+  day hub status=200 sha256=45c1eeea01c0a723c0139aadcfaf59c6c2710d876bb8132aade592fa9988b2c7
+  project hub status=200 sha256=41914d7275150c4d787cd60efc7554a4d83dca817e6f149ed568a45c6413f1a9
+ok   P: day hub anonymous GET 200
+ok   P: project hub anonymous GET 200
+ok   P: day hub Content-Type text/html; charset=utf-8
+ok   P: day hub Cache-Control no-cache, no-transform
+ok   P: project hub Content-Type text/html; charset=utf-8
+ok   P: project hub Cache-Control no-cache, no-transform
+ok   P: day hub lists the page (artifact-service-policy-hubs-proof)
+ok   P: project hub links today's day hub
+  legacy day sha256=45c1eeea01c0a723c0139aadcfaf59c6c2710d876bb8132aade592fa9988b2c7
+  legacy project sha256=41914d7275150c4d787cd60efc7554a4d83dca817e6f149ed568a45c6413f1a9
+ok   P: day hub bytes == legacy build_indexes render
+ok   P: project hub bytes == legacy build_indexes render
+ok   P: reply carries event_ids[0] == idempotency_key
+ok   P: fact is in Candystore
+E: deploy/.env.prod must be refused (credential_file)
+  sent command_id=0ad2044e-ca47-45f3-9843-119bb05955a3 key=22074ed4-4053-5cd9-8cf8-46d5bf0ae43e stream_seq=611703
+ok   E: terminal reply arrived
+  reply state=rejected code=credential_file id=06dc61aa-012b-48f4-a398-24a25e6a1f4a
+ok   E: state rejected
+ok   E: error code credential_file
+ok   E: error is not retryable
+ok   E: no event_ids, no indexes
+  GET index.html status=404
+ok   E: would-be URL for index.html is 404
+  GET deploy/.env.prod status=404
+ok   E: would-be URL for deploy/.env.prod is 404
+K: notes.txt must be refused (key_material)
+  sent command_id=5965a38d-ad7c-405b-95dc-e4bfb8edc47a key=e7126ee6-ca42-5ad2-a5db-7bfe25ba3c1d stream_seq=611705
+ok   K: terminal reply arrived
+  reply state=rejected code=key_material id=274a28e9-523b-4422-85f4-4ffa0e66a555
+ok   K: state rejected
+ok   K: error code key_material
+ok   K: error is not retryable
+ok   K: no event_ids, no indexes
+  GET index.html status=404
+ok   K: would-be URL for index.html is 404
+  GET notes.txt status=404
+ok   K: would-be URL for notes.txt is 404
+
+33/33 checks ok

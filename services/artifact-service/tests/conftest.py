@@ -12,7 +12,7 @@ import json
 import sys
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -107,6 +107,7 @@ class FakeStore:
         self.gate_match: str | None = None  # only block keys containing this text
         self.entered = threading.Event()
         self._lock = threading.Lock()
+        self._seq: dict[tuple[str, str], int] = {}
 
     def seed(self, host, key, data=b"stale"):
         self.objects[(host, key)] = (data, "text/plain")
@@ -122,12 +123,22 @@ class FakeStore:
         with self._lock:
             self.objects[(host, key)] = (bytes(data), content_type)
             self.put_count += 1
+            self._seq[(host, key)] = self.put_count
 
     def list_keys(self, host, prefix):
         self.log.append("list")
         self.chaos.hit("list")
         with self._lock:
             return sorted(k for (h, k) in self.objects if h == host and k.startswith(prefix))
+
+    def list_objects(self, host, prefix):
+        """(key, put time) like the real stores; times step one second per put, from T0."""
+        with self._lock:
+            return sorted(
+                (k, T0 + timedelta(seconds=self._seq.get((h, k), 0)))
+                for (h, k) in self.objects
+                if h == host and k.startswith(prefix)
+            )
 
     def delete(self, host, key):
         self.log.append("delete")

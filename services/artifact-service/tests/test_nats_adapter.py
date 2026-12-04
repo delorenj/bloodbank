@@ -5,8 +5,10 @@ import asyncio
 import concurrent.futures
 import importlib
 import json
+import re
 import sys
 import threading
+import time
 import types
 from types import SimpleNamespace
 
@@ -167,7 +169,7 @@ def test_bridge_cancels_the_coroutine_on_timeout(nb, loop_thread, monkeypatch):
 # ---------------------------------------------------------------- run loop
 
 
-def _runtime(nb, tmp_path, sub, *, stream_state=None, published=None):
+def _runtime(nb, tmp_path, sub, *, stream_state=None, published=None, hubs=None, policy=None):
     from artifact_service.fake_storage import AllowAllPolicy, MemoryStore, MemoryVerifier
     from artifact_service.ledger import Ledger
 
@@ -207,7 +209,8 @@ def _runtime(nb, tmp_path, sub, *, stream_state=None, published=None):
     settings = Settings(fake_storage=True, textfile=tmp_path / "artifact-service.prom")
     store = MemoryStore()
     ledger = Ledger(tmp_path / "s.sqlite3")
-    return nb.Runtime(settings, ledger, store, MemoryVerifier(store), AllowAllPolicy()), ledger, settings
+    policy = policy or AllowAllPolicy()
+    return nb.Runtime(settings, ledger, store, MemoryVerifier(store), policy, hubs=hubs), ledger, settings
 
 
 def test_fetch_that_keeps_failing_exits_after_15_in_a_row(nb, tmp_path, monkeypatch):
@@ -338,6 +341,128 @@ def test_run_loop_takes_a_fetched_command_to_published_and_writes_metrics(nb, tm
     assert "artifact_service_outbox_pending 0" in text and "artifact_service_dead_letters 0" in text
     assert "artifact_service_fake_storage 1" in text
     assert not settings.textfile.exists()  # clean stop
+
+
+def _drive(nb, tmp_path, monkeypatch, payloads, *, answered, hubs_for=None, policy=None, published=None):
+    """Run the loop over a script of messages (one per fetch); returns (runtime, ledger, last textfile)."""
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    monkeypatch.setattr(nb, "METRICS_EVERY_S", 0)  # rewrite the textfile on every loop pass
+    msgs = [StubMsg(p) for p in payloads]
+    seen: dict = {}
+
+    class Sub:
+        calls = 0
+
+        async def fetch(self, n, timeout=None):
+            if Sub.calls < len(msgs):
+                msg = msgs[Sub.calls]
+                Sub.calls += 1
+                return [msg]
+            Sub.calls += 1
+            deadline = time.monotonic() + 10
+            while sum(rt.stats.snapshot()["commands"].values()) < answered and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            if Sub.calls > len(msgs) + 1:  # one loop pass after the last record rewrote the textfile
+                seen["text"] = settings.textfile.read_text()
+                rt.stop()
+            return []
+
+    rt, ledger, settings = _runtime(nb, tmp_path, Sub(), published=published if published is not None else [])
+    if hubs_for is not None:
+        rt._hubs = hubs_for(rt._store)
+    if policy is not None:
+        rt._policy = policy
+    try:
+        assert asyncio.run(rt.run()) == 0
+    finally:
+        ledger.close()
+    return rt, seen["text"], msgs
+
+
+def test_command_counters_cover_answered_commands_only_and_never_a_replay(nb, tmp_path, monkeypatch):
+    from conftest import make_command
+
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    first = make_command(name="count-a", requested_at=now)
+    same_content = make_command(name="count-a", requested_at=now)  # new command id: duplicate
+    bad = json.loads(json.dumps(first))
+    bad["command_id"] = bad["id"] = bad["correlationid"] = "00000000-0000-4000-8000-000000000001"
+    bad["data"]["artifact"]["kind"] = "nonsense"  # fails the contract: rejected before validation
+    payloads = [json.dumps(x).encode() for x in (first, same_content, first, bad)]  # 3rd = replay of 1st
+    rt, text, msgs = _drive(nb, tmp_path, monkeypatch, payloads, answered=3)
+    assert all(m.acks == 1 for m in msgs)
+    assert (
+        'artifact_service_commands_total{state="published",kind="page",host="minio-projects"} 1' in text
+    )
+    assert 'artifact_service_commands_total{state="duplicate",kind="page",host="minio-projects"} 1' in text
+    assert 'artifact_service_commands_total{state="rejected",kind="unknown",host="unknown"} 1' in text
+    assert text.count("artifact_service_commands_total{") == 3  # the replay added nothing
+    assert 'artifact_service_command_seconds_count{kind="page"} 2' in text
+    assert 'artifact_service_command_seconds_count{kind="unknown"} 1' in text
+    assert re.search(r"^artifact_service_last_success_timestamp \d+(\.\d+)?$", text, re.M)
+    labels = set(re.findall(r"[{,](\w+)=", text))
+    assert labels == {"state", "kind", "host"}
+    assert first["command_id"] not in text and "count-a" not in text  # never an id, a slug or a name
+
+
+def test_last_success_is_seeded_from_the_ledger_at_start(nb, tmp_path, monkeypatch):
+    seeded: list = []
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    textfiles: list[str] = []
+
+    class Sub:
+        async def fetch(self, n, timeout=None):
+            textfiles.append(settings.textfile.read_text())
+            rt.stop()
+            return []
+
+    rt, ledger, settings = _runtime(nb, tmp_path, Sub())
+    ledger.commit(
+        command_id="c1", idempotency_key="k1", artifact_id=None, state="published", final=True,
+        reply_json="{}", now="2026-12-04T16:00:00Z",
+    )
+    ledger.commit(
+        command_id="c2", idempotency_key="k2", artifact_id=None, state="rejected", final=True,
+        reply_json="{}", now="2026-12-04T17:00:00Z",
+    )
+    try:
+        assert asyncio.run(rt.run()) == 0
+    finally:
+        ledger.close()
+    assert "artifact_service_last_success_timestamp 1796400000" in textfiles[0]  # 16:00Z, not the 17:00 rejection
+    assert "artifact_service_commands_total" not in textfiles[0]  # nothing answered by this process yet
+
+
+def test_the_runtime_passes_policy_and_hubs_to_the_pipeline(nb, tmp_path, monkeypatch):
+    from artifact_service.hubs import StoreHubs
+    from artifact_service.policy import ContentPolicy
+    from conftest import make_command
+
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ok = make_command(name="wired-ok", requested_at=now)
+    bad = make_command(name="wired-bad", requested_at=now, files={".env": "SECRET=1\n"})
+    published: list = []
+    rt, text, _ = _drive(
+        nb,
+        tmp_path,
+        monkeypatch,
+        [json.dumps(ok).encode(), json.dumps(bad).encode()],
+        answered=2,
+        hubs_for=lambda store: StoreHubs(store, "0123456789abcdef", "https://s3.delo.sh"),
+        policy=ContentPolicy(),
+        published=published,
+    )
+    replies = [doc for subject, doc, _ in published if subject == runtime.REPLY_SUBJECT]
+    assert [r["data"]["state"] for r in replies] == ["published", "rejected"]
+    assert replies[0]["data"]["indexes"]["project_index_url"].endswith("/projects/bloodbank/index-0123456789abcdef.html")
+    assert replies[1]["data"]["error"]["code"] == "credential_file"
+    keys = [k for (_, k) in rt._store._objects]
+    assert not any(k.endswith(".env") for k in keys)
+    assert 'state="rejected",kind="page",host="minio-projects"' in text
 
 
 def test_stop_naks_a_delivery_that_never_started(nb, tmp_path, monkeypatch):
