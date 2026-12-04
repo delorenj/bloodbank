@@ -732,6 +732,7 @@ def hold_record(
     media_type: str,
     ref: str,
     logical_path: str = "",
+    provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A durable hold record: attribution was ambiguous, bytes are preserved.
 
@@ -740,7 +741,7 @@ def hold_record(
     project slug is recorded and the event can then be published with basis
     operator_resolution).
     """
-    return {
+    record = {
         "hold_id": hold_id_for(source_event_id, logical_path, sha256),
         "reason": reason,
         "held_at": None,  # stamped by the store on write
@@ -758,3 +759,11 @@ def hold_record(
         "ref": ref,
         "resolution": None,
     }
+    # Provenance a later re-evaluation needs to publish EXACTLY what the live
+    # path would have: detection basis, qualification reason, producer,
+    # agent name, correlation, cli, thread/invocation. None values are dropped
+    # so old and new records stay structurally comparable.
+    for key, value in (provenance or {}).items():
+        if value is not None and key not in record:
+            record[key] = value
+    return record

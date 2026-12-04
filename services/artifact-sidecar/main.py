@@ -30,6 +30,11 @@ Usage:
   python3 main.py --hold-resolve <hold_id> <project-slug>
   python3 main.py --hold-publish <hold_id>  # enqueue an operator-resolved hold
   python3 main.py --retry-outbox  # re-arm exhausted outbox rows
+  python3 main.py --hold-reevaluate [--dry-run|--apply] [--limit N] [--basis B[,B]]
+                                  # replay unresolved holds through the CURRENT
+                                  # attribution rules; --apply enqueues the ones
+                                  # that now attribute (oldest first) and closes
+                                  # their holds; default is a dry-run report
 
 Environment:
   ARTIFACT_SIDECAR_NATS_URL     default nats://127.0.0.1:4222
@@ -526,6 +531,18 @@ async def amain(args: argparse.Namespace) -> int:
             d = sidecar.publish_resolution(args.hold_publish[0])
             print(json.dumps({"kind": d.kind, "detail": d.detail, "artifact_id": d.artifact_id, "revision": d.revision}))
             return 0 if d.kind in ("enqueued", "published", "duplicate") else 1
+        if args.hold_reevaluate:
+            if args.apply and args.dry_run:
+                print("--apply and --dry-run are mutually exclusive", file=sys.stderr)
+                return 2
+            bases = (
+                {b.strip() for b in args.basis.split(",") if b.strip()} if args.basis else None
+            )
+            report = sidecar.reevaluate_holds(
+                apply=bool(args.apply), limit=args.limit, bases=bases
+            )
+            print(json.dumps(report, indent=2))
+            return 1 if report["outcomes"].get("error") else 0
         if args.retry_outbox:
             re_armed = state.retry_exhausted()
             print(json.dumps({"re_armed": re_armed}))
@@ -596,6 +613,17 @@ def main() -> int:
     parser.add_argument("--all", action="store_true", help="include resolved holds")
     parser.add_argument("--hold-resolve", nargs=2, metavar=("HOLD_ID", "SLUG"))
     parser.add_argument("--hold-publish", nargs=1, metavar=("HOLD_ID",))
+    parser.add_argument("--hold-reevaluate", action="store_true",
+                        help="replay unresolved holds through the current attribution rules")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="with --hold-reevaluate: report only, write nothing (the default)")
+    parser.add_argument("--apply", action="store_true",
+                        help="with --hold-reevaluate: enqueue the holds that now attribute and close them")
+    parser.add_argument("--limit", type=int, default=None, metavar="N",
+                        help="with --hold-reevaluate: process at most N holds that now attribute")
+    parser.add_argument("--basis", default=None, metavar="BASIS[,BASIS]",
+                        help="with --hold-reevaluate: only holds of these detection bases "
+                             "(agent_tool_write, conversation_reply_delivered, conversation_reply_mermaid)")
     parser.add_argument("--retry-outbox", action="store_true", help="re-arm exhausted outbox rows")
     args = parser.parse_args()
     try:

@@ -48,7 +48,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable
 
 _HERE = Path(__file__).resolve().parent
@@ -291,14 +291,17 @@ class SidecarState:
         record["resolution"] = row["resolution"]
         return record
 
-    def resolve_hold(self, hold_id: str, slug: str) -> bool:
+    def resolve_hold(self, hold_id: str, slug: str, via: str | None = None) -> bool:
+        resolution: dict[str, Any] = {"slug": slug, "resolved_at": _now()}
+        if via:
+            resolution["via"] = via
         with self._db:
             cur = self._db.execute("SELECT 1 FROM holds WHERE hold_id = ?", (hold_id,))
             if cur.fetchone() is None:
                 return False
             self._db.execute(
                 "UPDATE holds SET resolution = ? WHERE hold_id = ?",
-                (json.dumps({"slug": slug, "resolved_at": _now()}), hold_id),
+                (json.dumps(resolution), hold_id),
             )
             return True
 
@@ -402,6 +405,31 @@ class Disposition:
     revision: int | None = None
 
 
+_AMBIGUOUS = object()  # sentinel: contained by an enrolled repo, identity foreign
+
+HOLD_REASON_UNATTRIBUTED = (
+    "working_directory absent, not under any indexed-ok registry repo_path, "
+    "or attribution ambiguous (nested/worktree identity)"
+)
+HOLD_REASON_OUTSIDE_ROOT = "file_path outside the resolved project repo root"
+
+
+@dataclass
+class Attribution:
+    """Outcome of Sidecar.attribute: exactly one of the three shapes.
+
+    attributed -> project/repo_root/logical_path set
+    held       -> hold_reason set
+    denied     -> denied_fragment set (never persisted, never held)
+    """
+
+    project: dict[str, Any] | None = None
+    repo_root: Path | None = None
+    logical_path: str | None = None
+    hold_reason: str | None = None
+    denied_fragment: str | None = None
+
+
 class Sidecar:
     def __init__(
         self,
@@ -415,6 +443,7 @@ class Sidecar:
         self.store_root = store_root
         self.registry = registry
         self.service_name = service_name
+        self._dir_cache: dict[str, Any] | None = None
 
     # -- project resolution --------------------------------------------------
 
@@ -448,9 +477,49 @@ class Sidecar:
                 },
                 Path(str(repo_path)) if repo_path else Path("/"),
             )
+        # PATH-FIRST attribution (Gap 3): an ABSOLUTE logical path names the
+        # file's real home. A write whose absolute path lies under a registered
+        # repo belongs to THAT repo's project even when the agent's cwd sat in
+        # a sibling repo (BMAD docs for 33god written from cwd=pjangler).
+        # Containment is not ambiguity: the registry picks the deepest repo
+        # containing the file's directory and the same git-identity check runs
+        # on that directory. No registered repo contains the file (or its
+        # identity is foreign) -> fall back to the cwd rules below, whose
+        # post-resolution containment check still holds an escaping path.
+        lp = candidate.capture.logical_path
+        if _is_absolute_logical(lp):
+            file_dir = str(PurePosixPath(lp.replace("\\", "/")).parent)
+            raw = self._resolve_dir(file_dir, raw=True)
+            if raw is _AMBIGUOUS:
+                # The file's directory sits in a repository no enrolled
+                # project owns (foreign nested repo): never the umbrella,
+                # and the cwd must not launder it either.
+                return None
+            if raw is not None:
+                return raw
         wd = candidate.working_directory
         if not wd:
             return None
+        return self._resolve_dir(wd)
+
+    def _resolve_dir(self, wd: str, *, raw: bool = False) -> Any:
+        """Registry + git-identity attribution of one directory (see
+        resolve_project): (project, repo_root) or None; with raw=True the
+        _AMBIGUOUS sentinel is returned as is (a registered repo contains the
+        directory but its git identity belongs to no enrolled project).
+        Memoised inside a hold re-evaluation pass only."""
+        cache = self._dir_cache
+        if cache is not None and wd in cache:
+            result = cache[wd]
+        else:
+            result = self._resolve_dir_uncached(wd)
+            if cache is not None:
+                cache[wd] = result
+        if result is _AMBIGUOUS and not raw:
+            return None
+        return result
+
+    def _resolve_dir_uncached(self, wd: str) -> Any:
         ref = self.registry.resolve_by_repo_path(wd)
         if ref is None:
             return None
@@ -459,7 +528,9 @@ class Sidecar:
             return None
         repo_root = Path(str(entry.get("repo_path") or wd))
 
-        identity = git_repo_identity(wd)
+        # A directory deleted since the write (a removed worktree) still has
+        # a verifiable identity: its nearest existing ancestor.
+        identity = git_repo_identity(_nearest_existing_dir(wd))
         if identity is not None:
             toplevel, common_dir = identity
             picked_git = _git_dir_for(str(repo_root))
@@ -474,7 +545,7 @@ class Sidecar:
             # (the worktree-inside-umbrella case); otherwise ambiguous -> hold.
             owner = self._repo_owner(toplevel, common_dir, exclude_slug=ref.slug)
             if owner is None:
-                return None
+                return _AMBIGUOUS
             owner_entry = self.registry.entry_for_slug(owner)
             if owner_entry is None:
                 return None
@@ -573,6 +644,56 @@ class Sidecar:
         self.state.add_hold(record)
         return Disposition(kind="held", detail=reason)
 
+    # -- attribution (shared by the live path, re-evaluation and resolution) --
+
+    def precheck_denied(self, candidate: Candidate) -> str | None:
+        """Step 0 path hygiene BEFORE persistence: the denylist applies to
+        inline logical paths too (.env, config/, secrets/, scratch/ ...). The
+        authoritative check is POST-resolution (see attribute); this one only
+        short-circuits the store write for obviously denied inline locations
+        (inline/ paths and relative paths judged as given). Returns the denied
+        fragment or None."""
+        lp = candidate.capture.logical_path
+        pre_rel = (
+            artifact_lib_logical_rel(lp, candidate.working_directory)
+            if candidate.working_directory else lp
+        )
+        if lp.startswith(("inline/", "delivered/")) or not candidate.working_directory:
+            return denied_path(pre_rel)
+        return None
+
+    def attribute(self, candidate: Candidate) -> "Attribution":
+        """Registry attribution + project-relative logical path + denylist.
+
+        The ONE rule set. A live capture, a hold re-evaluation and an
+        operator resolution all land on the same (project, logical_path), so
+        artifact_id never depends on which path produced the event.
+        """
+        resolved = self.resolve_project(candidate)
+        if resolved is None:
+            return Attribution(hold_reason=HOLD_REASON_UNATTRIBUTED)
+        project, repo_root = resolved
+
+        # Logical path: project-relative for file writes, inline/ and
+        # delivered/ for extracted or explicitly delivered content. A
+        # file_path escaping the repo root is held, not published
+        # (path-traversal defence; bytes are inline so this is an
+        # attribution check, not a read).
+        logical_path = candidate.capture.logical_path
+        if not logical_path.startswith(("inline/", "delivered/")):
+            try:
+                safe_resolve_under_root(Path(logical_path), repo_root, label="logical")
+                logical_path = artifact_lib_logical_path(logical_path, str(repo_root))
+            except (PathViolation, ValueError):
+                return Attribution(hold_reason=HOLD_REASON_OUTSIDE_ROOT)
+        # Authoritative denylist on the PROJECT-RELATIVE logical path, before
+        # any state commit: repo-level .env/config/secrets/scratch content is
+        # never persisted wherever the checkout lives.
+        fragment = denied_path(logical_path)
+        if fragment is not None:
+            return Attribution(denied_fragment=fragment)
+        return Attribution(project=project, repo_root=repo_root, logical_path=logical_path)
+
     def _process_candidate(
         self, envelope: dict[str, Any], candidate: Candidate
     ) -> Disposition:
@@ -598,22 +719,12 @@ class Sidecar:
         ):
             render = None  # oversize, or not a distinct byte sequence: no twin
 
-        # 0. Path hygiene BEFORE persistence: the denylist applies to inline
-        #    logical paths too (.env, config/, secrets/, scratch/ … qualify
-        #    as denied CONTENT locations even when the bytes arrive inline).
-        #    The authoritative check is POST-resolution below, on the
-        #    project-relative logical path; this pre-check only short-circuits
-        #    the store write for obviously denied inline locations (inline/
-        #    paths and relative paths judged as given).
-        lp = candidate.capture.logical_path
-        pre_rel = artifact_lib_logical_rel(lp, candidate.working_directory) if candidate.working_directory else lp
-        if lp.startswith(("inline/", "delivered/")) or not candidate.working_directory:
-            fragment = denied_path(pre_rel)
-            if fragment is not None:
-                return Disposition(
-                    kind="skipped",
-                    detail=f"logical path matches denied fragment {fragment!r}; not persisted",
-                )
+        fragment = self.precheck_denied(candidate)
+        if fragment is not None:
+            return Disposition(
+                kind="skipped",
+                detail=f"logical path matches denied fragment {fragment!r}; not persisted",
+            )
 
         # 1. Bytes durable FIRST. The content is inline in the event; no
         #    local file read happens for capture.
@@ -622,56 +733,35 @@ class Sidecar:
         if render is not None:
             put_blob(self.store_root, render.data)
 
-        # 2. Resolve attribution from the registry; never guess.
-        resolved = self.resolve_project(candidate)
-        if resolved is None:
-            return self._hold(
-                envelope, candidate,
-                "working_directory absent, not under any indexed-ok registry repo_path, "
-                "or attribution ambiguous (nested/worktree identity)",
-                sha, ref,
+        # 2./3. Attribution from the registry; never guess.
+        attribution = self.attribute(candidate)
+        if attribution.hold_reason is not None:
+            return self._hold(envelope, candidate, attribution.hold_reason, sha, ref)
+        if attribution.denied_fragment is not None:
+            return Disposition(
+                kind="skipped",
+                detail=f"logical path matches denied fragment {attribution.denied_fragment!r}; not persisted",
             )
-        project, repo_root = resolved
+        return self._enqueue_attributed(
+            envelope, candidate, attribution.project, attribution.logical_path, sha, ref
+        )
 
-        # 3. Logical path: project-relative for file writes, inline/ and
-        #    delivered/ for extracted or explicitly delivered content. A
-        #    file_path escaping the repo root is held, not published
-        #    (path-traversal defence; bytes are inline so this is an
-        #    attribution check, not a read).
-        logical_path = candidate.capture.logical_path
-        if not logical_path.startswith(("inline/", "delivered/")):
-            try:
-                safe_resolve_under_root(Path(logical_path), repo_root, label="logical")
-                logical_path = artifact_lib_logical_path(logical_path, str(repo_root))
-            except (PathViolation, ValueError):
-                return self._hold(
-                    envelope, candidate, "file_path outside the resolved project repo root",
-                    sha, ref,
-                )
-        else:
-            fragment = denied_path(logical_path)
-            if fragment is not None:
-                return Disposition(
-                    kind="skipped",
-                    detail=f"logical path matches denied fragment {fragment!r}; not persisted",
-                )
-
+    def _enqueue_attributed(
+        self,
+        envelope: dict[str, Any],
+        candidate: Candidate,
+        project: dict[str, Any],
+        logical_path: str,
+        sha: str,
+        ref: str,
+    ) -> Disposition:
+        """Ledger/revision checks, envelope build+validate, atomic enqueue."""
         artifact_id = artifact_id_for(project["slug"], logical_path)
         source_event_id = str(envelope.get("id"))
 
-        # 3b. Authoritative denylist on the PROJECT-RELATIVE logical path,
-        #     before any state commit: repo-level .env/config/secrets/scratch
-        #     content is never persisted wherever the checkout lives.
-        fragment = denied_path(logical_path)
-        if fragment is not None:
-            return Disposition(
-                kind="skipped",
-                detail=f"logical path matches denied fragment {fragment!r}; not persisted",
-            )
-
-        # 3a. Processed-source ledger: an OLD source event replayed after a
-        #     newer revision exists is a no-op — the head sha comparison
-        #     alone would mint a bogus reverted revision.
+        # Processed-source ledger: an OLD source event replayed after a
+        # newer revision exists is a no-op — the head sha comparison
+        # alone would mint a bogus reverted revision.
         ledger = self.state._processed_row(artifact_id, source_event_id)
         if ledger is not None:
             return Disposition(
@@ -691,7 +781,7 @@ class Sidecar:
             )
         revision = (prior["revision"] + 1) if prior is not None else 1
 
-        # 4. Build + validate the envelope BEFORE touching state or outbox.
+        # Build + validate the envelope BEFORE touching state or outbox.
         event = self._build_event(
             envelope, candidate, project, artifact_id, revision, sha, ref
         )
@@ -700,7 +790,7 @@ class Sidecar:
         except (ContractViolation, Exception) as exc:  # noqa: BLE001
             return Disposition(kind="error", detail=f"envelope failed validation: {exc}")
 
-        # 5. Atomic state+outbox commit; the drain loop publishes.
+        # Atomic state+outbox commit; the drain loop publishes.
         artifact_row = {
             "artifact_id": artifact_id,
             "project_slug": project["slug"],
@@ -846,6 +936,67 @@ class Sidecar:
 
     # -- held-capture resolution ---------------------------------------------
 
+    def _resolution_logical_path(
+        self, record: dict[str, Any], slug: str, entry: dict[str, Any]
+    ) -> str:
+        """Project-relative logical path for an operator-resolved hold.
+
+        The live path never stores an absolute path: a file write's logical
+        path is relative to the repo toplevel, so artifact_id (a function of
+        slug + logical path) matches what a live write of the same file would
+        get. Roots tried in order: the file directory's own attribution when
+        it resolves to THIS slug (worktree-aware toplevel), the slug's
+        registry repo_path, then the hold's working directory (git toplevel
+        when it still exists) for repos that were deleted or moved after the
+        write. Under none of them: a held/<hold-id> synthetic path.
+        """
+        lp = str(record.get("logical_path") or "")
+        if not lp:
+            return f"held/{str(record['hold_id'])[:16]}"
+        if not _is_absolute_logical(lp):
+            return lp
+        roots: list[Path] = []
+        by_dir = self._resolve_dir(str(PurePosixPath(lp.replace("\\", "/")).parent))
+        if by_dir is not None and by_dir[0]["slug"] == slug:
+            roots.append(by_dir[1])
+        if entry.get("repo_path"):
+            roots.append(Path(str(entry["repo_path"])))
+        wd = record.get("working_directory")
+        if isinstance(wd, str) and wd:
+            ident = git_repo_identity(wd)
+            roots.append(Path(ident[0]) if ident is not None else Path(wd))
+        for root in roots:
+            try:
+                safe_resolve_under_root(Path(lp), root, label="logical")
+                return artifact_lib_logical_path(lp, str(root))
+            except (PathViolation, ValueError):
+                continue
+        # The operator mapped a file that lies under none of those roots:
+        # their decision stands, under the same synthetic location an
+        # empty-path hold gets (never the absolute workstation path).
+        return f"held/{str(record['hold_id'])[:16]}"
+
+    @staticmethod
+    def _source_from_hold(record: dict[str, Any]) -> dict[str, Any]:
+        """A source-event stand-in carrying what the hold remembered, so the
+        built event has the same producer/correlation/session fields the live
+        path would have stamped. Holds written before provenance was recorded
+        have no correlation: the source event id (a root-event convention)
+        stands in rather than a random uuid."""
+        source_event = record["source_event"]
+        return {
+            "id": str(source_event["id"]),
+            "type": source_event["type"],
+            "time": source_event["time"],
+            "correlationid": record.get("correlation_id") or str(source_event["id"]),
+            "producer": record.get("producer"),
+            "actor": {"cli": record.get("cli")},
+            "data": {
+                "thread_id": record.get("thread_id"),
+                "invocation_id": record.get("invocation_id"),
+            },
+        }
+
     def publish_resolution(self, hold_id: str) -> Disposition:
         """Publish a previously held capture after an operator resolved it."""
         record = self.state.hold(hold_id)
@@ -863,26 +1014,18 @@ class Sidecar:
         entry = self.registry.entry_for_slug(slug)
         if entry is None:
             return Disposition(kind="error", detail=f"slug {slug!r} not in registry")
-        project = {"slug": slug, "name": str(entry.get("name") or slug)}
+        project = {"slug": slug, "name": str(entry.get("name") or slug)[:120]}
         try:
             data = get_blob(self.store_root, str(record["ref"]))
         except StoreError as exc:
             return Disposition(kind="error", detail=str(exc))
-        logical_path = str(record.get("logical_path") or "") or f"held/{str(record['hold_id'])[:16]}"
-        artifact_id = artifact_id_for(project["slug"], logical_path)
-        source_event_id = str(record["source_event"]["id"])
-        ledger = self.state._processed_row(artifact_id, source_event_id)
-        prior = self.state.artifact_head(artifact_id)
-        if (ledger is not None) or (prior is not None and prior["sha256"] == record["sha256"]):
-            return Disposition(kind="duplicate", detail="already published", artifact_id=artifact_id)
-        revision = (prior["revision"] + 1) if prior is not None else 1
-        source = {
-            "id": source_event_id,
-            "type": record["source_event"]["type"],
-            "time": record["source_event"]["time"],
-            "correlationid": None,
-            "producer": record.get("producer"),
-        }
+        logical_path = self._resolution_logical_path(record, slug, entry)
+        fragment = denied_path(logical_path)
+        if fragment is not None:
+            return Disposition(
+                kind="skipped",
+                detail=f"logical path matches denied fragment {fragment!r}; not persisted",
+            )
         candidate = Candidate(
             basis="operator_resolution",
             qualification_reason=f"operator resolved held capture ({record['reason']}) to {slug}",
@@ -894,31 +1037,225 @@ class Sidecar:
             ),
             working_directory=record.get("working_directory"),
         )
-        event = self._build_event(
-            source, candidate, project, artifact_id, revision,
+        return self._enqueue_attributed(
+            self._source_from_hold(record), candidate, project, logical_path,
             str(record["sha256"]), str(record["ref"]),
         )
-        validate_envelope(event)
-        artifact_row = {
-            "artifact_id": artifact_id,
-            "project_slug": project["slug"],
-            "logical_path": logical_path,
-            "revision": revision,
-            "sha256": str(record["sha256"]),
-            "media_type": str(record["media_type"]),
-            "title": str(record["title"]),
-            "source_event_id": source_event_id,
-            "published_event_id": None,
-            "created_at": event["data"]["origin"]["created_at"],
+
+    # -- hold re-evaluation (Gap 5) --------------------------------------------
+
+    @staticmethod
+    def hold_basis(record: dict[str, Any]) -> str:
+        """Detection basis of a hold: recorded on new holds, inferred from the
+        source event type and logical path for the ones written before."""
+        basis = record.get("basis")
+        if isinstance(basis, str) and basis:
+            return basis
+        source_type = str((record.get("source_event") or {}).get("type") or "")
+        lp = str(record.get("logical_path") or "")
+        if source_type == "bloodbank.agent.tool.completed":
+            return "agent_tool_write"
+        if source_type == discovery.ACTIVITY_RECORDED_TYPE:
+            return "project_activity_report"
+        if lp.startswith("inline/mermaid/"):
+            return "conversation_reply_mermaid"
+        return "conversation_reply_delivered"
+
+    def reevaluate_holds(
+        self,
+        *,
+        apply: bool = False,
+        limit: int | None = None,
+        bases: set[str] | None = None,
+    ) -> dict[str, Any]:
+        """Replay unresolved holds through the CURRENT attribution rules.
+
+        Holds are write-once: a hold made before a repo was indexed, or
+        before a rule existed, would stay held forever. Each unresolved hold
+        (oldest first, optionally filtered by detection basis) is rebuilt as
+        the Candidate it was, run through the same `attribute` the live path
+        uses, and, when it now attributes, enqueued (apply) with the hold
+        marked resolved via `hold-reevaluate`. Dry-run (the default) writes
+        nothing. Idempotent: an attributed hold whose artifact already exists
+        is `duplicate` and is resolved without a second event; a re-run after
+        apply finds nothing left to do.
+
+        `limit` caps how many holds that now attribute are processed (a
+        dry-run with the same limit shows exactly what apply would do).
+        """
+        self._dir_cache = {}
+        try:
+            return self._reevaluate(apply=apply, limit=limit, bases=bases)
+        finally:
+            self._dir_cache = None
+
+    def _reevaluate(
+        self, *, apply: bool, limit: int | None, bases: set[str] | None
+    ) -> dict[str, Any]:
+        by_basis: dict[str, dict[str, int]] = {}
+        by_slug: dict[str, int] = {}
+        items: list[dict[str, Any]] = []
+        reply_cwd: dict[str, int] = {}
+        reply_producer: dict[str, int] = {}
+        reply_bucket: dict[str, dict[str, int]] = {}
+        reasons: dict[str, int] = {}
+        examined = 0
+        attributing = 0
+        stopped_at_limit = False
+        not_examined = 0
+
+        def bump(basis: str, outcome: str) -> None:
+            row = by_basis.setdefault(basis, {})
+            row[outcome] = row.get(outcome, 0) + 1
+
+        holds = self.state.holds()
+        for record in holds:
+            basis = self.hold_basis(record)
+            if bases is not None and basis not in bases:
+                continue
+            if stopped_at_limit:
+                not_examined += 1
+                continue
+            examined += 1
+            outcome, detail, slug, logical_path = self._reevaluate_one(record, basis, apply)
+            bump(basis, outcome)
+            if basis == "conversation_reply_delivered":
+                cwd = str(record.get("working_directory") or "(none)")
+                reply_cwd[cwd] = reply_cwd.get(cwd, 0) + 1
+                producer = str(record.get("producer") or "(unrecorded)")
+                reply_producer[producer] = reply_producer.get(producer, 0) + 1
+                bucket = _cwd_bucket(record.get("working_directory"))
+                row = reply_bucket.setdefault(bucket, {})
+                row[outcome] = row.get(outcome, 0) + 1
+            if outcome in ("still_held", "denied", "error"):
+                reasons[detail] = reasons.get(detail, 0) + 1
+                continue
+            attributing += 1
+            by_slug[slug] = by_slug.get(slug, 0) + 1
+            items.append({
+                "hold_id": record["hold_id"], "basis": basis, "outcome": outcome,
+                "slug": slug, "logical_path": logical_path,
+            })
+            if limit is not None and attributing >= limit:
+                stopped_at_limit = True
+
+        def top(counts: dict[str, int], n: int = 25) -> list[dict[str, Any]]:
+            ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            return [{"key": k, "count": v} for k, v in ranked[:n]]
+
+        totals: dict[str, int] = {}
+        for row in by_basis.values():
+            for outcome, n in row.items():
+                totals[outcome] = totals.get(outcome, 0) + n
+        return {
+            "mode": "apply" if apply else "dry-run",
+            "bases": sorted(bases) if bases else "all",
+            "limit": limit,
+            "unresolved_holds": len(holds),
+            "examined": examined,
+            "stopped_at_limit": stopped_at_limit,
+            "not_examined": not_examined,
+            "outcomes": totals,
+            "by_basis": by_basis,
+            "by_slug": by_slug,
+            "reasons": reasons,
+            # conversation_reply_delivered holds are NOT widened here (hermes
+            # marks every reply delivered=true, so most are chatter from
+            # home/workforce cwds); this is the breakdown the operator needs
+            # to decide whether any of them deserves an attribution rule.
+            "conversation_reply_delivered": {
+                "by_cwd_bucket": reply_bucket,
+                "by_cwd": top(reply_cwd),
+                "by_producer": top(reply_producer),
+            },
+            "items": items[:500],
         }
-        inserted = self.state.commit_artifact_and_outbox(
-            artifact_row, source_event_id, event["id"], event
+
+    def _reevaluate_one(
+        self, record: dict[str, Any], basis: str, apply: bool
+    ) -> tuple[str, str, str, str]:
+        """(outcome, detail, slug, logical_path) for one unresolved hold.
+
+        outcome: attributed (dry-run) | enqueued | duplicate | still_held |
+        denied | error. A still-held outcome leaves the hold untouched.
+        """
+        try:
+            data = get_blob(self.store_root, str(record["ref"]))
+        except (StoreError, KeyError) as exc:
+            return "error", f"blob unreadable: {exc}", "", ""
+        candidate = Candidate(
+            basis=basis,
+            qualification_reason=(
+                str(record.get("qualification_reason") or "")
+                or f"{basis} capture re-evaluated from a held record"
+            ) + "; re-evaluated from hold",
+            capture=Capture(
+                title=str(record.get("title") or "untitled"),
+                logical_path=str(record.get("logical_path") or ""),
+                media_type=str(record.get("media_type") or "text/plain"),
+                data=data,
+            ),
+            working_directory=record.get("working_directory"),
         )
-        if not inserted:
-            return Disposition(kind="duplicate", detail="event already enqueued",
-                               artifact_id=artifact_id, revision=revision)
-        return Disposition(kind="enqueued", detail="durably enqueued for publication",
-                           artifact_id=artifact_id, revision=revision)
+        fragment = self.precheck_denied(candidate)
+        if fragment is not None:
+            return "denied", f"logical path matches denied fragment {fragment!r}", "", ""
+        attribution = self.attribute(candidate)
+        if attribution.hold_reason is not None:
+            return "still_held", attribution.hold_reason, "", ""
+        if attribution.denied_fragment is not None:
+            return "denied", f"logical path matches denied fragment {attribution.denied_fragment!r}", "", ""
+        project = attribution.project
+        logical_path = attribution.logical_path
+        slug = project["slug"]
+        sha = str(record["sha256"])
+        source = self._source_from_hold(record)
+        if not apply:
+            artifact_id = artifact_id_for(slug, logical_path)
+            prior = self.state.artifact_head(artifact_id)
+            ledger = self.state._processed_row(artifact_id, str(source["id"]))
+            if ledger is not None or (prior is not None and prior["sha256"] == sha):
+                return "duplicate", "artifact already published", slug, logical_path
+            return "attributed", "would enqueue", slug, logical_path
+        d = self._enqueue_attributed(source, candidate, project, logical_path, sha, str(record["ref"]))
+        if d.kind == "error":
+            return "error", d.detail, slug, logical_path
+        # enqueued / duplicate: the artifact exists or is durably queued, so
+        # the hold is closed. A crash between enqueue and this write re-runs
+        # as `duplicate` and closes it then.
+        self.state.resolve_hold(str(record["hold_id"]), slug, via="hold-reevaluate")
+        return ("enqueued" if d.kind == "enqueued" else "duplicate"), d.detail, slug, logical_path
+
+
+def _nearest_existing_dir(path: str) -> str:
+    """The path itself when it is a directory, else its nearest existing
+    ancestor (bounded by the filesystem root)."""
+    current = Path(path)
+    while not current.is_dir() and current != current.parent:
+        current = current.parent
+    return str(current)
+
+
+def _is_absolute_logical(path: str) -> bool:
+    """True for an absolute filesystem logical path (not inline/ delivered/)."""
+    text = (path or "").replace("\\", "/")
+    return text.startswith("/") and not text.startswith(("inline/", "delivered/"))
+
+
+def _cwd_bucket(cwd: Any) -> str:
+    """Coarse bucket of a hold's working directory for the reply breakdown."""
+    if not isinstance(cwd, str) or not cwd:
+        return "no-cwd"
+    home = str(Path.home())
+    if cwd.rstrip("/") == home:
+        return "home"
+    if cwd.startswith(f"{home}/.agents/workforce"):
+        return "workforce"
+    if cwd.startswith(f"{home}/.hermes"):
+        return "hermes-profile"
+    if cwd.startswith("/tmp"):
+        return "tmp"
+    return "other"
 
 
 def artifact_lib_logical_path(absolute_path: str, project_root: str) -> str:

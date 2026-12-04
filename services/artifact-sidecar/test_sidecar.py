@@ -1305,14 +1305,19 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(d.kind, "held")
 
     def test_file_path_escape_from_repo_held(self):
+        # A file outside EVERY registered repo, written from a registered
+        # cwd: path-first finds no owner, the cwd fallback's containment
+        # check holds it (it never rides the cwd's attribution out of the
+        # repo).
         h = self._harness()
         env = tool_completed_envelope(
-            path=str(h.tmp / "repos" / "other" / "evil.md"),  # claims bb via wd, writes other repo
+            path="/srv/elsewhere/evil.md",
             content="x",
             working_directory=str(h.tmp / "repos" / "bb"),
         )
         [d] = h.sidecar.process(env)
         self.assertEqual(d.kind, "held")
+        self.assertIn("outside the resolved project repo root", h.state.holds()[0]["reason"])
 
     def test_hold_resolve_and_publish(self):
         h = self._harness()
@@ -2761,6 +2766,381 @@ class ActivityRuntimeTests(unittest.TestCase):
         )
         self.assertNotIn("bloodbank.evt.project.activity.recorded", primary.filter_subjects)
 
+
+
+# ---------------------------------------------------------------------------
+# Path-first attribution (Gap 3) and hold re-evaluation (Gap 5)
+# ---------------------------------------------------------------------------
+
+
+class PathFirstAttributionTests(unittest.TestCase):
+    """An absolute file path decides the project, not the agent's cwd."""
+
+    def _git_world(self):
+        # /tmp, not $TMPDIR: see Harness (git identity must not be hijacked).
+        tmp = Path(tempfile.mkdtemp(prefix="artifact-pf-test-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        umb = tmp / "code" / "umb"
+        child = umb / "child"  # a nested, separately enrolled repo
+        (umb / "_bmad-output" / "planning").mkdir(parents=True)
+        child.mkdir(parents=True)
+        for repo in (umb, child):
+            subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "--allow-empty", "-m", "i", "-q"], check=True)
+        stray = umb / "stray"
+        stray.mkdir()
+        subprocess.run(["git", "-C", str(stray), "init", "-q", "-b", "main"], check=True)
+        subprocess.run(["git", "-C", str(stray), "commit", "--allow-empty", "-m", "i", "-q"], check=True)
+        registry = ProjectRegistry.from_payload({
+            "schema_version": 1,
+            "projects": {
+                "umb": {"name": "Umbrella", "slug": "umb", "repo_path": str(umb)},
+                "child": {"name": "Child", "slug": "child", "repo_path": str(child)},
+            },
+            "__registry_status": {"umb": {"status": "ok"}, "child": {"status": "ok"}},
+        })
+        store = artifact_lib.ensure_store_root(tmp / "store")
+        state = SidecarState(tmp / "state.sqlite3")
+        self.addCleanup(state.close)
+        return tmp, umb, child, stray, Sidecar(state=state, store_root=store, registry=registry), state
+
+    def test_doc_for_umbrella_written_from_sibling_cwd_attributes_to_umbrella(self):
+        tmp, umb, child, stray, sidecar, state = self._git_world()
+        env = tool_completed_envelope(
+            path=str(umb / "_bmad-output" / "planning" / "prd.md"),
+            content="prd", working_directory=str(child), delivered=False,
+        )
+        [d] = sidecar.process(env)
+        self.assertEqual(d.kind, "enqueued", d.detail)
+        # Same artifact id a live write from the umbrella cwd would get.
+        self.assertEqual(d.artifact_id, artifact_id_for("umb", "_bmad-output/planning/prd.md"))
+        self.assertEqual(state.holds(), [])
+
+    def test_file_in_enrolled_child_written_from_umbrella_cwd_attributes_to_child(self):
+        tmp, umb, child, stray, sidecar, state = self._git_world()
+        (child / "_bmad-output").mkdir()
+        env = tool_completed_envelope(
+            path=str(child / "_bmad-output" / "s.md"), content="s",
+            working_directory=str(umb),
+        )
+        [d] = sidecar.process(env)
+        self.assertEqual(d.kind, "enqueued", d.detail)
+        self.assertEqual(d.artifact_id, artifact_id_for("child", "_bmad-output/s.md"))
+
+    def test_file_in_foreign_nested_repo_is_held_even_from_umbrella_cwd(self):
+        tmp, umb, child, stray, sidecar, state = self._git_world()
+        env = tool_completed_envelope(
+            path=str(stray / "notes.md"), content="n", working_directory=str(umb),
+        )
+        [d] = sidecar.process(env)
+        self.assertEqual(d.kind, "held")  # identity check runs on the FILE's dir
+        self.assertEqual(len(state.holds()), 1)
+
+    def test_deleted_file_dir_is_identity_checked_through_nearest_ancestor(self):
+        tmp, umb, child, stray, sidecar, state = self._git_world()
+        env = tool_completed_envelope(
+            path=str(umb / "gone-dir" / "x.md"), content="x",
+            working_directory=str(child),
+        )
+        [d] = sidecar.process(env)
+        self.assertEqual(d.kind, "enqueued", d.detail)
+        self.assertEqual(d.artifact_id, artifact_id_for("umb", "gone-dir/x.md"))
+        # ...and a missing dir inside a foreign nested repo is still held.
+        env2 = tool_completed_envelope(
+            path=str(stray / "gone" / "y.md"), content="y", working_directory=str(umb),
+        )
+        [d2] = sidecar.process(env2)
+        self.assertEqual(d2.kind, "held")
+
+    def test_hold_records_basis_producer_and_agent_name(self):
+        tmp, umb, child, stray, sidecar, state = self._git_world()
+        env = turn_completed_envelope(
+            reply_text="x" * 200, working_directory="/nowhere",
+            extra_data={"delivered": True},
+        )
+        env["producer"] = "hermes-agent:penny"
+        sidecar.process(env)
+        [hold] = state.holds()
+        self.assertEqual(hold["basis"], "conversation_reply_delivered")
+        self.assertEqual(hold["producer"], "hermes-agent:penny")
+        self.assertEqual(hold["agent_name"], "penny")
+        self.assertEqual(hold["correlation_id"], env["correlationid"])
+        self.assertEqual(hold["thread_id"], "thr-1")
+
+
+class HoldReevaluateTests(unittest.TestCase):
+    def _world(self):
+        h = Harness()
+        self.addCleanup(h.close)
+        return h
+
+    def _old_file_hold(self, h, name="a.md", body="held body"):
+        """A hold in the PRE-provenance shape (no basis/producer fields)."""
+        env = tool_completed_envelope(
+            path=str(h.tmp / "late" / "docs" / name), content=body,
+            working_directory=str(h.tmp / "late"),
+        )
+        [d] = h.sidecar.process(env)
+        self.assertEqual(d.kind, "held")
+        hold = h.state.holds()[-1]
+        for key in ("basis", "qualification_reason", "producer", "agent_name",
+                    "correlation_id", "cli", "thread_id", "invocation_id"):
+            hold.pop(key, None)
+        hold.pop("resolution", None)
+        h.state._db.execute(
+            "UPDATE holds SET record_json = ? WHERE hold_id = ?",
+            (json.dumps(hold), hold["hold_id"]),
+        )
+        h.state._db.commit()
+        return hold, env
+
+    def _enroll_late(self, h):
+        (h.tmp / "late" / "docs").mkdir(parents=True, exist_ok=True)
+        payload = json.loads(h.registry_path.read_text())
+        payload["projects"]["late"] = {
+            "name": "Late Repo", "slug": "late", "repo_path": str(h.tmp / "late"),
+        }
+        payload["__registry_status"]["late"] = {"status": "ok"}
+        h.sidecar.registry = ProjectRegistry.from_payload(payload)
+
+    def test_dry_run_reports_and_writes_nothing(self):
+        h = self._world()
+        hold, _env = self._old_file_hold(h)
+        self._enroll_late(h)
+        report = h.sidecar.reevaluate_holds(apply=False)
+        self.assertEqual(report["mode"], "dry-run")
+        self.assertEqual(report["outcomes"], {"attributed": 1})
+        self.assertEqual(report["by_slug"], {"late": 1})
+        self.assertEqual(report["by_basis"], {"agent_tool_write": {"attributed": 1}})
+        self.assertEqual(report["items"][0]["logical_path"], "docs/a.md")
+        self.assertEqual(h.drain(), [])
+        self.assertEqual(len(h.state.holds()), 1)  # untouched
+        self.assertEqual(h.state.pending(), [])
+
+    def test_apply_publishes_resolves_and_is_idempotent(self):
+        h = self._world()
+        hold, env = self._old_file_hold(h)
+        self._enroll_late(h)
+        report = h.sidecar.reevaluate_holds(apply=True, bases={"agent_tool_write"})
+        self.assertEqual(report["outcomes"], {"enqueued": 1})
+        [event] = h.drain()
+        validate_envelope(event)
+        self.assertEqual(event["data"]["project"]["slug"], "late")
+        self.assertEqual(event["data"]["origin"]["basis"], "agent_tool_write")
+        self.assertIn("re-evaluated from hold", event["data"]["origin"]["qualification_reason"])
+        # Same artifact id a live write of the same file would have gotten.
+        self.assertEqual(event["data"]["artifact"]["artifact_id"],
+                         artifact_id_for("late", "docs/a.md"))
+        self.assertNotIn("/home", json.dumps(event["data"]))
+        # causation = the source event; correlation stands in (no correlation was recorded).
+        self.assertEqual(event["causationid"], hold["source_event"]["id"])
+        self.assertEqual(h.state.holds(), [])
+        self.assertEqual(json.loads(h.state.hold(hold["hold_id"])["resolution"])["via"], "hold-reevaluate")
+        # Re-run: nothing left; no second event.
+        again = h.sidecar.reevaluate_holds(apply=True)
+        self.assertEqual(again["examined"], 0)
+        self.assertEqual(h.drain(), [])
+
+    def test_apply_after_crash_between_enqueue_and_resolve_closes_without_second_event(self):
+        h = self._world()
+        hold, _env = self._old_file_hold(h)
+        self._enroll_late(h)
+        h.sidecar.reevaluate_holds(apply=True)
+        h.drain()
+        # Simulate the crash window: the hold row was never closed.
+        h.state._db.execute("UPDATE holds SET resolution = NULL WHERE hold_id = ?", (hold["hold_id"],))
+        h.state._db.commit()
+        report = h.sidecar.reevaluate_holds(apply=True)
+        self.assertEqual(report["outcomes"], {"duplicate": 1})
+        self.assertEqual(h.state.holds(), [])
+        self.assertEqual(h.drain(), [])
+
+    def test_still_unattributable_stays_held(self):
+        h = self._world()
+        self._old_file_hold(h)  # 'late' never enrolled
+        report = h.sidecar.reevaluate_holds(apply=True)
+        self.assertEqual(report["outcomes"], {"still_held": 1})
+        self.assertEqual(len(h.state.holds()), 1)
+        self.assertEqual(h.drain(), [])
+
+    def test_limit_and_basis_filter_oldest_first(self):
+        h = self._world()
+        for i in range(3):
+            self._old_file_hold(h, name=f"d{i}.md", body=f"body {i}")
+            # distinct held_at ordering
+            h.state._db.execute(
+                "UPDATE holds SET held_at = ? WHERE hold_id = ?",
+                (f"2026-10-0{i + 1}T00:00:00Z", h.state.holds()[-1]["hold_id"]),
+            )
+            h.state._db.commit()
+        self._enroll_late(h)
+        dry = h.sidecar.reevaluate_holds(apply=False, limit=2)
+        self.assertEqual([i["logical_path"] for i in dry["items"]], ["docs/d0.md", "docs/d1.md"])
+        self.assertTrue(dry["stopped_at_limit"])
+        self.assertEqual(dry["not_examined"], 1)
+        h.sidecar.reevaluate_holds(apply=True, limit=2)
+        self.assertEqual(len(h.state.holds()), 1)
+        self.assertEqual(h.state.holds()[0]["title"], "d2.md")
+        # A basis that matches nothing examines nothing.
+        none = h.sidecar.reevaluate_holds(apply=True, bases={"conversation_reply_delivered"})
+        self.assertEqual(none["examined"], 0)
+        self.assertEqual(len(h.state.holds()), 1)
+
+    def test_reply_holds_are_not_widened_but_reported_by_cwd_and_producer(self):
+        h = self._world()
+        home = str(Path.home())
+        for i, (wd, producer) in enumerate((
+            (home, "hermes-agent:penny"),
+            (f"{home}/.agents/workforce/penny", "hermes-agent:penny"),
+            (home, "hermes-agent:rererere"),
+        )):
+            env = turn_completed_envelope(
+                reply_text=f"status reply number {i} " + "y" * 120,
+                working_directory=wd, thread_id=f"t{i}", extra_data={"delivered": True},
+            )
+            env["producer"] = producer
+            h.sidecar.process(env)
+        self.assertEqual(len(h.state.holds()), 3)
+        report = h.sidecar.reevaluate_holds(apply=True)
+        self.assertEqual(report["outcomes"], {"still_held": 3})
+        reply = report["conversation_reply_delivered"]
+        self.assertEqual(reply["by_cwd_bucket"], {
+            "home": {"still_held": 2}, "workforce": {"still_held": 1},
+        })
+        self.assertEqual({p["key"]: p["count"] for p in reply["by_producer"]},
+                         {"hermes-agent:penny": 2, "hermes-agent:rererere": 1})
+        self.assertEqual(len(h.state.holds()), 3)
+
+    def test_inline_reply_hold_attributes_once_cwd_is_enrolled(self):
+        h = self._world()
+        env = turn_completed_envelope(
+            reply_text="a deliverable reply " + "z" * 120,
+            working_directory=str(h.tmp / "late"), extra_data={"delivered": True},
+        )
+        h.sidecar.process(env)
+        self.assertEqual(len(h.state.holds()), 1)
+        self._enroll_late(h)
+        report = h.sidecar.reevaluate_holds(apply=True)
+        self.assertEqual(report["by_basis"], {"conversation_reply_delivered": {"enqueued": 1}})
+        [event] = h.drain()
+        self.assertEqual(event["data"]["project"]["slug"], "late")
+        self.assertTrue(event["data"]["artifact"]["title"].startswith("reply-"))
+        # New-shape hold carried the live correlation id into the event.
+        self.assertEqual(event["correlationid"], env["correlationid"])
+        self.assertEqual(event["data"]["origin"]["session"]["producer"], "hermes-agent:test")
+
+    def test_denied_location_is_reported_not_published(self):
+        h = self._world()
+        sha, _ = put_blob(h.store, b"cfg")
+        h.state.add_hold(artifact_lib.hold_record(
+            reason="t", source_event_id=str(uuid.uuid4()),
+            source_event_type="bloodbank.agent.tool.completed",
+            source_event_time="2026-10-16T20:11:00Z",
+            working_directory=str(h.tmp / "late"), title="app.md", sha256=sha,
+            bytes_len=3, media_type="text/markdown", ref=f"sha256:{sha}",
+            logical_path=str(h.tmp / "late" / "config" / "app.md"),
+        ))
+        self._enroll_late(h)
+        (h.tmp / "late" / "config").mkdir(parents=True)
+        report = h.sidecar.reevaluate_holds(apply=True)
+        self.assertEqual(report["outcomes"], {"denied": 1})
+        self.assertEqual(h.drain(), [])
+        self.assertEqual(len(h.state.holds()), 1)
+
+
+class PublishResolutionNormalisationTests(unittest.TestCase):
+    """--hold-publish must build the same artifact_id a live write would."""
+
+    def _world(self):
+        h = Harness()
+        self.addCleanup(h.close)
+        return h
+
+    def test_absolute_logical_path_becomes_project_relative(self):
+        h = self._world()
+        path = h.tmp / "repos" / "bb" / "docs" / "n.md"
+        # Path-first attributes this write live; craft the pre-fix hold (a
+        # distinct source event) as the old cwd-first rule would have left it.
+        sha, _ = put_blob(h.store, b"held body")
+        h.state.add_hold(artifact_lib.hold_record(
+            reason="legacy", source_event_id=str(uuid.uuid4()),
+            source_event_type="bloodbank.agent.tool.completed",
+            source_event_time="2026-10-16T20:11:00Z", working_directory=None,
+            title="n.md", sha256=sha, bytes_len=9, media_type="text/markdown",
+            ref=f"sha256:{sha}", logical_path=str(path),
+        ))
+        [hold] = h.state.holds()
+        self.assertTrue(h.state.resolve_hold(hold["hold_id"], "bb"))
+        out = h.sidecar.publish_resolution(hold["hold_id"])
+        self.assertEqual(out.kind, "enqueued", out.detail)
+        self.assertEqual(out.artifact_id, artifact_id_for("bb", "docs/n.md"))
+        # A file under no root at all keeps the operator's decision under a
+        # synthetic held/ path, never the absolute workstation path.
+        lost = artifact_lib.hold_record(
+            reason="legacy", source_event_id=str(uuid.uuid4()),
+            source_event_type="bloodbank.agent.tool.completed",
+            source_event_time="2026-10-16T20:11:00Z", working_directory=None,
+            title="z.md", sha256=sha, bytes_len=9, media_type="text/markdown",
+            ref=f"sha256:{sha}", logical_path="/nowhere/z.md",
+        )
+        h.state.add_hold(lost)
+        h.state.resolve_hold(lost["hold_id"], "bb")
+        out2 = h.sidecar.publish_resolution(lost["hold_id"])
+        self.assertEqual(out2.artifact_id, artifact_id_for("bb", f"held/{lost['hold_id'][:16]}"))
+        [event, _event2] = h.drain()
+        self.assertEqual(event["data"]["origin"]["basis"], "operator_resolution")
+        validate_envelope(event)
+
+    def test_operator_mapped_deleted_repo_uses_working_directory_relative_path(self):
+        h = self._world()
+        gone = h.tmp / "deleted-checkout"
+        env = tool_completed_envelope(
+            path=str(gone / "_bmad-output" / "e.md"), content="epic body",
+            working_directory=str(gone),
+        )
+        [d] = h.sidecar.process(env)
+        self.assertEqual(d.kind, "held")
+        [hold] = h.state.holds()
+        h.state.resolve_hold(hold["hold_id"], "bb")
+        out = h.sidecar.publish_resolution(hold["hold_id"])
+        self.assertEqual(out.kind, "enqueued", out.detail)
+        self.assertEqual(out.artifact_id, artifact_id_for("bb", "_bmad-output/e.md"))
+
+    def test_resolution_carries_producer_and_correlation(self):
+        h = self._world()
+        env = turn_completed_envelope(
+            reply_text="reply to hold " + "q" * 120, working_directory="/nowhere",
+            extra_data={"delivered": True},
+        )
+        h.sidecar.process(env)
+        [hold] = h.state.holds()
+        h.state.resolve_hold(hold["hold_id"], "bb")
+        out = h.sidecar.publish_resolution(hold["hold_id"])
+        self.assertEqual(out.kind, "enqueued", out.detail)
+        [event] = h.drain()
+        self.assertEqual(event["correlationid"], env["correlationid"])
+        self.assertEqual(event["data"]["origin"]["session"]["producer"], "hermes-agent:test")
+
+    def test_denied_path_is_not_published_on_resolution(self):
+        h = self._world()
+        gone = h.tmp / "elsewhere"
+        env = tool_completed_envelope(
+            path=str(gone / "secrets" / "k.md"), content="k", working_directory=str(gone),
+        )
+        h.sidecar.process(env)
+        # the live pre-check refuses 'secrets/' relative to wd, so craft the hold directly
+        sha, _ = put_blob(h.store, b"k")
+        h.state.add_hold(artifact_lib.hold_record(
+            reason="t", source_event_id=str(uuid.uuid4()), source_event_type="bloodbank.agent.tool.completed",
+            source_event_time="2026-10-16T20:11:00Z", working_directory=str(gone), title="k.md",
+            sha256=sha, bytes_len=1, media_type="text/markdown", ref=f"sha256:{sha}",
+            logical_path=str(gone / "secrets" / "k.md"),
+        ))
+        [hold] = h.state.holds()
+        h.state.resolve_hold(hold["hold_id"], "bb")
+        out = h.sidecar.publish_resolution(hold["hold_id"])
+        self.assertEqual(out.kind, "skipped", out.detail)
+        self.assertEqual(h.drain(), [])
 
 
 if __name__ == "__main__":

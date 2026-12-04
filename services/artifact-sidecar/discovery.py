@@ -835,6 +835,9 @@ def hold_record_from(
     """Hold record for an unattributable candidate, keeping provenance."""
     from artifact_lib import hold_record
 
+    data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
+    actor = envelope.get("actor") if isinstance(envelope.get("actor"), dict) else {}
+    producer = envelope.get("producer") if isinstance(envelope.get("producer"), str) else None
     return hold_record(
         reason=reason,
         source_event_id=str(envelope.get("id")),
@@ -847,7 +850,41 @@ def hold_record_from(
         media_type=candidate.capture.media_type,
         ref=ref,
         logical_path=candidate.capture.logical_path,
+        provenance={
+            "basis": candidate.basis,
+            "qualification_reason": candidate.qualification_reason,
+            "producer": producer,
+            "agent_name": agent_name_from(envelope),
+            "correlation_id": envelope.get("correlationid") or None,
+            "cli": actor.get("cli") if isinstance(actor.get("cli"), str) else None,
+            "thread_id": data.get("thread_id") if isinstance(data.get("thread_id"), str) and data.get("thread_id") else None,
+            "invocation_id": data.get("invocation_id") if isinstance(data.get("invocation_id"), str) and data.get("invocation_id") else None,
+        },
     )
+
+
+def agent_name_from(envelope: dict[str, Any]) -> str | None:
+    """Best-effort agent name of the source event's producer.
+
+    Hermes producers are `hermes-agent:<profile>` (profile == agent name); a
+    producer that already is a bare agent name (`penny`, `33god-pm`) is used
+    as is; data.agent_name / data.agent win when a producer stamps them.
+    Generic CLI producers (claude-code, codex-cli) carry no agent name.
+    """
+    data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
+    for key in ("agent_name", "agent"):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            return value[:120]
+    producer = envelope.get("producer")
+    if not isinstance(producer, str) or not producer:
+        return None
+    if ":" in producer:
+        tail = producer.split(":", 1)[1].strip()
+        return tail[:120] or None
+    if producer in {"claude-code", "codex-cli", "opencode", "gemini-cli", "kimi-cli", "copilot-cli", "antigravity"}:
+        return None
+    return producer[:120]
 
 
 __all__ = [
@@ -858,6 +895,7 @@ __all__ = [
     "Capture",
     "WRITE_TOOL_NAMES",
     "explicit_delivery_marker",
+    "agent_name_from",
     "from_activity_recorded",
     "from_tool_completed",
     "from_turn_completed",
