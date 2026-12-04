@@ -1,0 +1,266 @@
+{
+  "policies": {
+    "artcraft-full": {
+      "Statement": [
+        {
+          "Action": [
+            "s3:*"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::artcraft-private/*",
+            "arn:aws:s3:::artcraft-public",
+            "arn:aws:s3:::artcraft-public/*",
+            "arn:aws:s3:::artcraft-gc",
+            "arn:aws:s3:::artcraft-gc/*",
+            "arn:aws:s3:::artcraft-private"
+          ]
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "consoleAdmin": {
+      "Statement": [
+        {
+          "Action": [
+            "admin:*"
+          ],
+          "Effect": "Allow"
+        },
+        {
+          "Action": [
+            "kms:*"
+          ],
+          "Effect": "Allow"
+        },
+        {
+          "Action": [
+            "s3:*"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::*"
+          ]
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "damian-upload": {
+      "Statement": [
+        {
+          "Action": [
+            "s3:GetBucketLocation",
+            "s3:ListBucket"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::jim-brennan"
+          ]
+        },
+        {
+          "Action": [
+            "s3:DeleteObject",
+            "s3:GetObject",
+            "s3:PutObject"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::jim-brennan/frank-audio/*"
+          ]
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "diagnostics": {
+      "Statement": [
+        {
+          "Action": [
+            "admin:TopLocksInfo",
+            "admin:OBDInfo",
+            "admin:BandwidthMonitor",
+            "admin:Prometheus",
+            "admin:Profiling",
+            "admin:ServerTrace",
+            "admin:ConsoleLog",
+            "admin:ServerInfo"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::*"
+          ]
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "excalidraw-rw": {
+      "Statement": [
+        {
+          "Action": [
+            "s3:GetBucketLocation",
+            "s3:ListBucket"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::excalidraw"
+          ]
+        },
+        {
+          "Action": [
+            "s3:GetObject",
+            "s3:PutObject"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::excalidraw/*"
+          ]
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "mobile-deploy-hub-builds": {
+      "Statement": [
+        {
+          "Action": [
+            "s3:ListBucket"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::builds"
+          ]
+        },
+        {
+          "Action": [
+            "s3:DeleteObject",
+            "s3:GetObject",
+            "s3:PutObject"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::builds/*"
+          ]
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "readonly": {
+      "Statement": [
+        {
+          "Action": [
+            "s3:GetBucketLocation",
+            "s3:GetObject"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::*"
+          ]
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "readwrite": {
+      "Statement": [
+        {
+          "Action": [
+            "s3:*"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::*"
+          ]
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "secret-store-backups-rw": {
+      "Statement": [
+        {
+          "Action": [
+            "s3:GetBucketLocation",
+            "s3:ListBucket",
+            "s3:ListBucketMultipartUploads"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::secret-store-backups"
+          ]
+        },
+        {
+          "Action": [
+            "s3:ListMultipartUploadParts",
+            "s3:PutObject",
+            "s3:AbortMultipartUpload",
+            "s3:DeleteObject",
+            "s3:GetObject"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::secret-store-backups/*"
+          ]
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "writeonly": {
+      "Statement": [
+        {
+          "Action": [
+            "s3:PutObject"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::*"
+          ]
+        }
+      ],
+      "Version": "2012-10-17"
+    }
+  },
+  "projects_anonymous_policy": {
+    "Statement": [
+      {
+        "Action": [
+          "s3:GetObject"
+        ],
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "*"
+          ]
+        },
+        "Resource": [
+          "arn:aws:s3:::projects/*"
+        ],
+        "Sid": "PublicArtifactReadOnly"
+      }
+    ],
+    "Version": "2012-10-17"
+  },
+  "taken_for": "story 1.4, before creating user artifact-service",
+  "users": [
+    {
+      "accessKey": "artcraft",
+      "policyName": "artcraft-full",
+      "userStatus": "enabled"
+    },
+    {
+      "accessKey": "damian",
+      "policyName": "damian-upload",
+      "userStatus": "enabled"
+    },
+    {
+      "accessKey": "excalidraw",
+      "policyName": "excalidraw-rw",
+      "userStatus": "enabled"
+    },
+    {
+      "accessKey": "mobile-deploy-hub",
+      "policyName": "mobile-deploy-hub-builds",
+      "userStatus": "enabled"
+    },
+    {
+      "accessKey": "secret-store-backup",
+      "policyName": "secret-store-backups-rw",
+      "userStatus": "enabled"
+    }
+  ]
+}

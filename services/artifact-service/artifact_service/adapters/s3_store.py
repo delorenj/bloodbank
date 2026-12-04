@@ -1,0 +1,129 @@
+"""S3 (MinIO) ``Store`` adapter (story 1.4). The only module that imports boto3, and only lazily.
+
+Each pipeline *host* maps to a bucket (``minio-projects`` -> ``projects``). The adapter writes
+the materialized bytes verbatim with ``Content-Type`` and ``Cache-Control``; it adds no BOM
+(boto3 can carry ``charset`` in Content-Type, unlike ``mc --attr``, so the stored sha256 equals
+the sent one). A host with no bucket entry is a permanent ``Refusal`` (``host_unavailable``):
+retrying a write the credential can never make would burn every delivery.
+
+Credentials come from the environment (resolved by ``op run`` from ``op://`` refs) and live only
+in the boto3 client; they are never put in ``Settings``, logs or errors.
+"""
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from ..pipeline import Refusal
+
+__all__ = [
+    "ACCESS_KEY_ENV",
+    "BUCKETS",
+    "CACHE_CONTROL",
+    "DEFAULT_ENDPOINT",
+    "ENDPOINT_ENV",
+    "SECRET_KEY_ENV",
+    "S3Store",
+    "StorageConfigError",
+    "make_client",
+]
+
+ACCESS_KEY_ENV = "ARTIFACT_SERVICE_S3_ACCESS_KEY"
+SECRET_KEY_ENV = "ARTIFACT_SERVICE_S3_SECRET_KEY"
+ENDPOINT_ENV = "ARTIFACT_SERVICE_S3_ENDPOINT"
+DEFAULT_ENDPOINT = "https://s3.delo.sh"
+
+# Same value as publish.py's CACHE_CONTROL: no-transform stops Cloudflare rewriting HTML.
+CACHE_CONTROL = "no-cache, no-transform"
+
+# Host -> bucket. Share joins in story 2.3 as one entry here plus a grant on the credential.
+BUCKETS: dict[str, str] = {"minio-projects": "projects"}
+
+
+class StorageConfigError(Exception):
+    """Real storage is not configured (missing credentials, boto3 not installed). Permanent."""
+
+
+class S3Store:
+    """``Store`` port over an S3 client (boto3 in production, a fake in tests)."""
+
+    def __init__(self, client: Any, buckets: Mapping[str, str] | None = None) -> None:
+        self._client = client
+        self._buckets = dict(BUCKETS if buckets is None else buckets)
+
+    def _bucket(self, host: str) -> str:
+        try:
+            return self._buckets[host]
+        except KeyError:
+            raise Refusal("host_unavailable", f"storage for host {host!r} is not available") from None
+
+    def put(self, host: str, key: str, data: bytes, content_type: str) -> None:
+        self._client.put_object(
+            Bucket=self._bucket(host),
+            Key=key,
+            Body=bytes(data),
+            ContentType=content_type,
+            CacheControl=CACHE_CONTROL,
+        )
+
+    def list_keys(self, host: str, prefix: str) -> list[str]:
+        bucket = self._bucket(host)
+        keys: list[str] = []
+        token: str | None = None
+        while True:
+            args: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
+            if token:
+                args["ContinuationToken"] = token
+            page = self._client.list_objects_v2(**args)
+            keys.extend(item["Key"] for item in page.get("Contents") or [])
+            if not page.get("IsTruncated"):
+                return sorted(keys)
+            token = page.get("NextContinuationToken")
+            if not token:
+                return sorted(keys)
+
+    def delete(self, host: str, key: str) -> None:
+        self._client.delete_object(Bucket=self._bucket(host), Key=key)
+
+
+def make_client(env: Mapping[str, str], endpoint: str | None = None) -> Any:
+    """A boto3 S3 client from the environment. Credentials are checked first, so a missing one
+    fails before boto3 is imported. ``endpoint`` (from ``Settings.s3_endpoint``) wins over the env."""
+    access = (env.get(ACCESS_KEY_ENV) or "").strip()
+    secret = (env.get(SECRET_KEY_ENV) or "").strip()
+    if not access or not secret:
+        raise StorageConfigError(
+            f"real storage needs {ACCESS_KEY_ENV} and {SECRET_KEY_ENV} "
+            "(op:// refs in ops/systemd/artifact-service/artifact-service.env.op, resolved by `op run`); "
+            "or run with --fake-storage"
+        )
+    try:
+        import boto3  # noqa: PLC0415  (lazy: tests and --status never need it)
+        from botocore.config import Config  # noqa: PLC0415
+    except ImportError as exc:
+        raise StorageConfigError(f"boto3 is not installed ({exc.name})") from None
+    endpoint = (endpoint or env.get(ENDPOINT_ENV) or "").strip() or DEFAULT_ENDPOINT
+    config = Config(
+        signature_version="s3v4",
+        s3={"addressing_style": "path"},
+        retries={"max_attempts": 3, "mode": "standard"},
+        connect_timeout=5,
+        read_timeout=30,
+        request_checksum_calculation="when_required",
+    )
+    client = boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=access,
+        aws_secret_access_key=secret,
+        region_name="us-east-1",
+        config=config,
+    )
+    # boto3 sends `Expect: 100-continue` on PutObject. Behind Cloudflare a DENIED put never gets
+    # its 100 or its 403, so the call hung until the read timeout, three times over. Without the
+    # header an AccessDenied comes back at once (the story 1.4 scope proof found this).
+    client.meta.events.register("before-send.s3.PutObject", _drop_expect_header)
+    return client
+
+
+def _drop_expect_header(request: Any, **_: Any) -> None:
+    request.headers.pop("Expect", None)

@@ -1,0 +1,95 @@
+{
+  "access_key_differs_from_admin_alias": true,
+  "admin_alias_access_key": "delorenj",
+  "policy": {
+    "document": {
+      "Statement": [
+        {
+          "Action": [
+            "s3:GetBucketLocation",
+            "s3:ListBucket"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::projects"
+          ],
+          "Sid": "ArtifactServiceListProjects"
+        },
+        {
+          "Action": [
+            "s3:DeleteObject",
+            "s3:PutObject"
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:s3:::projects/*"
+          ],
+          "Sid": "ArtifactServiceWriteProjects"
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "equals_committed_file": true,
+    "name": "artifact-service-projects-rw"
+  },
+  "projects_anonymous_policy": {
+    "Statement": [
+      {
+        "Action": [
+          "s3:GetObject"
+        ],
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "*"
+          ]
+        },
+        "Resource": [
+          "arn:aws:s3:::projects/*"
+        ],
+        "Sid": "PublicArtifactReadOnly"
+      }
+    ],
+    "Version": "2012-10-17"
+  },
+  "taken_for": "story 1.4, after creating user artifact-service",
+  "user": {
+    "accessKey": "artifact-service",
+    "memberOf": null,
+    "policyName": "artifact-service-projects-rw",
+    "userStatus": "enabled"
+  },
+  "users": [
+    {
+      "accessKey": "artcraft",
+      "policyName": "artcraft-full",
+      "userStatus": "enabled"
+    },
+    {
+      "accessKey": "artifact-service",
+      "policyName": "artifact-service-projects-rw",
+      "userStatus": "enabled"
+    },
+    {
+      "accessKey": "damian",
+      "policyName": "damian-upload",
+      "userStatus": "enabled"
+    },
+    {
+      "accessKey": "excalidraw",
+      "policyName": "excalidraw-rw",
+      "userStatus": "enabled"
+    },
+    {
+      "accessKey": "mobile-deploy-hub",
+      "policyName": "mobile-deploy-hub-builds",
+      "userStatus": "enabled"
+    },
+    {
+      "accessKey": "secret-store-backup",
+      "policyName": "secret-store-backups-rw",
+      "userStatus": "enabled"
+    }
+  ],
+  "vault_item": "MinIO projects writer (artifact-service) pu2opum6bnvhqln5d3ucgjjbva"
+}

@@ -1,20 +1,23 @@
-# bloodbank-artifact-service systemd --user unit TEMPLATE (I-16, story 1.3).
+# bloodbank-artifact-service systemd --user unit TEMPLATE (I-16, stories 1.3 and 1.4).
 #
-# NOT INSTALLED and NOT ENABLED by the repo. Until story 1.4 (real MinIO) the runtime refuses
-# to start without the fake-storage flag, so this template starts nothing on its own. For a
-# live bus proof, install it and add a throwaway drop-in, then remove both afterwards:
+# NOT INSTALLED and NOT ENABLED by the repo. It runs REAL storage by default: `op run` resolves
+# the two ARTIFACT_SERVICE_S3_* refs in the env file (MinIO user artifact-service, write on
+# `projects` only) and the runtime stores to MinIO. Without those credentials it exits 2.
+# The in-memory fake is an optional throwaway drop-in for a bus-only proof; remove it afterwards:
 #
 #   cp bloodbank-artifact-service.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user start bloodbank-artifact-service        # start, never `enable`
+#   ... probe: python3 ops/live/artifact-service-store-proof.py ...
+#   systemctl --user stop bloodbank-artifact-service
+#
+# Optional fake storage (no MinIO, own sqlite): add a drop-in before starting.
 #   mkdir -p ~/.config/systemd/user/bloodbank-artifact-service.service.d
 #   printf '[Service]\nEnvironment=ARTIFACT_SERVICE_FAKE_STORAGE=1\n' \
 #     > ~/.config/systemd/user/bloodbank-artifact-service.service.d/fake-storage.conf
-#   systemctl --user daemon-reload
-#   systemctl --user start bloodbank-artifact-service        # start, never `enable`
-#   ... probe: python3 ops/live/artifact-service-command-probe.py ...
-#   systemctl --user stop bloodbank-artifact-service
-#   rm -r ~/.config/systemd/user/bloodbank-artifact-service.service.d
+#   ... then rm -r ~/.config/systemd/user/bloodbank-artifact-service.service.d
 #
-# Interpreter: the mise python below needs nats-py and jsonschema (the arch spine pins both).
+# Interpreter: the mise python below needs nats-py, boto3 and jsonschema (the arch spine pins them).
 # The env file holds only settings and op:// refs (AD-19); `op` is op-router, never /usr/bin/op.
 [Unit]
 Description=Bloodbank artifact-service (artifact.create command consumer)
@@ -25,9 +28,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/code/33GOD/bloodbank/services/artifact-service
-ExecStart=%h/.local/bin/op run --env-file=%h/code/33GOD/bloodbank/ops/systemd/artifact-service/artifact-service.env.op -- %h/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m artifact_service run
+# --no-masking: the access key id is the service's readable name (`artifact-service`); without it op
+# blanks that word out of the runtime's own log lines. The runtime never logs env or secrets (AD-19).
+ExecStart=%h/.local/bin/op run --no-masking --env-file=%h/code/33GOD/bloodbank/ops/systemd/artifact-service/artifact-service.env.op -- %h/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m artifact_service run
 Restart=on-failure
-# 2: no fake-storage flag before story 1.4; 3: another durable overlaps our filter. Both are
+# 2: S3 credentials missing (storage not configured); 3: another durable overlaps our filter. Both are
 # permanent, so a restart every 5 s would only loop.
 RestartPreventExitStatus=2 3
 RestartSec=5

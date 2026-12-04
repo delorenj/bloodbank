@@ -61,3 +61,11 @@ source_spec: `spec-1-3-bus-runtime-and-retention.md`
 severity: low
 reason: Pre-existing CI scope (CI runs the attention tests only). The artifact-service suite is gated by .bmad-loop/policy.toml [verify] but a normal push to main never runs it.
 status: open
+
+### DW-9: The unit template restarts every 5 s forever when `op run` itself fails (op-router down, a ref that no longer resolves), because that exit is not covered by RestartPreventExitStatus and there is no
+origin: spec-deferred 8752512a8248
+location: ops/systemd/artifact-service/bloodbank-artifact-service.service
+source_spec: `spec-1-4-inline-store-to-minio.md`
+severity: low
+reason: Pre-existing: `op run` wrapped ExecStart since story 1.3. Story 1.4 adds the first real op:// refs, so a resolve failure is now possible. RestartSec=5 against the default StartLimitIntervalSec=10s / Burst=5 never trips the start limit, so the loop is unbounded and polls op-router every 5 s. The unit is not installed yet, so nothing loops today. Settle it when story 1.7 installs the unit: add StartLimitIntervalSec/StartLimitBurst (or a longer RestartSec), and check how op-router reports a failed resolve.
+status: open

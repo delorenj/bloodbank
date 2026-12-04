@@ -1,0 +1,12 @@
+{
+  "dead_letters": 0,
+  "exists": true,
+  "ledger": {
+    "published": 4,
+    "superseded": 2
+  },
+  "locations": 1,
+  "outbox_pending": 0,
+  "outbox_published": 4,
+  "path": "/home/delorenj/.local/state/artifact-service/state.sqlite3"
+}

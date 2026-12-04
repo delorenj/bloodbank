@@ -1,0 +1,66 @@
+A: two files, non-ASCII html + css
+  sent command_id=9587b45a-c884-4e86-9570-74d775334b59 key=12dd96f9-7ce8-5ba5-99d5-a0e0faf69601 stream_seq=611404
+ok   A: terminal reply arrived
+  reply state=published id=cc001745-1129-4ce2-9c90-d134105cddb2
+ok   A: state published
+ok   A: reply causationid == command_id
+  GET index.html status=200 sha256=79943c2554cd1d122215498c171dbb787320b65cf938ede39afe98d0b162edd7
+ok   index.html: anonymous GET 200
+ok   index.html: sha256 == sent bytes
+ok   index.html: no BOM
+ok   index.html: Content-Type text/html; charset=utf-8
+ok   index.html: Cache-Control no-cache, no-transform
+  GET assets/style.css status=200 sha256=f1cc82b6c10627bdc60ec071d6159d48fb587dedad7a1b66710fdd604a9b3677
+ok   assets/style.css: anonymous GET 200
+ok   assets/style.css: sha256 == sent bytes
+ok   assets/style.css: no BOM
+ok   assets/style.css: Content-Type text/css; charset=utf-8
+ok   assets/style.css: Cache-Control no-cache, no-transform
+ok   reply carries event_ids[0]
+  fact id 12dd96f9-7ce8-5ba5-99d5-a0e0faf69601
+ok   fact id == idempotency_key
+ok   fact is in Candystore
+ok   fact producer artifact-service
+ok   fact service artifact-service
+ok   fact basis artifact_service
+ok   fact causationid == command_id
+A2: one file, newer requested_at (fewer files)
+  sent command_id=f1fc1f75-72db-4dd0-8091-2d5e089315da key=b1d4e070-b1b3-52e8-a682-9d45e25eb1db stream_seq=611406
+ok   A2: terminal reply arrived
+  reply state=published id=30080de5-87d4-43ff-8d31-2ed23eb28f5f
+ok   A2: state published
+  GET index.html status=200 sha256=ab170cd663312920d6a950a8bc910fe41a9d23d984ed74bf77cd6c4bfcea00a4
+ok   index.html: anonymous GET 200
+ok   index.html: sha256 == sent bytes
+ok   index.html: no BOM
+ok   index.html: Content-Type text/html; charset=utf-8
+ok   index.html: Cache-Control no-cache, no-transform
+  GET assets/style.css status=404
+ok   A2: stale assets/style.css is gone (404)
+ok   reply carries event_ids[0]
+  fact id b1d4e070-b1b3-52e8-a682-9d45e25eb1db
+ok   fact id == idempotency_key
+ok   fact is in Candystore
+ok   fact producer artifact-service
+ok   fact service artifact-service
+ok   fact basis artifact_service
+ok   fact causationid == command_id
+B: late resend (older requested_at, Bb-Resend: 1, other bytes)
+  sent command_id=bf2e5c92-e665-4d5a-8829-41f483be646d key=bb9ad6a4-4bfb-501c-bccb-04dd9ae7b4d5 stream_seq=611408
+ok   B: terminal reply arrived
+  reply state=superseded id=838b786a-dc9f-4820-bec7-950ae5f5efe5
+ok   B: state superseded
+ok   B: no event_ids on a superseded reply
+  GET index.html status=200 sha256=ab170cd663312920d6a950a8bc910fe41a9d23d984ed74bf77cd6c4bfcea00a4
+ok   index.html: anonymous GET 200
+ok   index.html: sha256 == sent bytes
+ok   index.html: no BOM
+ok   index.html: Content-Type text/html; charset=utf-8
+ok   index.html: Cache-Control no-cache, no-transform
+ok   B: stale assets/style.css still 404
+scope:
+ok   access key differs from the delo alias
+  put to share refused: AccessDenied
+ok   put to share is denied
+
+46/46 checks ok

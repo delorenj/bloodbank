@@ -1,10 +1,11 @@
 """``python3 -m artifact_service run | --status | --dead-letters`` (stdlib only until ``run``).
 
-``run`` needs real storage, which arrives in story 1.4; until then it runs only against the
-in-memory fake, behind ``--fake-storage`` / ``ARTIFACT_SERVICE_FAKE_STORAGE=1``, on its own sqlite.
+``run`` stores to MinIO (story 1.4) with credentials from ``ARTIFACT_SERVICE_S3_ACCESS_KEY`` /
+``ARTIFACT_SERVICE_S3_SECRET_KEY`` (``op run`` resolves them from ``op://`` refs). The in-memory
+fake stays behind ``--fake-storage`` / ``ARTIFACT_SERVICE_FAKE_STORAGE=1``, on its own sqlite.
 
 Exit codes of ``run``: 0 clean stop; 1 transient failure (restartable: NATS down, fetch gave up,
-consumer update failed); 2 refused to start without the fake-storage flag (permanent); 3 another
+consumer update failed); 2 storage not configured: S3 credentials missing (permanent); 3 another
 durable's filter overlaps ours (permanent). The unit sets ``RestartPreventExitStatus=2 3``.
 """
 from __future__ import annotations
@@ -61,13 +62,15 @@ def _report(settings: Settings, args: argparse.Namespace) -> int:
 
 
 def _run(settings: Settings) -> int:
+    from .adapters import s3_store  # boto3-free until make_client has checked the credentials
+
+    client = None
     if not settings.fake_storage:
-        print(
-            "artifact-service: real storage arrives in story 1.4; "
-            "run with --fake-storage (or ARTIFACT_SERVICE_FAKE_STORAGE=1) until then",
-            file=sys.stderr,
-        )
-        return 2
+        try:
+            client = s3_store.make_client(os.environ, endpoint=settings.s3_endpoint)
+        except s3_store.StorageConfigError as exc:
+            print(f"artifact-service: storage not configured: {exc}", file=sys.stderr)
+            return 2
     logging.basicConfig(
         level=_log_level(),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -76,9 +79,16 @@ def _run(settings: Settings) -> int:
     from .fake_storage import AllowAllPolicy, MemoryStore, MemoryVerifier
     from .runtime import RuntimeRefused
 
-    store = MemoryStore()
+    if client is None:
+        store = MemoryStore()
+        verifier = MemoryVerifier(store)
+    else:
+        from .adapters.https_verify import HttpsVerifier
+
+        store = s3_store.S3Store(client)
+        verifier = HttpsVerifier(settings.public_base)
     ledger = ledger_mod.Ledger(settings.resolved_state_path())
-    runtime = Runtime(settings, ledger, store, MemoryVerifier(store), AllowAllPolicy())
+    runtime = Runtime(settings, ledger, store, verifier, AllowAllPolicy())
     try:
         return asyncio.run(runtime.run())
     except RuntimeRefused as exc:

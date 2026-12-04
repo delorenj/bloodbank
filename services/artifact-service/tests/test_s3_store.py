@@ -1,0 +1,412 @@
+"""S3Store over a fake S3 client: headers, bytes, keys, pagination, and pipeline runs (story 1.4).
+
+boto3 is never imported here: the client is a fake, and the anonymous verifier reads the same
+fake through an injected opener, so the host/bucket/URL mapping is exercised end to end.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+
+import pytest
+
+from artifact_service.adapters import s3_store
+from artifact_service.adapters.https_verify import HttpsVerifier
+from artifact_service.adapters.s3_store import (
+    BUCKETS,
+    CACHE_CONTROL,
+    S3Store,
+    StorageConfigError,
+    make_client,
+)
+from artifact_service.ledger import Ledger
+from artifact_service.pipeline import MAX_DELIVER, Pipeline, Ports, Refusal
+from conftest import (
+    PUBLIC,
+    ROOT,
+    T0,
+    FakeBus,
+    FakeDelivery,
+    FakePolicy,
+    assert_wire_valid,
+    make_command,
+    manifest_keys,
+    raw_bytes,
+)
+
+NON_ASCII = {
+    "index.html": "<!doctype html><meta charset=utf-8><title>Café</title><p>naïve — 日本語</p>\n",
+    "assets/style.css": "body::after{content:'✓'}\n",
+}
+
+
+class FakeS3:
+    """The boto3 calls S3Store makes, with S3's 1000-key paging."""
+
+    def __init__(self, page_size: int = 1000) -> None:
+        self.objects: dict[tuple[str, str], dict] = {}
+        self.page_size = page_size
+        self.calls: list[str] = []
+        self.fail_put: Exception | None = None
+        self.fail_delete: Exception | None = None
+
+    def put_object(self, **kw):
+        self.calls.append("put")
+        if self.fail_put is not None:
+            raise self.fail_put
+        assert set(kw) == {"Bucket", "Key", "Body", "ContentType", "CacheControl"}
+        self.objects[(kw["Bucket"], kw["Key"])] = {
+            "Body": bytes(kw["Body"]),
+            "ContentType": kw["ContentType"],
+            "CacheControl": kw["CacheControl"],
+        }
+
+    def list_objects_v2(self, **kw):
+        self.calls.append("list")
+        keys = sorted(k for (b, k) in self.objects if b == kw["Bucket"] and k.startswith(kw["Prefix"]))
+        start = int(kw["ContinuationToken"]) if "ContinuationToken" in kw else 0
+        page = keys[start : start + self.page_size]
+        out: dict = {"Contents": [{"Key": k} for k in page], "IsTruncated": start + self.page_size < len(keys)}
+        if out["IsTruncated"]:
+            out["NextContinuationToken"] = str(start + self.page_size)
+        return out
+
+    def delete_object(self, **kw):
+        self.calls.append("delete")
+        if self.fail_delete is not None:
+            raise self.fail_delete
+        self.objects.pop((kw["Bucket"], kw["Key"]), None)
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, body: bytes, status: int = 200) -> None:
+        super().__init__(body)
+        self.status = status
+
+
+class Opener:
+    """Serves GETs from a FakeS3 by URL (anonymous: records the request headers it saw)."""
+
+    def __init__(self, s3: FakeS3, base: str = PUBLIC) -> None:
+        self.s3 = s3
+        self.base = base
+        self.requests: list = []
+        self.corrupt = False
+        self.raises: Exception | None = None
+        self.status: int | None = None
+
+    def __call__(self, request, timeout=None):
+        self.requests.append(request)
+        if self.raises is not None:
+            raise self.raises
+        assert request.get_method() == "GET"
+        path = urllib.parse.unquote(request.full_url[len(self.base) + 1 :])
+        bucket, _, key = path.partition("/")
+        if self.status is not None:
+            raise urllib.error.HTTPError(request.full_url, self.status, "x", {}, None)
+        found = self.s3.objects.get((bucket, key))
+        if found is None:
+            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+        return FakeResponse(b"corrupt" if self.corrupt else found["Body"])
+
+
+class S3Rig:
+    def __init__(self, tmp_path):
+        self.s3 = FakeS3()
+        self.opener = Opener(self.s3)
+        self.store = S3Store(self.s3)
+        self.verifier = HttpsVerifier(PUBLIC, opener=self.opener)
+        self.bus = FakeBus()
+        self.ledger = Ledger(tmp_path / "state" / "state.sqlite3")
+        ports = Ports(
+            store=self.store, verifier=self.verifier, bus=self.bus, policy=FakePolicy(), clock=lambda: T0
+        )
+        self.pipeline = Pipeline(self.ledger, ports, public_base=PUBLIC)
+
+    def deliver(self, env, n=1, headers=None):
+        delivery = FakeDelivery(env, n, headers)
+        return self.pipeline.handle(delivery), delivery
+
+    def keys(self):
+        return sorted(k for (_, k) in self.s3.objects)
+
+
+@pytest.fixture
+def s3rig(tmp_path):
+    rig = S3Rig(tmp_path)
+    yield rig
+    rig.ledger.close()
+
+
+# ---------------------------------------------------------------- store
+
+
+def test_put_writes_bytes_verbatim_with_headers():
+    s3 = FakeS3()
+    store = S3Store(s3)
+    html = NON_ASCII["index.html"].encode("utf-8")
+    store.put("minio-projects", "bloodbank/2026-12-04/page/index.html", html, "text/html; charset=utf-8")
+    store.put("minio-projects", "bloodbank/2026-12-04/page/logo.png", b"\x89PNG\x00\xff", "image/png")
+    page = s3.objects[("projects", "bloodbank/2026-12-04/page/index.html")]
+    assert page["Body"] == html and not page["Body"].startswith(b"\xef\xbb\xbf")
+    assert page["ContentType"] == "text/html; charset=utf-8"
+    assert page["CacheControl"] == CACHE_CONTROL == "no-cache, no-transform"
+    png = s3.objects[("projects", "bloodbank/2026-12-04/page/logo.png")]
+    assert png["ContentType"] == "image/png" and "charset" not in png["ContentType"]
+    assert png["Body"] == b"\x89PNG\x00\xff"
+
+
+def test_cache_control_matches_publish_py():
+    publish = ROOT.parents[1].parent / "skillex" / "all-skills" / "artifacts" / "scripts" / "publish.py"
+    if not publish.exists():
+        pytest.skip("publish.py not present")
+    assert f'CACHE_CONTROL = "{CACHE_CONTROL}"' in publish.read_text()
+
+
+def test_list_follows_every_page():
+    s3 = FakeS3(page_size=1000)
+    for i in range(2503):
+        s3.objects[("projects", f"p/d/n/f{i:05d}.txt")] = {}
+    s3.objects[("projects", "p/d/n-other/x")] = {}
+    store = S3Store(s3)
+    keys = store.list_keys("minio-projects", "p/d/n/")
+    assert len(keys) == 2503 and keys == sorted(keys)
+    assert s3.calls.count("list") == 3
+
+
+def test_list_stops_on_a_truncated_page_without_a_token():
+    class Odd(FakeS3):
+        def list_objects_v2(self, **kw):
+            return {"Contents": [{"Key": "a"}], "IsTruncated": True}
+
+    assert S3Store(Odd()).list_keys("minio-projects", "") == ["a"]
+
+
+def test_delete_removes_the_key():
+    s3 = FakeS3()
+    s3.objects[("projects", "a/b")] = {}
+    S3Store(s3).delete("minio-projects", "a/b")
+    assert not s3.objects
+
+
+@pytest.mark.parametrize("op", ["put", "list", "delete"])
+def test_unknown_host_is_a_refusal_and_touches_nothing(op):
+    s3 = FakeS3()
+    store = S3Store(s3)
+    with pytest.raises(Refusal) as info:
+        if op == "put":
+            store.put("minio-share", "tok/n/index.html", b"x", "text/html")
+        elif op == "list":
+            store.list_keys("minio-share", "tok/n/")
+        else:
+            store.delete("minio-share", "tok/n/index.html")
+    assert info.value.code == "host_unavailable"
+    assert s3.calls == []
+
+
+def test_a_new_host_is_one_map_entry():
+    assert BUCKETS == {"minio-projects": "projects"}
+    s3 = FakeS3()
+    S3Store(s3, {**BUCKETS, "minio-share": "share"}).put("minio-share", "t/n/i.html", b"x", "text/html")
+    assert ("share", "t/n/i.html") in s3.objects
+
+
+# ---------------------------------------------------------------- make_client
+
+
+def test_make_client_without_credentials_fails_before_importing_boto3():
+    code = (
+        "import sys\n"
+        "from artifact_service.adapters.s3_store import make_client, StorageConfigError\n"
+        "for env in ({}, {'ARTIFACT_SERVICE_S3_ACCESS_KEY': 'k'}, "
+        "{'ARTIFACT_SERVICE_S3_ACCESS_KEY': ' ', 'ARTIFACT_SERVICE_S3_SECRET_KEY': 's'}):\n"
+        "    try:\n"
+        "        make_client(env)\n"
+        "    except StorageConfigError as exc:\n"
+        "        assert 'ARTIFACT_SERVICE_S3_ACCESS_KEY' in str(exc) and 'ARTIFACT_SERVICE_S3_SECRET_KEY' in str(exc)\n"
+        "    else:\n"
+        "        raise SystemExit('no error')\n"
+        "assert 'boto3' not in sys.modules\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_make_client_without_boto3_is_a_config_error(monkeypatch):
+    monkeypatch.setitem(sys.modules, "boto3", None)
+    with pytest.raises(StorageConfigError, match="boto3"):
+        make_client({s3_store.ACCESS_KEY_ENV: "a", s3_store.SECRET_KEY_ENV: "b"})
+
+
+def test_make_client_builds_a_path_style_sigv4_client(monkeypatch):
+    seen = {}
+
+    class Config:
+        def __init__(self, **kw):
+            seen["config"] = kw
+
+    class Events:
+        @staticmethod
+        def register(event, handler):
+            seen["events"] = (event, handler)
+
+    class FakeClient:
+        meta = type("Meta", (), {"events": Events})()
+
+    client = FakeClient()
+
+    class Boto:
+        @staticmethod
+        def client(service, **kw):
+            seen["client"] = (service, kw)
+            return client
+
+    core = type(sys)("botocore")
+    cfg = type(sys)("botocore.config")
+    cfg.Config = Config
+    monkeypatch.setitem(sys.modules, "boto3", Boto)
+    monkeypatch.setitem(sys.modules, "botocore", core)
+    monkeypatch.setitem(sys.modules, "botocore.config", cfg)
+    env = {s3_store.ACCESS_KEY_ENV: "AK", s3_store.SECRET_KEY_ENV: "SK"}
+    assert make_client(env) is client
+    event, handler = seen["events"]
+    assert event == "before-send.s3.PutObject"
+    request = type("Req", (), {"headers": {"Expect": "100-continue", "X-Other": "1"}})()
+    handler(request)
+    assert request.headers == {"X-Other": "1"}  # no 100-continue: a denied put must fail at once
+    service, kw = seen["client"]
+    assert service == "s3" and kw["endpoint_url"] == "https://s3.delo.sh" and kw["region_name"] == "us-east-1"
+    assert seen["config"]["signature_version"] == "s3v4"
+    assert seen["config"]["s3"] == {"addressing_style": "path"}
+    assert seen["config"]["request_checksum_calculation"] == "when_required"
+    assert seen["config"]["connect_timeout"] and seen["config"]["read_timeout"]
+    make_client({**env, s3_store.ENDPOINT_ENV: "https://other.example"})
+    assert seen["client"][1]["endpoint_url"] == "https://other.example"
+    make_client({**env, s3_store.ENDPOINT_ENV: "https://other.example"}, endpoint="https://explicit.example")
+    assert seen["client"][1]["endpoint_url"] == "https://explicit.example"
+
+
+# ---------------------------------------------------------------- pipeline over fake S3
+
+
+def test_inline_page_lands_in_projects_and_publishes(s3rig):
+    env = make_command(files=NON_ASCII)
+    outcome, delivery = s3rig.deliver(env)
+    assert outcome.state == "published" and delivery.acked == 1
+    keys = manifest_keys(env)
+    assert s3rig.keys() == keys
+    assert keys[0].startswith("bloodbank/2026-12-04/contract-probe-artifact-create/")
+    html = s3rig.s3.objects[("projects", "bloodbank/2026-12-04/contract-probe-artifact-create/index.html")]
+    css = s3rig.s3.objects[("projects", "bloodbank/2026-12-04/contract-probe-artifact-create/assets/style.css")]
+    assert html["ContentType"] == "text/html; charset=utf-8" and css["ContentType"] == "text/css; charset=utf-8"
+    assert html["CacheControl"] == css["CacheControl"] == "no-cache, no-transform"
+    assert html["Body"] == raw_bytes(NON_ASCII, "index.html") and css["Body"] == raw_bytes(NON_ASCII, "assets/style.css")
+    assert not html["Body"].startswith(b"\xef\xbb\xbf")
+    # the verifier asked anonymously: no credentials of any kind
+    assert s3rig.opener.requests
+    for request in s3rig.opener.requests:
+        names = {k.lower() for k in dict(request.header_items())}
+        assert names <= {"cache-control", "user-agent"} and "authorization" not in names
+    assert_wire_valid(s3rig.bus)
+
+
+def test_verify_mismatch_naks_with_backoff_and_prunes_nothing(s3rig):
+    old = make_command(files={"index.html": "<p>old</p>\n", "stale.txt": "stale\n"}, name="keep")
+    assert s3rig.deliver(old)[0].state == "published"
+    s3rig.opener.corrupt = True
+    new = make_command(files={"index.html": "<p>new</p>\n"}, name="keep", requested_at="2026-12-04T17:00:00Z")
+    outcome, delivery = s3rig.deliver(new)
+    assert outcome.disposition == "nak" and delivery.naks == [1.0] and not delivery.acked
+    assert "delete" not in s3rig.s3.calls
+    assert any(k.endswith("stale.txt") for k in s3rig.keys())
+
+
+def test_exhausted_deliveries_answer_failed_with_a_dead_letter(s3rig):
+    s3rig.opener.corrupt = True
+    env = make_command(files=NON_ASCII)
+    outcome, delivery = s3rig.deliver(env, n=MAX_DELIVER)
+    assert outcome.state == "failed" and outcome.code == "retries_exhausted"
+    assert delivery.acked == 1 and not delivery.naks
+    (dead,) = s3rig.ledger.dead_letters()
+    assert dead["command_id"] == env["command_id"] and dead["deliveries"] == MAX_DELIVER
+    assert "delete" not in s3rig.s3.calls
+
+
+@pytest.mark.parametrize("failure", ["404", "503", "network"])
+def test_verify_404_5xx_and_network_errors_retry(s3rig, failure):
+    if failure == "404":
+        s3rig.s3.put_object = lambda **kw: None  # the object never lands: GET says 404
+    elif failure == "503":
+        s3rig.opener.status = 503
+    else:
+        s3rig.opener.raises = urllib.error.URLError("down")
+    outcome, delivery = s3rig.deliver(make_command())
+    assert outcome.disposition == "nak" and len(delivery.naks) == 1 and not delivery.acked
+
+
+def test_a_put_failure_naks_and_sends_no_verify_request(s3rig):
+    s3rig.s3.fail_put = OSError("connection reset")
+    outcome, delivery = s3rig.deliver(make_command(files=NON_ASCII))
+    assert outcome.disposition == "nak" and len(delivery.naks) == 1 and delivery.acked == 0
+    assert s3rig.opener.requests == [] and s3rig.s3.objects == {}
+
+
+def test_republish_with_fewer_files_deletes_the_stale_key_after_verify(s3rig):
+    first = make_command(files=NON_ASCII, name="shrink")
+    assert s3rig.deliver(first)[0].state == "published"
+    assert len(s3rig.keys()) == 2
+    second = make_command(files={"index.html": "<p>one file</p>\n"}, name="shrink", requested_at="2026-12-04T17:00:00Z")
+    order = []
+    real_get, real_delete = s3rig.opener.__call__, s3rig.s3.delete_object
+    s3rig.opener.raises = None
+    s3rig.verifier._opener = lambda req, timeout=None: (order.append("verify"), real_get(req, timeout))[1]
+    s3rig.s3.delete_object = lambda **kw: (order.append("delete"), real_delete(**kw))[1]
+    outcome, _ = s3rig.deliver(second)
+    assert outcome.state == "published"
+    assert s3rig.keys() == manifest_keys(second)
+    assert order == ["verify", "delete"]
+
+
+def test_a_delete_error_is_transient(s3rig):
+    s3rig.deliver(make_command(files=NON_ASCII, name="shrink"))
+    s3rig.s3.fail_delete = OSError("denied")
+    second = make_command(files={"index.html": "<p>x</p>\n"}, name="shrink", requested_at="2026-12-04T17:00:00Z")
+    outcome, delivery = s3rig.deliver(second)
+    assert outcome.disposition == "nak" and len(delivery.naks) == 1
+
+
+def test_late_resend_is_superseded_and_objects_are_unchanged(s3rig):
+    newer = make_command(files={"index.html": "<p>A</p>\n"}, name="late", requested_at="2026-12-04T17:00:00Z")
+    assert s3rig.deliver(newer)[0].state == "published"
+    before = dict(s3rig.s3.objects)
+    older = make_command(files={"index.html": "<p>B</p>\n"}, name="late", requested_at="2026-12-04T15:00:00Z")
+    outcome, delivery = s3rig.deliver(older, headers={"Bb-Resend": "1"})
+    assert outcome.state == "superseded" and delivery.acked == 1
+    assert s3rig.s3.objects == before
+    ((_, _), obj), = before.items()
+    assert obj["Body"] == b"<p>A</p>\n"
+
+
+def test_unmapped_host_is_rejected_and_nothing_is_written(s3rig):
+    env = make_command(share=True)
+    outcome, delivery = s3rig.deliver(env)
+    assert outcome.state == "rejected" and outcome.code == "host_unavailable"
+    assert delivery.acked == 1 and not delivery.naks
+    assert s3rig.s3.objects == {} and s3rig.s3.calls == []
+    assert s3rig.opener.requests == []
+    assert_wire_valid(s3rig.bus)
+
+
+# ---------------------------------------------------------------- misc
+
+
+def test_digest_of_a_stored_body_equals_the_declared_sha256(s3rig):
+    env = make_command(files=NON_ASCII)
+    s3rig.deliver(env)
+    for spec in env["data"]["artifact"]["files"]:
+        stored = s3rig.s3.objects[("projects", f"bloodbank/2026-12-04/contract-probe-artifact-create/{spec['path']}")]
+        assert hashlib.sha256(stored["Body"]).hexdigest() == spec["sha256"]

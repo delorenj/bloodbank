@@ -86,6 +86,7 @@ class Settings:
     fake_storage: bool = False
     textfile: Path | None = None
     public_base: str = DEFAULT_PUBLIC_BASE
+    s3_endpoint: str = "https://s3.delo.sh"  # credentials are never settings: they stay in the env
 
     @classmethod
     def from_env(
@@ -107,6 +108,7 @@ class Settings:
             fake_storage=bool(fake),
             textfile=default_textfile_path(env),
             public_base=env.get("ARTIFACT_SERVICE_PUBLIC_BASE") or DEFAULT_PUBLIC_BASE,
+            s3_endpoint=env.get("ARTIFACT_SERVICE_S3_ENDPOINT") or cls.s3_endpoint,
         )
 
     def resolved_state_path(self) -> Path:

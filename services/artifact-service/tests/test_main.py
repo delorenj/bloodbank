@@ -1,4 +1,4 @@
-"""The CLI: run needs the fake flag, --status/--dead-letters read the db read-only."""
+"""The CLI: run needs S3 credentials (or the fake flag); --status/--dead-letters read the db read-only."""
 from __future__ import annotations
 
 import json
@@ -14,6 +14,10 @@ from artifact_service import ledger as ledger_mod
 from artifact_service.__main__ import _log_level, main
 from artifact_service.runtime import Settings
 from artifact_service.pipeline import MAX_DELIVER
+from artifact_service.adapters import s3_store
+from artifact_service.adapters.https_verify import HttpsVerifier
+from artifact_service.adapters.s3_store import S3Store
+from artifact_service.fake_storage import AllowAllPolicy, MemoryStore, MemoryVerifier
 from conftest import ROOT, FakeDelivery, Rig, make_command
 
 
@@ -81,8 +85,12 @@ def test_fake_storage_status_uses_its_own_sqlite(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["path"].endswith("artifact-service/state.sqlite3")
 
 
-def test_run_without_the_fake_flag_exits_2_and_never_imports_nats(tmp_path):
-    env = {k: v for k, v in os.environ.items() if k != "ARTIFACT_SERVICE_FAKE_STORAGE"}
+def test_run_without_credentials_exits_2_names_the_env_vars_and_creates_nothing(tmp_path):
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"ARTIFACT_SERVICE_FAKE_STORAGE", "ARTIFACT_SERVICE_S3_ACCESS_KEY", "ARTIFACT_SERVICE_S3_SECRET_KEY"}
+    }
     env["HOME"] = str(tmp_path)
     code = (
         "import sys; sys.argv=['artifact_service','run']; "
@@ -93,8 +101,25 @@ def test_run_without_the_fake_flag_exits_2_and_never_imports_nats(tmp_path):
         [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30
     )
     assert proc.returncode == 2
-    assert "real storage arrives in story 1.4" in proc.stderr
+    assert "ARTIFACT_SERVICE_S3_ACCESS_KEY" in proc.stderr and "ARTIFACT_SERVICE_S3_SECRET_KEY" in proc.stderr
     assert not (tmp_path / ".local").exists()  # nothing was created: no ledger, no connect
+
+
+def test_run_with_half_the_credentials_still_exits_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("ARTIFACT_SERVICE_FAKE_STORAGE", raising=False)
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_ACCESS_KEY", "only-the-access-key")
+    monkeypatch.delenv("ARTIFACT_SERVICE_S3_SECRET_KEY", raising=False)
+    assert main(["run"]) == 2
+    err = capsys.readouterr().err
+    assert "only-the-access-key" not in err and "ARTIFACT_SERVICE_S3_SECRET_KEY" in err
+    assert not (tmp_path / ".local").exists()
+
+
+def test_s3_endpoint_setting_defaults_and_reads_the_env():
+    assert Settings.from_env({}).s3_endpoint == "https://s3.delo.sh"
+    assert Settings.from_env({"ARTIFACT_SERVICE_S3_ENDPOINT": "https://x.example"}).s3_endpoint == "https://x.example"
+    assert not any("key" in f.lower() or "secret" in f.lower() for f in Settings.__dataclass_fields__)
 
 
 def test_no_command_prints_usage_and_exits_2(capsys):
@@ -133,3 +158,77 @@ def test_from_env_textfile_honours_the_injected_env_not_os_environ(tmp_path, mon
     assert settings.textfile == tmp_path / "injected.prom"
     assert Settings.from_env({}).textfile.name == "artifact-service.prom"
     assert Settings.from_env({}).textfile != tmp_path / "from-os.prom"
+
+
+# ---------------------------------------------------------------- the wiring of `run`
+
+ENV_OP = ROOT.parents[1] / "ops" / "systemd" / "artifact-service" / "artifact-service.env.op"
+
+
+@pytest.fixture
+def wired(tmp_path, monkeypatch):
+    """`run` with make_client and the nats Runtime replaced: records what `_run` wires together."""
+    import types
+
+    seen: dict = {"make_client": []}
+    sentinel = object()
+
+    def fake_make_client(env, endpoint=None):
+        seen["make_client"].append({"env": dict(env), "endpoint": endpoint})
+        return sentinel
+
+    class FakeRuntime:
+        def __init__(self, settings, ledger, store, verifier, policy):
+            seen["runtime"] = types.SimpleNamespace(
+                settings=settings, store=store, verifier=verifier, policy=policy
+            )
+
+        async def run(self):
+            return 0
+
+    module = types.ModuleType("artifact_service.adapters.nats_bus")
+    module.Runtime = FakeRuntime
+    monkeypatch.setitem(sys.modules, "artifact_service.adapters.nats_bus", module)
+    monkeypatch.setattr(s3_store, "make_client", fake_make_client)
+    monkeypatch.setenv("ARTIFACT_SERVICE_STATE", str(tmp_path / "state.sqlite3"))
+    monkeypatch.delenv("ARTIFACT_SERVICE_FAKE_STORAGE", raising=False)
+    seen["client"] = sentinel
+    return seen
+
+
+def test_run_with_credentials_wires_s3_store_and_https_verifier(wired, monkeypatch):
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_ACCESS_KEY", "ak")
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_SECRET_KEY", "sk")
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_ENDPOINT", "https://minio.example")
+    monkeypatch.setenv("ARTIFACT_SERVICE_PUBLIC_BASE", "https://public.example")
+    assert main(["run"]) == 0
+    (call,) = wired["make_client"]
+    assert call["endpoint"] == "https://minio.example"
+    assert call["env"]["ARTIFACT_SERVICE_S3_ACCESS_KEY"] == "ak"
+    runtime = wired["runtime"]
+    assert isinstance(runtime.store, S3Store) and runtime.store._client is wired["client"]
+    assert isinstance(runtime.verifier, HttpsVerifier)
+    assert runtime.verifier._base == "https://public.example"
+    assert isinstance(runtime.policy, AllowAllPolicy)
+    assert runtime.settings.s3_endpoint == "https://minio.example"
+
+
+def test_run_with_the_fake_flag_wires_memory_storage_and_never_builds_a_client(wired):
+    assert main(["run", "--fake-storage"]) == 0
+    assert wired["make_client"] == []
+    runtime = wired["runtime"]
+    assert isinstance(runtime.store, MemoryStore)
+    assert isinstance(runtime.verifier, MemoryVerifier) and runtime.verifier._store is runtime.store
+    assert isinstance(runtime.policy, AllowAllPolicy)
+
+
+def test_env_file_carries_the_env_names_the_code_reads():
+    values = {}
+    for line in ENV_OP.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip()
+    assert values[s3_store.ACCESS_KEY_ENV].startswith("op://DeLoSecrets/")
+    assert values[s3_store.SECRET_KEY_ENV].startswith("op://DeLoSecrets/")
+    assert values[s3_store.ENDPOINT_ENV]
