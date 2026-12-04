@@ -488,8 +488,10 @@ vault is complete and its gap is measured.
 
 Goal: nothing writes storage but the service; every producer uses the command. Rollback:
 restore saved MinIO policy JSON and R2 token (saved before each step), `git revert` client and
-sidecar commits. Story 5.5 changes shared credentials: run it alone and attended
-(`bmad-loop run --project . --story 5-5`), never as part of an unattended epic loop.
+sidecar commits. Story 5.5 changes shared credentials. It runs inside the normal epic loop
+(owner decision 2026-12-04: "don't wait for me on 5-5, just run it"); its safety comes from
+saving the MinIO policy JSON and R2 token before any change and proving the service and every
+machine still publish after it, not from an operator watching.
 
 ### Story 5.1: Private host
 
@@ -583,7 +585,7 @@ As the owner, I want direct writes refused, so that the service is provably the 
 
 **Tests:** client tests prove no storage write code remains.
 
-**Definition of Done:** the AccessDenied transcript and the service-still-writes transcript; committed and pushed to main in every touched repo; live proof: a publish from each machine succeeds after the lock.
+**Definition of Done:** saved policy JSON path recorded before the first change; the AccessDenied transcript and the service-still-writes transcript; if any post-lock publish fails, restore the saved policy in the same session and record why; committed and pushed to main in every touched repo; live proof: a publish from each machine succeeds after the lock.
 
 ### Story 5.6: Parity and live status
 
