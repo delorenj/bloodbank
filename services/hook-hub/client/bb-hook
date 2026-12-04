@@ -39,6 +39,11 @@ START = time.monotonic()
 # 4 MiB matches agent-hooks/clients/base.py MAX_TURN_PAYLOAD_BYTES and the hub's
 # MAX_REQUEST_BYTES. The old 1 MiB cut a large Write/Read payload mid-JSON.
 MAX_PAYLOAD_BYTES = 4 << 20
+# stdin is read past MAX_PAYLOAD_BYTES so a post-tool payload whose heavy tool_response
+# pushes it over 4 MiB still parses and can be trimmed; one cut mid-JSON would be lost
+# whole. Anything still over MAX_PAYLOAD_BYTES after the trim is refused by the hub
+# (too_large) and recorded.
+MAX_STDIN_BYTES = 16 << 20
 STDIN_BUDGET = 0.5                   # payload is already buffered by the CLI
 TOTAL_BUDGET = float(os.environ.get("BB_HOOK_DEADLINE", "3.0"))
 
@@ -268,16 +273,16 @@ def read_payload() -> object:
             break                       # clean EOF
         chunks.append(block)
         total += len(block)
-        if total >= MAX_PAYLOAD_BYTES:
+        if total >= MAX_STDIN_BYTES:
             break
 
-    raw = b"".join(chunks)[:MAX_PAYLOAD_BYTES]
+    raw = b"".join(chunks)[:MAX_STDIN_BYTES]
     if not raw.strip():
         return {}
     try:
         parsed = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
-        return {"raw": raw.decode("utf-8", "replace")}
+        return {"raw": raw[:MAX_PAYLOAD_BYTES].decode("utf-8", "replace")}
     return parsed if isinstance(parsed, dict) else {"raw": parsed}
 
 
@@ -334,6 +339,10 @@ def trim_response(value: object) -> object:
         return value
     if len(body) <= RESPONSE_TRIM_ABOVE:
         return value
+    if isinstance(value, str):
+        # Stays a string: claude.py reads a str response as the error text. The cut
+        # marker carries the dropped length.
+        return _shrink(value)
     note = {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
     shrunk = _shrink(value)
     if isinstance(shrunk, dict):

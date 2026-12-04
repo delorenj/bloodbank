@@ -143,6 +143,17 @@ class TestLargeRequests(unittest.TestCase):
             self.assertEqual(p.stdout.strip(), b"SAW")
             self.assertEqual(_failures(h)["since_start"], 0)
 
+    def test_client_end_to_end_with_a_result_over_the_frame_limit(self):
+        """A 6 MiB result used to be cut mid-JSON by the client and refused as too_large."""
+        with HubHarness(self.tmp, POST_TOOL) as h:
+            payload = {"session_id": "e2e3", "tool_name": "Edit", "tool_use_id": "t11",
+                       "tool_input": {"file_path": "/tmp/f"},
+                       "tool_response": {"originalFile": "o" * (6 << 20)}}
+            p = subprocess.run([str(CLIENT), "claude", "PostToolUse"], input=json.dumps(payload).encode(),
+                               capture_output=True, env=dict(os.environ, BB_HOOK_SOCKET=h.sock), timeout=15)
+            self.assertEqual(p.stdout.strip(), b"SAW")
+            self.assertEqual(_failures(h)["since_start"], 0)
+
     def test_client_end_to_end_with_a_large_untrimmable_input(self):
         """tool_input (the Write content) is never trimmed, so it must survive whole."""
         with HubHarness(self.tmp, POST_TOOL) as h:
@@ -210,8 +221,8 @@ class TestResponseTrimming(unittest.TestCase):
         out = self.bb.trim_payload("PostToolUse", dict(payload))
         self.assertEqual(out["tool_input"], payload["tool_input"])
         self.assertEqual(out["prompt"], payload["prompt"])
-        self.assertEqual(out["tool_response"]["head"][:10], "r" * 10)
-        self.assertEqual(out["tool_response"]["_bb_trimmed"]["bytes"], 100_002)
+        self.assertIsInstance(out["tool_response"], str)
+        self.assertTrue(out["tool_response"].startswith("r" * 2048 + "...[+97952 chars trimmed]"))
 
     def test_string_and_list_responses_are_trimmed(self):
         out = self.bb.trim_payload("tool.post", {"result": ["a" * 40_000, "b" * 40_000]})

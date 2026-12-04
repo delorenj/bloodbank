@@ -809,8 +809,10 @@ Read/Edit/Write).
 `client/bb-hook` trims heavy tool-result bodies on post-tool natives before
 sending. Results over 32 KiB keep their shape (every key, strings cut to 2048
 chars, lists to 20 items) and gain `_bb_trimmed: {bytes, sha256}`; `tool_input`
-is never touched (the artifact sidecar reads it). Smaller results pass
-unchanged. `POST_TOOL_NATIVES` in the client must equal the post_tool natives
+is never touched (the artifact sidecar reads it). A result that is a bare
+string stays a string, cut with an inline `[+N chars trimmed]` marker. Smaller
+results pass unchanged. The client reads up to 16 MiB of stdin so a result over
+4 MiB still parses and trims. `POST_TOOL_NATIVES` in the client must equal the post_tool natives
 of `hooks.master.json`; `tests/test_large_requests.py` fails on drift.
 
 Any request that cannot be parsed or dispatched (`too_large`, `invalid_json`,
