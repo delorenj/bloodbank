@@ -102,6 +102,11 @@ def minimal_envelope(ce_type: str, kind: str) -> dict:
         sys.path.insert(0, str(Path("services/agent-hooks/tests").resolve()))
         from tolt_contract_fixtures import envelope_for
         return envelope_for("launch")
+    if ce_type == "bloodbank.project.artifact.create":
+        # Command and reply share one type and one schema (AD-3); their payloads are the
+        # contract fixtures (the project-contracts fixture file holds facts only).
+        fixture = {"command": "command.inline", "reply": "reply.published"}[kind]
+        return json.loads(Path(f"services/agent-hooks/tests/fixtures/project.artifact.create.{fixture}.json").read_text())
     if domain == "project":
         # data: {} cannot satisfy assert_project_invariants; use the internal
         # fixture and bind the two cross-field keys the validator checks.

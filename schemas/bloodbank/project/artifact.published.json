@@ -2,12 +2,79 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://33god.dev/schemas/bloodbank/project/artifact.published.json",
   "title": "Project Artifact Published Event",
-  "description": "An operator-facing page, file, folder, video or gallery of one project was PUBLISHED to a public or shareable host (MinIO projects bucket, MinIO share bucket, Cloudflare R2 video) by the artifacts skill. The event carries the published location (entry_url), the per-file digest manifest and who published it, never the bytes and never filesystem paths; see bloodbank/docs/event-naming.md (project) and docs/project-artifact-sidecar.md.",
-  "$comment": "Distinct from bloodbank.project.artifact.created. created is a deliverable the artifact-sidecar CAPTURED into content-addressed storage from an agent event (content ref, revision, causation = the source agent event). published is a deliverable a publisher PUSHED to a host (entry_url, file manifest, no content ref, no causation chain). A republish of identical bytes to the same location carries the same envelope id (event id = uuid5 over host|project|url_date|name|manifest_sha256), so JetStream Nats-Msg-Id and Candystore ON CONFLICT dedupe it; the same location with different bytes is a new event with the same data.artifact.artifact_id. Hygiene inherited from the project domain (§11.4): no credentials, no absolute filesystem paths anywhere in data, additionalProperties false at every level. minio-share links are bearer secrets: the event never carries the share URL, only share_token_sha256 (sha256 hex of the share token). Cross-field invariants (file_count, bytes_total, manifest_sha256 recomputation, host rules) are checked by assert_project_invariants in services/agent-hooks/core/validate.py.",
+  "description": "An operator-facing page, file, folder, video or gallery of one project was PUBLISHED to a public or shareable host (MinIO projects bucket, MinIO share bucket, Cloudflare R2 video) by the artifacts skill or, from I-16 on, by artifact-service on behalf of a bloodbank.project.artifact.create command. The event carries the published location (entry_url), the per-file digest manifest and who published it, never the bytes and never filesystem paths; see bloodbank/docs/event-naming.md (project) and docs/project-artifact-sidecar.md.",
+  "$comment": "Distinct from bloodbank.project.artifact.created. created is a deliverable the artifact-sidecar CAPTURED into content-addressed storage from an agent event (content ref, revision, causation = the source agent event). published is a deliverable a publisher PUSHED to a host (entry_url, file manifest, no content ref, no causation chain). A republish of identical bytes to the same location carries the same envelope id (event id = uuid5 over host|project|url_date|name[|share_token_sha256 for minio-share]|manifest_sha256), so JetStream Nats-Msg-Id and Candystore ON CONFLICT dedupe it; the same location with different bytes is a new event with the same data.artifact.artifact_id. Hygiene inherited from the project domain (§11.4): no credentials, no absolute filesystem paths anywhere in data, additionalProperties false at every level. minio-share links are bearer secrets: the event never carries the share URL, only share_token_sha256 (sha256 hex of the share token). Cross-field invariants (file_count, bytes_total, manifest_sha256 recomputation, host rules) are checked by assert_project_invariants in services/agent-hooks/core/validate.py.",
   "type": "object",
   "allOf": [
     {
       "$ref": "../../_common/cloudevent_base.v1.json"
+    },
+    {
+      "if": {
+        "properties": {
+          "producer": {
+            "const": "artifact-service"
+          }
+        },
+        "required": [
+          "producer"
+        ]
+      },
+      "then": {
+        "properties": {
+          "service": {
+            "const": "artifact-service"
+          },
+          "causationid": {
+            "type": "string",
+            "description": "The command_id of the artifact.create command that caused this fact (AD-6)."
+          },
+          "data": {
+            "properties": {
+              "origin": {
+                "properties": {
+                  "basis": {
+                    "const": "artifact_service"
+                  }
+                },
+                "required": [
+                  "basis"
+                ]
+              }
+            },
+            "required": [
+              "origin"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "service": {
+            "const": "artifacts"
+          },
+          "data": {
+            "properties": {
+              "origin": {
+                "properties": {
+                  "basis": {
+                    "enum": [
+                      "skill_publish",
+                      "skill_backfill"
+                    ]
+                  }
+                },
+                "required": [
+                  "basis"
+                ]
+              }
+            },
+            "required": [
+              "origin"
+            ]
+          }
+        }
+      }
     }
   ],
   "properties": {
@@ -33,10 +100,18 @@
       "const": "bloodbank.project.artifact.published.v1"
     },
     "producer": {
-      "const": "artifacts-skill"
+      "enum": [
+        "artifacts-skill",
+        "artifact-service"
+      ],
+      "description": "artifacts-skill: a client published (and emitted this fact) itself. artifact-service: the one writer of artifact storage emitted it after storing and verifying the bytes (I-16, AD-2/AD-6)."
     },
     "service": {
-      "const": "artifacts"
+      "enum": [
+        "artifacts",
+        "artifact-service"
+      ],
+      "description": "Paired with producer: artifacts-skill/artifacts, artifact-service/artifact-service."
     },
     "ordering_key": {
       "type": "string",
@@ -388,16 +463,19 @@
           "type": "string",
           "enum": [
             "skill_publish",
-            "skill_backfill"
+            "skill_backfill",
+            "artifact_service"
           ],
-          "description": "skill_publish: the artifacts skill published it just now. skill_backfill: reconstructed from an existing publish that predates the event (bytes may not have been re-read)."
+          "description": "skill_publish: the artifacts skill published it just now. skill_backfill: reconstructed from an existing publish that predates the event (bytes may not have been re-read). artifact_service: artifact-service stored and verified the bytes for an artifact.create command and emitted this fact (producer is then artifact-service and causationid is the command_id)."
         },
         "tool": {
           "type": "string",
           "enum": [
             "publish.py",
-            "video.py"
-          ]
+            "video.py",
+            "artifact-sidecar"
+          ],
+          "description": "The publishing client. On an artifact_service fact it is copied from the command's origin.tool."
         },
         "machine": {
           "type": "string",

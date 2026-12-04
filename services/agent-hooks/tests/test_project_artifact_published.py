@@ -29,12 +29,17 @@ from core.validate import (  # noqa: E402
 
 TYPE = "bloodbank.project.artifact.published"
 SAMPLE = Path(__file__).resolve().parent / "fixtures" / "project.artifact.published.sample.json"
+SERVICE = Path(__file__).resolve().parent / "fixtures" / "project.artifact.published.service.json"
 SHA_A = "a" * 64
 SHA_B = "b" * 64
 
 
 def sample() -> dict:
     return json.loads(SAMPLE.read_text())
+
+
+def service_sample() -> dict:
+    return json.loads(SERVICE.read_text())
 
 
 def rebind(env: dict) -> dict:
@@ -44,7 +49,8 @@ def rebind(env: dict) -> dict:
     art["bytes_total"] = sum(f["bytes"] for f in art["files"])
     art["manifest_sha256"] = project_artifact_manifest_sha256(art["files"])
     art["artifact_id"], env["id"] = project_artifact_published_ids(env["data"])
-    env["correlationid"] = env["id"]
+    if env["producer"] == "artifacts-skill":
+        env["correlationid"] = env["id"]
     env["ordering_key"] = "project:" + env["data"]["project"]["slug"]
     return env
 
@@ -148,6 +154,83 @@ class ValidSamples(Gates):
         self.assertEqual(
             project_artifact_manifest_sha256(files), hashlib.sha256("".join(lines).encode()).hexdigest()
         )
+
+    def test_legacy_ids_unchanged_for_every_non_share_host(self):
+        # The share term must never move an existing id: these literals are what the first
+        # version of the formula produced for the checked-in sample and for a video.
+        env = sample()
+        self.assertEqual(env["id"], "0661481e-4172-558d-8445-435e9ab88754")
+        self.assertEqual(env["data"]["artifact"]["artifact_id"], "37d9683c-ada5-5c94-a071-40e8cb1c0018")
+        self.assertEqual(project_artifact_published_ids(env["data"]), (env["data"]["artifact"]["artifact_id"], env["id"]))
+        art = env["data"]["artifact"]
+        legacy = uuid.uuid5(
+            validate.PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
+            f"minio-projects|bloodbank|{art['url_date']}|{art['name']}",
+        )
+        self.assertEqual(art["artifact_id"], str(legacy))
+        video = video_sample()
+        va = video["data"]["artifact"]
+        self.assertEqual(
+            va["artifact_id"],
+            str(uuid.uuid5(validate.PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, f"r2-video|bloodbank||{va['name']}")),
+        )
+
+    def test_share_ids_include_the_token_hash(self):
+        env = share_sample()
+        art = env["data"]["artifact"]
+        location = f"minio-share|bloodbank||{art['name']}|{SHA_A}"
+        self.assertEqual(art["artifact_id"], str(uuid.uuid5(validate.PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, location)))
+        self.assertEqual(
+            env["id"],
+            str(uuid.uuid5(validate.PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, f"{location}|{art['manifest_sha256']}")),
+        )
+        self.ok(env)
+
+    def test_same_bytes_under_a_new_share_token_is_a_new_event(self):
+        a = share_sample()
+        b = share_sample()
+        b["data"]["artifact"]["share_token_sha256"] = SHA_B
+        rebind(b)
+        self.assertNotEqual(a["id"], b["id"])
+        self.assertNotEqual(a["data"]["artifact"]["artifact_id"], b["data"]["artifact"]["artifact_id"])
+        self.ok(b)
+
+    def test_old_share_id_formula_is_refused(self):
+        env = share_sample()
+        art = env["data"]["artifact"]
+        old_location = f"minio-share|bloodbank||{art['name']}"
+        art["artifact_id"] = str(uuid.uuid5(validate.PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, old_location))
+        env["id"] = str(uuid.uuid5(validate.PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, f"{old_location}|{art['manifest_sha256']}"))
+        self.contract_fails(env, "artifact_id")
+
+    def test_service_fact_passes_both_gates(self):
+        env = service_sample()
+        self.assertEqual(env["producer"], "artifact-service")
+        self.assertEqual(env["service"], "artifact-service")
+        self.assertEqual(env["data"]["origin"]["basis"], "artifact_service")
+        self.assertEqual(env["actor"]["agent_id"], "bloodbank.service.artifact-service")
+        self.ok(env)
+
+    def test_service_fact_for_a_share_and_for_the_sidecar_tool(self):
+        env = service_sample()
+        art = env["data"]["artifact"]
+        del art["entry_url"], art["url_date"]
+        art["host"] = "minio-share"
+        art["share_token_sha256"] = SHA_A
+        env["data"]["origin"]["tool"] = "artifact-sidecar"
+        self.ok(rebind(env))
+
+    def test_sidecar_tool_accepted_on_a_skill_fact_too(self):
+        env = sample()
+        env["data"]["origin"]["tool"] = "artifact-sidecar"
+        self.ok(env)
+
+    def test_existing_fixture_is_unchanged_and_valid(self):
+        env = sample()
+        self.assertEqual(env["producer"], "artifacts-skill")
+        self.assertEqual(env["service"], "artifacts")
+        self.assertEqual(env["data"]["origin"]["basis"], "skill_publish")
+        self.ok(env)
 
     def test_contract_lists_published_for_project_artifact(self):
         self.assertIn("published", validate.EVENT_ACTIONS)
@@ -278,6 +361,54 @@ class NegativeContract(Gates):
     def test_envelope_id_must_be_derived(self):
         env = self.mutate(lambda e: e.update(id=str(uuid.uuid4())))
         self.contract_fails(env, "envelope.id")
+
+    def test_artifact_service_basis_needs_the_service_producer(self):
+        env = self.mutate(lambda e: e["data"]["origin"].update(basis="artifact_service"))
+        self.contract_fails(env, "artifact_service")
+        self.schema_fails(env)
+
+    def test_artifact_service_basis_needs_a_uuid_causationid(self):
+        env = self.mutate(lambda e: e.update(causationid=None), service_sample)
+        self.contract_fails(env, "causationid")
+        self.schema_fails(env)
+        env = self.mutate(lambda e: e.update(causationid="not-a-uuid"), service_sample)
+        with self.assertRaises(ContractViolation):
+            assert_contract(env)
+        self.schema_fails(env)
+
+    def test_service_producer_needs_the_service_basis(self):
+        for basis in ("skill_publish", "skill_backfill"):
+            env = self.mutate(lambda e, basis=basis: e["data"]["origin"].update(basis=basis), service_sample)
+            self.contract_fails(env, "artifact_service")
+            self.schema_fails(env)
+
+    def test_producer_and_service_are_paired(self):
+        env = self.mutate(lambda e: e.update(service="artifacts"), service_sample)
+        self.contract_fails(env, "service must be")
+        self.schema_fails(env)
+        env = self.mutate(lambda e: e.update(service="artifact-service"))
+        self.contract_fails(env, "service must be")
+        self.schema_fails(env)
+        env = self.mutate(lambda e: e.update(producer="someone-else"))
+        self.contract_fails(env, "producer")
+        self.schema_fails(env)
+
+    def test_share_token_key_refused_in_a_fact(self):
+        env = self.mutate(lambda e: e["data"]["artifact"].update(share_token="0" * 32), share_sample)
+        self.contract_fails(env, "share_token")
+        self.schema_fails(env)
+        env = self.mutate(lambda e: e["data"].update(share_token="0" * 32), service_sample)
+        self.contract_fails(env, "share_token")
+        self.schema_fails(env)
+
+    def test_share_url_in_a_service_fact_refused(self):
+        env = self.mutate(lambda e: e["data"]["artifact"].update(title="at https://s3.delo.sh/share/abc/x/"), service_sample)
+        self.contract_fails(env, "share-bucket URL")
+
+    def test_unknown_tool_still_refused(self):
+        env = self.mutate(lambda e: e["data"]["origin"].update(tool="artifact-service"), service_sample)
+        self.contract_fails(env, "tool")
+        self.schema_fails(env)
 
     def test_unknown_fields_refused_at_every_level(self):
         for path in (("data",), ("data", "project"), ("data", "artifact"), ("data", "artifact", "files", 0),

@@ -1,0 +1,77 @@
+{
+  "specversion": "1.0",
+  "id": "7c2a91d4-0e58-4b3f-a6d1-92f4e8b05c37",
+  "source": "urn:33god:skill:artifacts",
+  "type": "bloodbank.project.artifact.create",
+  "subject": "bloodbank.cmd.project.artifact.create",
+  "time": "2026-12-04T16:00:00Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.artifact.create/versions/1",
+  "correlationid": "7c2a91d4-0e58-4b3f-a6d1-92f4e8b05c37",
+  "causationid": null,
+  "producer": "artifacts-skill",
+  "service": "artifacts",
+  "domain": "project",
+  "kind": "command",
+  "schemaref": "bloodbank.project.artifact.create.v1",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.skill.artifacts",
+    "cli": null,
+    "provider": null,
+    "model": null
+  },
+  "ordering_key": "project:bloodbank",
+  "command_id": "7c2a91d4-0e58-4b3f-a6d1-92f4e8b05c37",
+  "idempotency_key": "311c58bf-69c6-5604-8a1e-05d6b5542d1b",
+  "delivery": "single_consumer",
+  "data": {
+    "schema_version": 1,
+    "project": {
+      "slug": "bloodbank",
+      "name": "bloodbank"
+    },
+    "artifact": {
+      "name": "contract-probe-artifact-create-ref",
+      "kind": "page",
+      "audience": "internal",
+      "title": "Contract probe: artifact create (claim check)",
+      "entry": "index.html",
+      "url_date": "2026-12-04",
+      "manifest_sha256": "fa2df705b366885cc69249c2bd6ebd51d2a3f768911f0d2ab8515a6e2a3c0413",
+      "files": [
+        {
+          "path": "index.html",
+          "sha256": "09f143a886696ba31189656dffc5d4cd14effc15ad33d00066ebe5d70b3649ff",
+          "bytes": 700000,
+          "media_type": "text/html",
+          "ref": "sha256:09f143a886696ba31189656dffc5d4cd14effc15ad33d00066ebe5d70b3649ff"
+        },
+        {
+          "path": "assets/style.css",
+          "sha256": "6d6068180a5c710c68c8ee0e290cb9b37b3450492d3f9e3ae46083deb152fbcf",
+          "bytes": 15,
+          "media_type": "text/css",
+          "inline": {
+            "encoding": "utf8",
+            "data": "body{margin:0}\n"
+          }
+        }
+      ]
+    },
+    "options": {
+      "index": true,
+      "allow_link": []
+    },
+    "origin": {
+      "tool": "publish.py",
+      "machine": "big-chungus",
+      "agent": {
+        "cli": "claude",
+        "session_id": "00000000-0000-4000-8000-000000000000",
+        "agent_name": "contract-probe"
+      },
+      "requested_at": "2026-12-04T16:00:00Z"
+    }
+  }
+}

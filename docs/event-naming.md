@@ -816,7 +816,9 @@ source_event.id`, closed capture-basis enum), while `published` is a
 deliverable a publisher *pushed* to a host, a different fact with a different
 payload (`entry_url`, a file manifest, no content ref, no causation chain).
 One page can be both; neither implies the other. Producer is `artifacts-skill`,
-service `artifacts`, `kind` `event`, schema
+service `artifacts` (or, for a fact `artifact-service` emitted after storing the
+bytes for an `artifact.create` command, producer and service `artifact-service`;
+see 11.4.1), `kind` `event`, schema
 `schemas/bloodbank/project/artifact.published.json`. Besides the bucket rule
 and the path hygiene, `assert_project_invariants` enforces:
 
@@ -836,20 +838,146 @@ and the path hygiene, `assert_project_invariants` enforces:
 - Identity is deterministic so a republish dedupes: `artifact_id =
   uuid5(6f1b0c4e-3d2a-5b8e-9c71-a0b1c2d3e4f5, "host|project|url_date|name")`
   (`url_date` empty when absent) names the published location, and the
-  envelope `id` is the uuid5 of the same string plus `|manifest_sha256`.
+  envelope `id` is the uuid5 of the same string plus `|manifest_sha256`. A
+  `minio-share` location appends `|<share_token_sha256>` to that string, in the
+  `artifact_id` and in the `id` alike (the same bytes shared under a new token
+  must not dedupe onto the old token's id); every other host's ids are unchanged.
   Identical bytes at the same location are the same event (JetStream
   `Nats-Msg-Id` and Candystore `ON CONFLICT` collapse it); changed bytes are a
   new event with the same `artifact_id`. `correlationid` is the event id unless
   the publisher runs inside an agent turn that exports one; `causationid` is
   null or a uuid.
-- `data.origin`: `basis` is `skill_publish` or `skill_backfill`, `tool` is
-  `publish.py` or `video.py`, `machine` is the short hostname, `agent`
-  `{cli, session_id, agent_name}` is best-effort, `published_at` is RFC 3339.
+- `data.origin`: `basis` is `skill_publish`, `skill_backfill` or
+  `artifact_service`, `tool` is `publish.py`, `video.py` or `artifact-sidecar`,
+  `machine` is the short hostname, `agent` `{cli, session_id, agent_name}` is
+  best-effort, `published_at` is RFC 3339.
+- Basis `artifact_service` holds exactly when the envelope `producer` is
+  `artifact-service` (its `service` is then `artifact-service` too; otherwise
+  `artifacts-skill` / `artifacts`) and `causationid` is a uuid, the `command_id`
+  of the `artifact.create` command that caused the fact. Such a fact carries the
+  command's `correlationid`, `actor.agent_id` `bloodbank.service.artifact-service`
+  and the command's `origin.tool`, `machine` and `agent`.
+- The share token never appears in a fact: no `share_token` key anywhere in
+  `data` (only `share_token_sha256`), on top of the share-URL rule above.
 
 `bin/bb-emit` derives the envelope `id` for this type from the payload, so
 `bb emit --check --type bloodbank.evt.project.artifact.published` with the
 payload on stdin passes. The valid sample envelope is
-`services/agent-hooks/tests/fixtures/project.artifact.published.sample.json`.
+`services/agent-hooks/tests/fixtures/project.artifact.published.sample.json`;
+the artifact-service flavour is `project.artifact.published.service.json`.
+
+#### 11.4.1 `bloodbank.project.artifact.create` (command and reply), I-16
+
+The one door for creating an artifact (architecture spine
+`_bmad-output/planning-artifacts/architecture-artifact-service/ARCHITECTURE-SPINE.md`,
+AD-1 to AD-8). A producer sends the command; `artifact-service`, the only writer
+of artifact storage, stores and verifies the bytes, answers on the reply subject,
+and emits the fact above. A new producer learns only this command; a new
+destination only subscribes to the fact.
+
+- Type `bloodbank.project.artifact.create`. Command: `kind` `command`, subject
+  `bloodbank.cmd.project.artifact.create`, `delivery` `single_consumer`. Reply:
+  `kind` `reply`, subject `bloodbank.rpy.project.artifact.create`. Both are
+  `project` domain envelopes, so both carry `ordering_key project:<slug>` and
+  `data.schema_version` 1. A reply has the same `type` as its command, and the
+  validator resolves a schema by `type` only, so ONE file,
+  `schemas/bloodbank/project/artifact.create.json`, holds `$defs.command_data` and
+  `$defs.reply_data` and selects between them on `kind` (`_schema_path_for` is
+  unchanged). There is no contract version token; `.v1` is the schema revision.
+- **Command data** (`additionalProperties: false` at every level):
+  `schema_version`, `project {slug, name}`, `artifact`, `options? {index,
+  allow_link}`, `origin {tool, machine, agent?, requested_at}`.
+  `artifact` is `{name, kind, audience, title?, entry, url_date | share_token,
+  manifest_sha256, files[1..2000]}`: `name` is `[a-z0-9][a-z0-9._-]*` (at most
+  200), `kind` is `page`, `file` or `folder`, `audience` is `internal` or
+  `external`. **The host is derived and never sent**: `internal` means
+  `minio-projects` (and then `url_date`, the client's local date fixed at send,
+  is required and `share_token` forbidden), `external` means `minio-share` (and
+  then a 16-64 hex `share_token` is required and `url_date` forbidden). Each file
+  is `{path, sha256, bytes, media_type}` plus EXACTLY ONE of `inline {encoding
+  utf8|base64, data}` or `ref` (`"sha256:" + sha256`, a claim check into the
+  staging bucket). A path is relative: at most 512 characters, no leading slash,
+  no `..` segment, no control character and no newline. `manifest_sha256` is the
+  sha256 over the sorted lines `"<path> <sha256>\n"` and is recomputed.
+- **Size.** The compact JSON of the whole command (`separators=(",", ":")`,
+  `ensure_ascii=False`, UTF-8) is at most 524288 bytes (512 KiB, AD-8); a client
+  inlines files smallest-first and stages the rest as refs. The validator does
+  not re-hash inline bytes: the service does (`digest_mismatch`).
+- **Refused until their story ships.** `audience: private` (host
+  `minio-private`) is story 5.1; kinds `video` and `gallery` and the
+  `artifact.video` / `artifact.items` / reply `url_changed` fields are story 3.1
+  (their host, `r2-video`, needs the video token that story adds). They are not
+  in the closed shapes, and the validator's refusal names the story.
+- **Identity (AD-5).** `command_id` is a uuid4 minted once, identical on every
+  resend, and equals the envelope `id` (it is also the NATS `Nats-Msg-Id`).
+  `idempotency_key = uuid5(6f1b0c4e-3d2a-5b8e-9c71-a0b1c2d3e4f5,
+  "<host>|<slug>|<url_date or ''>|<name>[|<share_token_sha256>]|<manifest_sha256>")`,
+  the same formula as the fact's `id` with the share-token refinement above. The
+  validator recomputes it from the payload and `bin/bb-emit` derives it, as it
+  does for `system.multiplexer.resume`. For page, file and folder the key equals
+  the id of the fact the service emits. `correlationid` is the exported
+  `BLOODBANK_CORRELATION_ID` or the `command_id`; `causationid` is the exported
+  `BLOODBANK_CAUSATION_ID` or null.
+- **Duplicate is judged against the location's current head, not history
+  (AD-5).** The service keeps per location (`host|slug|url_date|name[|token
+  hash]`) the `head_key` (the key currently live), `head_meta_sha256` (sha256 over
+  `entry`, `title`, every `media_type` and `options.index`) and a `deleted`
+  tombstone. A command is `duplicate` only when its key equals `head_key`, its
+  meta digest equals `head_meta_sha256` and the location is not deleted. The same
+  key with a different meta digest is applied (Content-Type, entry link and hubs
+  are rewritten; the fact id is unchanged). A key equal to an OLDER head (A, B,
+  then A again, or A again after a delete) is applied and answered `published`,
+  never `duplicate`, because the URL would otherwise serve B under a duplicate
+  receipt.
+- **Reply data.** `schema_version`, `command_id`, `idempotency_key`, `state`,
+  `artifact? {artifact_id, host, kind, name, url_date?, entry_url?,
+  share_token_sha256?, file_count, bytes_total, manifest_sha256}`,
+  `event_ids?`, `indexes? {date_index_url, project_index_url}`, `error?
+  {code, message, retryable}`. A reply carries no `project` object: the
+  `ordering_key` bucket is the only carrier of the slug. Envelope: producer and
+  service `artifact-service`; `causationid` equals `data.command_id`;
+  `correlationid` and `actor` are the command's. The validator recomputes
+  `artifact_id` (the location) and `idempotency_key` (location plus manifest)
+  whenever `artifact` is present. A `minio-share` reply never carries `entry_url`
+  or the token (only `share_token_sha256`); `indexes` accompany a
+  `minio-projects` artifact only.
+- **State machine.** `state` is `accepted` | `published` | `duplicate` |
+  `superseded` | `rejected` | `failed`. Every state except `accepted` (an interim
+  answer for the heavy lane only) is terminal. `accepted`, `published`,
+  `duplicate` and `superseded` require `artifact`; `rejected` and `failed` may
+  omit it (a command the contract refused may not yield one) and require `error`;
+  `event_ids` appear for `published` and `duplicate` only, `error` for `rejected`
+  and `failed` only. `rejected` is permanent (contract, digest mismatch or
+  policy) and has `retryable: false`. `failed` is retryable by resending and is
+  not sticky in the ledger: a resend of the same `command_id` re-runs the
+  pipeline, while `published`, `duplicate`, `superseded` and `rejected` rows are
+  final. `superseded` is answered only to a late send (below) older than the
+  location's watermark that is not in the ledger.
+- **`Bb-Resend` header (AD-12).** Commands for one location apply in JetStream
+  stream-sequence order. `origin.requested_at` is consulted only for a command
+  the client marked as a late send: the NATS header `Bb-Resend: <n>`, set on
+  every send that is not the first attempt of the run that built it. A
+  first-attempt command is never `superseded`, so a client clock running behind
+  cannot swallow the owner's publish. The header is transport metadata, never part
+  of the envelope.
+- **Hygiene (AD-19).** No absolute filesystem path, presigned URL or share URL in
+  any command, reply or fact string (inline file bytes are the artifact's
+  content, not envelope metadata, and are not scanned). The share token appears
+  in exactly one field, `command.data.artifact.share_token`; replies and facts
+  carry `share_token_sha256` only, and a `share_token` key in either is refused.
+- Fixtures: `services/agent-hooks/tests/fixtures/project.artifact.create.command.{inline,ref,share}.json`,
+  `project.artifact.create.reply.{accepted,published,duplicate,superseded,rejected,failed}.json`,
+  `project.artifact.published.service.json`. Tests:
+  `test_project_artifact_create.py`, `test_project_artifact_published.py`,
+  `test_bb_emit_artifact_create.py`, chained into `mise run smoketest:schemas` and
+  `mise run smoketest:project-artifact-contracts`.
+- Dry run: `jq .data services/agent-hooks/tests/fixtures/project.artifact.create.command.inline.json | bb emit --check --type bloodbank.project.artifact.create`
+  prints `kind command`, subject `bloodbank.cmd.project.artifact.create`, schemaref
+  `bloodbank.project.artifact.create.v1`, dataschema
+  `apicurio://holyfields/bloodbank.project.artifact.create/versions/1` and the AD-5
+  `idempotency_key`. `bb-emit` infers `kind command` for a 4-token `--type` whose
+  action only a command may carry (`create`, `resume`, `invoke`, ...);
+  `--kind` still overrides.
 
 ---
 

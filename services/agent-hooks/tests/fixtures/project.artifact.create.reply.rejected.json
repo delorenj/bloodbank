@@ -1,0 +1,36 @@
+{
+  "specversion": "1.0",
+  "id": "c0000000-0000-4000-8000-000000000005",
+  "source": "urn:33god:service:artifact-service",
+  "type": "bloodbank.project.artifact.create",
+  "subject": "bloodbank.rpy.project.artifact.create",
+  "time": "2026-12-04T16:00:05Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.artifact.create/versions/1",
+  "correlationid": "5b0f8c2e-9d31-4e6a-8f27-3c1d4a7b9e10",
+  "causationid": "5b0f8c2e-9d31-4e6a-8f27-3c1d4a7b9e10",
+  "producer": "artifact-service",
+  "service": "artifact-service",
+  "domain": "project",
+  "kind": "reply",
+  "schemaref": "bloodbank.project.artifact.create.v1",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.skill.artifacts",
+    "cli": null,
+    "provider": null,
+    "model": null
+  },
+  "ordering_key": "project:bloodbank",
+  "data": {
+    "schema_version": 1,
+    "command_id": "5b0f8c2e-9d31-4e6a-8f27-3c1d4a7b9e10",
+    "idempotency_key": "ebdc392b-1f24-5b65-be26-4d9f7bf25305",
+    "state": "rejected",
+    "error": {
+      "code": "key_material",
+      "message": "files[1] holds private-key material; the command is refused",
+      "retryable": false
+    }
+  }
+}

@@ -18,6 +18,8 @@ JetStream stream acceptance, regardless of --strict (see docs/review-feedback.md
 Envelope contract: bloodbank/schemas/_common/cloudevent_base.v1.json
 Subject binding : type `bloodbank.<domain>.<entity>.<action>`     (4 tokens)
                   -> subject `bloodbank.evt.<domain>.<entity>.<action>`
+                  (or `bloodbank.cmd.…` when the action only a command may carry,
+                  e.g. `bloodbank.project.artifact.create`; --kind overrides)
 
 There is no contract version token. A 5-token --type whose second token is
 NOT a kind marker (the retired `bloodbank.v1.*` shape) is REJECTED outright
@@ -92,6 +94,9 @@ _VALIDATE_ENVELOPE = None
 _IMPORT_ERROR = None
 _ARTIFACT_PUBLISHED_TYPE = None
 _ARTIFACT_PUBLISHED_IDS = None
+_ARTIFACT_CREATE_TYPE = None
+_ARTIFACT_CREATE_KEY = None
+_COMMAND_ONLY_ACTIONS = frozenset()
 _HOOKS_DIR = Path(__file__).resolve().parent.parent / "services" / "agent-hooks"
 if _HOOKS_DIR.is_dir():
     if str(_HOOKS_DIR) not in sys.path:
@@ -105,7 +110,14 @@ if _HOOKS_DIR.is_dir():
             validate_envelope as _VALIDATE_ENVELOPE,
             PROJECT_ARTIFACT_PUBLISHED_TYPE as _ARTIFACT_PUBLISHED_TYPE,
             project_artifact_published_ids as _ARTIFACT_PUBLISHED_IDS,
+            PROJECT_ARTIFACT_CREATE_TYPE as _ARTIFACT_CREATE_TYPE,
+            project_artifact_create_idempotency_key as _ARTIFACT_CREATE_KEY,
+            COMMAND_ACTIONS as _COMMAND_ACTIONS,
+            EVENT_ACTIONS as _EVENT_ACTIONS,
         )
+        # An action only a command may carry (create, resume, invoke ...): a 4-token --type
+        # that ends in one is a command, so --kind need not be repeated for it.
+        _COMMAND_ONLY_ACTIONS = frozenset(_COMMAND_ACTIONS) - frozenset(_EVENT_ACTIONS)
     except Exception as _e:  # noqa: BLE001
         # In-repo and still unimportable means validate.py is BROKEN, which is
         # a very different thing from "this copy of bb-emit was lifted out of
@@ -115,6 +127,9 @@ if _HOOKS_DIR.is_dir():
         _VALIDATE_ENVELOPE = None
         _ARTIFACT_PUBLISHED_TYPE = None
         _ARTIFACT_PUBLISHED_IDS = None
+        _ARTIFACT_CREATE_TYPE = None
+        _ARTIFACT_CREATE_KEY = None
+        _COMMAND_ONLY_ACTIONS = frozenset()
         _IMPORT_ERROR = _e
 
 # type <-> subject kind markers (§3/§4). Mirrored from core/validate.KIND_MARKERS
@@ -436,6 +451,8 @@ def main():
         ce_type = "bloodbank." + ".".join(parts[2:])
     elif len(parts) == 4 and parts[0] == "bloodbank":
         ce_type = a.type
+        if a.kind is None and parts[3] in _COMMAND_ONLY_ACTIONS:
+            kind = "command"
     else:
         print(f"bb-emit: --type must be bloodbank.<domain>.<entity>.<action> (4 tokens) "
               f"or bloodbank.<evt|cmd|rpy>.<domain>.<entity>.<action> (5 tokens), "
@@ -517,6 +534,17 @@ def main():
         envelope["command_id"] = command_id
         envelope["idempotency_key"] = str(uuid.uuid5(_NS, f"{ce_type}:{correlationid}"))
         envelope["delivery"] = "single_consumer"
+        if ce_type == _ARTIFACT_CREATE_TYPE:
+            # project.artifact.create: the envelope id IS the command_id (it is also the
+            # Nats-Msg-Id) and the idempotency_key is the AD-5 formula over the payload
+            # (host|project|url_date|name[|share_token_sha256]|manifest). A payload too
+            # broken to derive it keeps the generic values and the contract check below
+            # names the real problem.
+            envelope["id"] = command_id
+            try:
+                envelope["idempotency_key"] = _ARTIFACT_CREATE_KEY(data)
+            except (KeyError, TypeError, AttributeError):
+                pass
 
     if _ASSERT_CONTRACT is not None:
         try:
@@ -577,6 +605,9 @@ def main():
         print(f"  ordering_key  {envelope['ordering_key']}")
         print(f"  correlationid {correlationid}")
         print(f"  causationid   {envelope['causationid']}")
+        if kind == "command":
+            print(f"  command_id    {envelope['command_id']}")
+            print(f"  idempotency_key {envelope['idempotency_key']}")
         if _ASSERT_CONTRACT is None:
             print("  validated   NO — core/validate.py unavailable")
         else:
