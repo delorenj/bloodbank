@@ -916,7 +916,8 @@ destination only subscribes to the fact.
   validator recomputes it from the payload and `bin/bb-emit` derives it, as it
   does for `system.multiplexer.resume`. For page, file and folder the key equals
   the id of the fact the service emits. `correlationid` is the exported
-  `BLOODBANK_CORRELATION_ID` or the `command_id`; `causationid` is the exported
+  `BLOODBANK_CORRELATION_ID` or the `command_id` (`bin/bb-emit` applies the same
+  default when `--correlation` is not passed); `causationid` is the exported
   `BLOODBANK_CAUSATION_ID` or null.
 - **Duplicate is judged against the location's current head, not history
   (AD-5).** The service keeps per location (`host|slug|url_date|name[|token

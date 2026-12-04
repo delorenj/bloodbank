@@ -78,6 +78,7 @@ Usage:
 """
 import argparse
 import json
+import os
 import socket
 import sys
 import uuid
@@ -541,6 +542,12 @@ def main():
             # broken to derive it keeps the generic values and the contract check below
             # names the real problem.
             envelope["id"] = command_id
+            # AD-6: correlationid = --correlation, else $BLOODBANK_CORRELATION_ID, else
+            # the command roots its own (a uuid5 of the type would correlate every
+            # artifact ever created).
+            if not a.correlation:
+                correlationid = envelope["correlationid"] = (
+                    os.environ.get("BLOODBANK_CORRELATION_ID", "").strip() or command_id)
             try:
                 envelope["idempotency_key"] = _ARTIFACT_CREATE_KEY(data)
             except (KeyError, TypeError, AttributeError):

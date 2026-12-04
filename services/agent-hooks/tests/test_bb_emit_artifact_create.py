@@ -8,6 +8,7 @@ Runs the real script as a subprocess, so what it prints is what a producer autho
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -24,10 +25,15 @@ def fixture(name: str) -> dict:
     return json.loads((FIXTURES / f"project.artifact.create.{name}.json").read_text())
 
 
-def run(*args: str, data: dict | None = None) -> subprocess.CompletedProcess:
+def run(*args: str, data: dict | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     argv = [sys.executable, str(BB_EMIT), "--check", *args]
+    # An inherited $BLOODBANK_CORRELATION_ID (agent sessions export one) would change the
+    # derived correlationid, so each test states the environment it means.
+    proc_env = {k: v for k, v in os.environ.items() if k != "BLOODBANK_CORRELATION_ID"}
+    proc_env.update(env or {})
     return subprocess.run(
-        argv, input=json.dumps(data) if data is not None else "", capture_output=True, text=True, timeout=60
+        argv, input=json.dumps(data) if data is not None else "", capture_output=True, text=True,
+        timeout=60, env=proc_env,
     )
 
 
@@ -66,6 +72,23 @@ class CheckDerivesTheCommand(unittest.TestCase):
         self.assertEqual(ids["id"], cmd["command_id"])
         self.assertEqual(ids["command_id"], cmd["command_id"])
         self.assertEqual(ids["idempotency_key"], cmd["idempotency_key"])
+        # AD-6: with no --correlation and no $BLOODBANK_CORRELATION_ID the command
+        # roots its own correlation.
+        self.assertEqual(ids["correlationid"], cmd["command_id"])
+
+    def test_correlation_env_and_flag_win_over_command_id(self):
+        cmd = fixture("command.inline")
+        env_corr = "11111111-2222-4333-8444-555555555555"
+        flag_corr = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+        proc = run("--type", TYPE, "--print-ids", "--command-id", cmd["command_id"],
+                   data=cmd["data"], env={"BLOODBANK_CORRELATION_ID": env_corr})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1])["correlationid"], env_corr)
+        proc = run("--type", TYPE, "--print-ids", "--command-id", cmd["command_id"],
+                   "--correlation", flag_corr, data=cmd["data"],
+                   env={"BLOODBANK_CORRELATION_ID": env_corr})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1])["correlationid"], flag_corr)
 
     def test_ref_and_share_payloads(self):
         for name in ("command.ref", "command.share"):
