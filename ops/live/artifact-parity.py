@@ -1,0 +1,697 @@
+#!/usr/bin/env python3
+"""Artifact parity reconciler: makes a missed artifact event detectable automatically.
+
+READ-ONLY against every source (MinIO via `mc ls`, R2 via `video.py --list`, sqlite
+opened with mode=ro, Candystore via SELECT only). It writes only its own report,
+dedupe state and Prometheus textfile.
+
+Legs (each answers "is everything that exists also on the bus / downstream?"):
+
+  published  MinIO `projects` (<project>/<YYYY-MM-DD>/<name>/), MinIO `share`
+             (<token>/<name>/) and R2 videos, against Candystore
+             bloodbank.project.artifact.published events keyed
+             (host, project, url_date, name); share keyed (name, share_token_sha256);
+             R2 keyed by name. Window --window-days (default 30). Index hubs
+             (<project>/index-*.html) and the legacy <project>/<uuid>/ layout are
+             not artifacts and are ignored.
+  sidecar    unresolved artifact-sidecar holds (qualified artifacts that never got an
+             artifact.created event), outbox rows pending/exhausted, and outbox count
+             vs Candystore artifact.created count.
+  vault      artifact-vault-projector: artifact.created events with no projection
+             (split into unresolved hold / resolved hold / no trace at all).
+  hook       write-family agent.tool.requested with no agent.tool.completed (paired by
+             tool_call_id) in the last --hook-hours (24), per actor.cli.
+
+A "miss" only counts once it is older than --grace-minutes (default 15); younger
+ones are reported as pending. Exit 1 when any leg has a miss older than grace
+(2 when a leg could not be evaluated, 0 otherwise); --soft-exit turns exit 1 into 0
+so a Candybar run does not fail on a legitimate backlog (the alert is the signal).
+
+Outputs: human summary, --json (full report; the missing keys are capped at
+--max-list per leg with an explicit `truncated` count, 0 = no cap), a full uncapped
+last-report.json, and a Prometheus textfile for node-exporter's textfile collector:
+  artifact_parity_missing{leg}  artifact_parity_expected{leg}
+  artifact_hold_oldest_age_seconds{stage}  (plus _count, _pending, leg_up, last_run)
+
+--alert sends ONE ntfy summary (via ntfy-alert) when NEW misses appear since the last
+alert (per-id dedupe in the state file; a first run is a single summary, never one
+line per miss). Re-alerts are rate limited to --alert-min-interval-hours unless a leg
+that was clean at the last run starts missing.
+
+Usage:
+  python3 artifact-parity.py                 # human summary, writes metrics + state
+  python3 artifact-parity.py --json
+  python3 artifact-parity.py --alert --soft-exit      # what the Candybar runs
+  python3 artifact-parity.py --legs published,hook --no-metrics --no-state
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from collections import Counter, defaultdict
+from pathlib import Path
+
+HOME = Path.home()
+SIDECAR_DB = HOME / ".local/state/artifact-sidecar/state.sqlite3"
+VAULT_DB = HOME / ".local/state/artifact-vault-projector/state.sqlite3"
+STATE_DIR = HOME / ".local/state/artifact-parity"
+METRICS_FILE = HOME / ".local/state/node-exporter-textfile/artifact-parity.prom"
+VIDEO_PY = HOME / ".agents/skills/artifacts/scripts/video.py"
+NTFY_ALERT = HOME / ".local/bin/ntfy-alert"
+
+ALL_LEGS = ("published", "sidecar", "vault", "hook")
+PUBLISHED_TYPE = "bloodbank.project.artifact.published"
+CREATED_TYPE = "bloodbank.project.artifact.created"
+OUTBOX_MAX_ATTEMPTS = 20  # services/artifact-sidecar/sidecar.py OUTBOX_MAX_ATTEMPTS
+WRITE_FAMILY = ("write", "edit", "multiedit", "notebookedit", "write_file", "patch", "apply_patch")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+TOKEN_RE = re.compile(r"^[0-9a-f]{16,}$")
+STAGES = (
+    "sidecar_hold_tool_write", "sidecar_hold_reply", "sidecar_hold_other",
+    "sidecar_outbox_pending", "sidecar_outbox_exhausted",
+    "vault_hold_unmapped", "vault_untraced",
+)
+
+
+class SourceError(RuntimeError):
+    """A source could not be read; the leg reports `error`, other legs still run."""
+
+
+# ----------------------------------------------------------------------------- time
+
+def now_utc() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def parse_ts(value) -> dt.datetime | None:
+    """RFC3339 / mc / postgres timestamps (any fractional width, Z or offset) -> aware UTC."""
+    if not value:
+        return None
+    text = str(value).strip().replace(" ", "T", 1) if " " in str(value) and "T" not in str(value) else str(value).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)
+    text = re.sub(r"([+-]\d{2})$", r"\1:00", text)  # postgres "+00"
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def age_s(then: dt.datetime | None, now: dt.datetime) -> int | None:
+    return None if then is None else max(0, int((now - then).total_seconds()))
+
+
+def fmt_age(seconds: int | None) -> str:
+    if seconds is None:
+        return "n/a"
+    if seconds >= 86400:
+        return f"{seconds // 86400}d{(seconds % 86400) // 3600}h"
+    if seconds >= 3600:
+        return f"{seconds // 3600}h{(seconds % 3600) // 60}m"
+    return f"{seconds // 60}m"
+
+
+# ----------------------------------------------------------------------------- sources
+
+class Sources:
+    """Every read the reconciler does. Tests replace this class; nothing else shells out."""
+
+    def mc_list(self, bucket: str) -> list[dict]:
+        alias = os.environ.get("ARTIFACTS_MC_ALIAS", "delo")
+        mc = os.environ.get("ARTIFACT_PARITY_MC") or shutil.which("mc") or "/usr/local/bin/mc"
+        try:
+            proc = subprocess.run([mc, "ls", "--json", "--recursive", f"{alias}/{bucket}/"],
+                                  capture_output=True, text=True, timeout=180)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SourceError(f"mc ls {bucket}: {exc}") from exc
+        if proc.returncode != 0:
+            raise SourceError(f"mc ls {bucket} exited {proc.returncode}: {proc.stderr.strip()[:200]}")
+        rows = []
+        for line in proc.stdout.splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("type") == "file" and row.get("key"):
+                rows.append({"key": row["key"], "mtime": row.get("lastModified"),
+                             "size": row.get("size", 0)})
+        return rows
+
+    def r2_videos(self) -> list[dict]:
+        py = os.environ.get("ARTIFACT_PARITY_VIDEO_PYTHON") or "/usr/bin/python3"
+        if not Path(py).exists():
+            py = sys.executable
+        script = os.environ.get("ARTIFACT_PARITY_VIDEO_PY") or str(VIDEO_PY)
+        try:
+            proc = subprocess.run([py, script, "--list"], capture_output=True, text=True, timeout=180)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SourceError(f"video.py --list: {exc}") from exc
+        try:
+            payload = json.loads(proc.stdout)
+        except ValueError as exc:
+            raise SourceError(f"video.py --list gave no JSON (exit {proc.returncode}): "
+                              f"{(proc.stdout or proc.stderr).strip()[:200]}") from exc
+        if not payload.get("ok"):
+            raise SourceError(f"video.py --list: {payload.get('error', 'not ok')}")
+        return list(payload.get("videos", []))
+
+    def psql_rows(self, sql: str) -> list[dict]:
+        """SELECT through Candystore; the SQL must produce one JSON object per row."""
+        prefix = shlex.split(os.environ.get(
+            "ARTIFACT_PARITY_PSQL",
+            "docker exec -i candystore-postgres psql -U candystore -d candystore"))
+        if prefix and prefix[0] == "docker" and not shutil.which("docker"):
+            prefix[0] = "/usr/bin/docker"  # a stripped executor PATH
+        try:
+            proc = subprocess.run([*prefix, "-At", "-v", "ON_ERROR_STOP=1", "-c", sql],
+                                  capture_output=True, text=True, timeout=180)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SourceError(f"candystore query: {exc}") from exc
+        if proc.returncode != 0:
+            raise SourceError(f"candystore query exited {proc.returncode}: {proc.stderr.strip()[:200]}")
+        rows = []
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                rows.append(json.loads(line))
+        return rows
+
+    def sqlite_ro(self, path: Path) -> sqlite3.Connection:
+        if not path.exists():
+            raise SourceError(f"{path} does not exist")
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+
+# ----------------------------------------------------------------------------- leg plumbing
+
+def new_leg(name: str) -> dict:
+    return {"leg": name, "status": "ok", "expected": 0, "missing": 0, "pending_in_grace": 0,
+            "oldest_missing_age_seconds": None, "misses": [], "stages": {}, "detail": {}}
+
+
+def finish_leg(leg: dict, misses: list[dict], cap: int) -> dict:
+    """misses: [{id, age_s, ...}] already older than grace. Oldest first, capped with a count."""
+    misses.sort(key=lambda m: (-(m.get("age_s") or 0), m["id"]))
+    leg["missing"] = len(misses)
+    leg["oldest_missing_age_seconds"] = misses[0].get("age_s") if misses else None
+    leg["all_miss_ids"] = [m["id"] for m in misses]
+    shown = misses if cap <= 0 else misses[:cap]
+    leg["misses"] = shown
+    leg["truncated"] = len(misses) - len(shown)
+    return leg
+
+
+def errored(name: str, exc: Exception) -> dict:
+    leg = new_leg(name)
+    leg.update(status="error", error=str(exc), truncated=0, all_miss_ids=[])
+    return leg
+
+
+def sql_str(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+# ----------------------------------------------------------------------------- leg: published
+
+def minio_artifacts(rows: list[dict]) -> dict:
+    """projects bucket rows -> {(project, date, name): {newest, oldest, files, bytes}}."""
+    out: dict = {}
+    for row in rows:
+        parts = row["key"].split("/")
+        if len(parts) < 4 or not DATE_RE.match(parts[1]) or parts[0].startswith("index-"):
+            continue  # hubs (<project>/index-*.html), legacy uuid layout, stray objects
+        if parts[2].startswith("."):
+            continue
+        mtime = parse_ts(row.get("mtime"))
+        if mtime is None:
+            continue
+        key = (parts[0], parts[1], parts[2])
+        ent = out.setdefault(key, {"newest": mtime, "oldest": mtime, "files": 0, "bytes": 0})
+        ent["newest"], ent["oldest"] = max(ent["newest"], mtime), min(ent["oldest"], mtime)
+        ent["files"] += 1
+        ent["bytes"] += int(row.get("size") or 0)
+    return out
+
+
+def share_artifacts(rows: list[dict]) -> dict:
+    """share bucket rows -> {(name, sha256(token)): {...}}; the token itself is never reported."""
+    out: dict = {}
+    for row in rows:
+        parts = row["key"].split("/")
+        if len(parts) < 3 or not TOKEN_RE.match(parts[0]):
+            continue
+        mtime = parse_ts(row.get("mtime"))
+        if mtime is None:
+            continue
+        key = (parts[1], hashlib.sha256(parts[0].encode()).hexdigest())
+        ent = out.setdefault(key, {"newest": mtime, "files": 0})
+        ent["newest"] = max(ent["newest"], mtime)
+        ent["files"] += 1
+    return out
+
+
+def leg_published(src: Sources, now: dt.datetime, a) -> dict:
+    leg = new_leg("published")
+    cutoff = now - dt.timedelta(days=a.window_days)
+    grace = now - dt.timedelta(minutes=a.grace_minutes)
+    try:
+        projects = minio_artifacts(src.mc_list("projects"))
+        share = share_artifacts(src.mc_list("share"))
+        videos = src.r2_videos()
+        since = (now - dt.timedelta(days=a.window_days * 2 + 7)).isoformat()
+        events = src.psql_rows(
+            "select row_to_json(t) from (select data->'artifact'->>'host' as host, "
+            "data->'project'->>'slug' as project, data->'artifact'->>'url_date' as url_date, "
+            "data->'artifact'->>'name' as name, data->'artifact'->>'share_token_sha256' as share_sha, "
+            f"time from events where type = {sql_str(PUBLISHED_TYPE)} and time > {sql_str(since)}) t")
+    except SourceError as exc:
+        return errored("published", exc)
+
+    seen_projects, seen_share, seen_r2 = set(), set(), set()
+    for ev in events:
+        host = ev.get("host")
+        if host == "minio-share":
+            seen_share.add((ev.get("name"), ev.get("share_sha")))
+        elif host == "r2-video":
+            seen_r2.add(ev.get("name"))
+        else:
+            seen_projects.add((ev.get("project"), ev.get("url_date") or "", ev.get("name")))
+
+    expected: list[tuple[str, str, dt.datetime, dict]] = []  # (host, id, newest, ctx)
+    for (project, date, name), ent in projects.items():
+        if ent["newest"] >= cutoff:
+            expected.append(("minio-projects", f"minio-projects:{project}/{date}/{name}", ent["newest"],
+                             {"project": project, "url_date": date, "name": name, "files": ent["files"]}))
+    for (name, sha), ent in share.items():
+        if ent["newest"] >= cutoff:
+            expected.append(("minio-share", f"minio-share:{name}@{sha[:12]}", ent["newest"],
+                             {"name": name, "share_token_sha256": sha[:12] + "..."}))
+    for vid in videos:
+        updated, name = parse_ts(vid.get("updated")), vid.get("name")
+        if name and updated and updated >= cutoff:
+            expected.append(("r2-video", f"r2-video:{name}", updated,
+                             {"name": name, "kind": vid.get("kind", "video")}))
+
+    misses, pending, by_host, expected_by_host = [], 0, Counter(), Counter()
+    for host, mid, newest, ctx in expected:
+        expected_by_host[host] += 1
+        if host == "minio-projects":
+            hit = (ctx["project"], ctx["url_date"], ctx["name"]) in seen_projects
+        elif host == "minio-share":
+            sha = next(k[1] for k in share if k[0] == ctx["name"] and k[1].startswith(ctx["share_token_sha256"][:12]))
+            hit = (ctx["name"], sha) in seen_share
+        else:
+            hit = ctx["name"] in seen_r2
+        if hit:
+            continue
+        if newest > grace:
+            pending += 1
+            continue
+        by_host[host] += 1
+        misses.append({"id": mid, "age_s": age_s(newest, now), "host": host, **ctx})
+    leg["expected"] = len(expected)
+    leg["pending_in_grace"] = pending
+    leg["detail"] = {"window_days": a.window_days, "events_seen": len(events),
+                     "expected_by_host": dict(expected_by_host), "missing_by_host": dict(by_host)}
+    return finish_leg(leg, misses, a.max_list)
+
+
+# ----------------------------------------------------------------------------- leg: sidecar
+
+def hold_stage(record: dict) -> str:
+    src_type = ((record.get("source_event") or {}).get("type") or "")
+    if src_type.endswith("tool.completed"):
+        return "sidecar_hold_tool_write"
+    if src_type.endswith("conversation.turn.completed"):
+        return "sidecar_hold_reply"
+    return "sidecar_hold_other"
+
+
+def leg_sidecar(src: Sources, now: dt.datetime, a) -> dict:
+    leg = new_leg("sidecar")
+    grace = now - dt.timedelta(minutes=a.grace_minutes)
+    try:
+        conn = src.sqlite_ro(a.sidecar_db)
+        holds = conn.execute("select hold_id, record_json, held_at from holds where resolution is null").fetchall()
+        outbox = conn.execute("select event_id, created_at, attempts, published_at, last_error from outbox").fetchall()
+        n_artifacts = conn.execute("select count(*) from artifacts").fetchone()[0]
+        conn.close()
+        cutoff_iso = grace.isoformat()
+        created = src.psql_rows(
+            f"select json_build_object('n', count(*)) from events where type = {sql_str(CREATED_TYPE)} "
+            f"and time < {sql_str(cutoff_iso)}")
+    except (SourceError, sqlite3.Error) as exc:
+        return errored("sidecar", exc)
+
+    misses, pending = [], 0
+    stage_ages: dict[str, list[int]] = defaultdict(list)
+    for row in holds:
+        try:
+            record = json.loads(row["record_json"])
+        except ValueError:
+            record = {}
+        stage = hold_stage(record)
+        held = parse_ts(row["held_at"])
+        stage_ages[stage].append(age_s(held, now) or 0)
+        if held and held > grace:
+            pending += 1
+            continue
+        misses.append({"id": f"sidecar-hold:{row['hold_id']}", "age_s": age_s(held, now), "stage": stage,
+                       "title": record.get("title"), "reason": (record.get("reason") or "")[:90],
+                       "source_event_id": (record.get("source_event") or {}).get("id")})
+    pend_rows = [r for r in outbox if r["published_at"] is None]
+    exhausted = [r for r in pend_rows if (r["attempts"] or 0) >= OUTBOX_MAX_ATTEMPTS]
+    for r in pend_rows:
+        stage = "sidecar_outbox_exhausted" if r in exhausted else "sidecar_outbox_pending"
+        created_at = parse_ts(r["created_at"])
+        stage_ages[stage].append(age_s(created_at, now) or 0)
+        if created_at and created_at > grace:
+            pending += 1
+            continue
+        misses.append({"id": f"sidecar-outbox:{r['event_id']}", "age_s": age_s(created_at, now),
+                       "stage": stage, "attempts": r["attempts"], "last_error": (r["last_error"] or "")[:90]})
+    outbox_before = sum(1 for r in outbox if (c := parse_ts(r["created_at"])) and c < grace)
+    created_n = int(created[0]["n"]) if created else 0
+    delta = outbox_before - created_n
+    if delta > 0:
+        # Rows published by the sidecar that Candystore never archived: count-only, no per-id key.
+        misses.append({"id": f"sidecar-archive-delta:{delta}", "age_s": 0, "stage": "outbox_vs_candystore",
+                       "count": delta})
+    leg["expected"] = len(outbox) + len(holds)
+    leg["pending_in_grace"] = pending
+    leg["stages"] = {k: {"count": len(v), "oldest_age_seconds": max(v)} for k, v in stage_ages.items()}
+    leg["detail"] = {"unresolved_holds": len(holds), "outbox_rows": len(outbox),
+                     "outbox_pending": len(pend_rows) - len(exhausted), "outbox_exhausted": len(exhausted),
+                     "artifacts_rows": n_artifacts, "candystore_created_before_grace": created_n,
+                     "outbox_before_grace": outbox_before, "outbox_minus_candystore": delta}
+    return finish_leg(leg, misses, a.max_list)
+
+
+# ----------------------------------------------------------------------------- leg: vault
+
+def leg_vault(src: Sources, now: dt.datetime, a) -> dict:
+    leg = new_leg("vault")
+    grace = now - dt.timedelta(minutes=a.grace_minutes)
+    try:
+        conn = src.sqlite_ro(a.vault_db)
+        projected = {r[0] for r in conn.execute("select event_id from projections")}
+        holds = {r["event_id"]: dict(r) for r in conn.execute(
+            "select event_id, kind, reason, held_at, resolution from holds")}
+        conn.close()
+        events = src.psql_rows(
+            "select row_to_json(t) from (select id::text as id, time, data->'project'->>'slug' as project, "
+            "data->'origin'->>'basis' as basis from events "
+            f"where type = {sql_str(CREATED_TYPE)} and time < {sql_str(grace.isoformat())}) t")
+    except (SourceError, sqlite3.Error) as exc:
+        return errored("vault", exc)
+
+    misses, by_class = [], Counter()
+    stage_ages: dict[str, list[int]] = defaultdict(list)
+    for ev in events:
+        if ev["id"] in projected:
+            continue
+        hold = holds.get(ev["id"])
+        etime = parse_ts(ev.get("time"))
+        if hold and hold["resolution"] is None:
+            cls = "unresolved_hold"
+            stage = "vault_hold_" + re.sub(r"[^a-z0-9_]", "_", (hold["kind"] or "other").lower())
+            since = parse_ts(hold["held_at"]) or etime
+        elif hold:
+            cls, stage, since = "resolved_hold_unprojected", "vault_untraced", etime
+        else:
+            cls, stage, since = "no_trace", "vault_untraced", etime
+        by_class[cls] += 1
+        stage_ages[stage].append(age_s(since, now) or 0)
+        misses.append({"id": f"vault:{ev['id']}", "age_s": age_s(since, now), "class": cls,
+                       "project": ev.get("project"), "basis": ev.get("basis"),
+                       "reason": (hold or {}).get("reason", "")[:90] or None})
+    leg["expected"] = len(events)
+    leg["stages"] = {k: {"count": len(v), "oldest_age_seconds": max(v)} for k, v in stage_ages.items()}
+    leg["detail"] = {"created_events_before_grace": len(events), "projections": len(projected),
+                     "missing_by_class": dict(by_class)}
+    return finish_leg(leg, misses, a.max_list)
+
+
+# ----------------------------------------------------------------------------- leg: hook
+
+def leg_hook(src: Sources, now: dt.datetime, a) -> dict:
+    leg = new_leg("hook")
+    since = now - dt.timedelta(hours=a.hook_hours)
+    grace = now - dt.timedelta(minutes=a.grace_minutes)
+    tools = ",".join(sql_str(t) for t in WRITE_FAMILY)
+    sql = (
+        "select row_to_json(t) from (select r.id::text as id, r.time, r.actor->>'cli' as cli, "
+        "r.data->>'tool_name' as tool, r.data->>'tool_call_id' as call_id, "
+        "exists (select 1 from events c where c.type = 'bloodbank.agent.tool.completed' "
+        "and c.time >= r.time and c.data @> jsonb_build_object('tool_call_id', r.data->>'tool_call_id')) as done "
+        f"from events r where r.type = 'bloodbank.agent.tool.requested' and r.time > {sql_str(since.isoformat())} "
+        f"and r.time < {sql_str(grace.isoformat())} and lower(r.data->>'tool_name') in ({tools}) "
+        "and coalesce(r.data->>'tool_call_id', '') <> '') t")
+    try:
+        rows = src.psql_rows(sql)
+    except SourceError as exc:
+        return errored("hook", exc)
+    misses, per_cli, missing_cli = [], Counter(), Counter()
+    for r in rows:
+        per_cli[r.get("cli") or "unknown"] += 1
+        if r.get("done"):
+            continue
+        missing_cli[r.get("cli") or "unknown"] += 1
+        misses.append({"id": f"hook:{r['call_id']}", "age_s": age_s(parse_ts(r.get("time")), now),
+                       "cli": r.get("cli"), "tool": r.get("tool")})
+    leg["expected"] = len(rows)
+    leg["detail"] = {"hook_hours": a.hook_hours, "requested_by_cli": dict(per_cli),
+                     "unpaired_by_cli": dict(missing_cli)}
+    return finish_leg(leg, misses, a.max_list)
+
+
+LEG_FUNCS = {"published": leg_published, "sidecar": leg_sidecar, "vault": leg_vault, "hook": leg_hook}
+
+
+# ----------------------------------------------------------------------------- report / metrics
+
+def build_report(src: Sources, now: dt.datetime, a) -> dict:
+    legs = {}
+    for name in a.legs:
+        try:
+            legs[name] = LEG_FUNCS[name](src, now, a)
+        except Exception as exc:  # a leg bug must not hide the other legs
+            legs[name] = errored(name, exc)
+    return {
+        "generated_at": now.isoformat(timespec="seconds"),
+        "grace_minutes": a.grace_minutes,
+        "window_days": a.window_days,
+        "ok": all(l["status"] == "ok" and l["missing"] == 0 for l in legs.values()),
+        "legs": legs,
+    }
+
+
+def render_metrics(report: dict, now: dt.datetime) -> str:
+    out = []
+
+    def block(name: str, help_text: str, rows: list[tuple[str, float]], typ="gauge") -> None:
+        out.append(f"# HELP {name} {help_text}")
+        out.append(f"# TYPE {name} {typ}")
+        out.extend(f"{name}{lbl} {val}" for lbl, val in rows)
+
+    legs = report["legs"]
+    ok_legs = {n: l for n, l in legs.items() if l["status"] == "ok"}
+    block("artifact_parity_missing", "Items that exist at the source but never reached the bus or the next stage, older than grace.",
+          [(f'{{leg="{n}"}}', l["missing"]) for n, l in ok_legs.items()])
+    block("artifact_parity_expected", "Items the leg expected to find downstream (denominator).",
+          [(f'{{leg="{n}"}}', l["expected"]) for n, l in ok_legs.items()])
+    block("artifact_parity_pending", "Items not yet reconciled but younger than the grace window.",
+          [(f'{{leg="{n}"}}', l["pending_in_grace"]) for n, l in ok_legs.items()])
+    block("artifact_parity_oldest_missing_age_seconds", "Age of the oldest miss per leg (0 when none).",
+          [(f'{{leg="{n}"}}', l["oldest_missing_age_seconds"] or 0) for n, l in ok_legs.items()])
+    block("artifact_parity_leg_up", "1 when the leg was evaluated, 0 when a source could not be read.",
+          [(f'{{leg="{n}"}}', 1 if l["status"] == "ok" else 0) for n, l in legs.items()])
+    stages: dict[str, dict] = {s: {"count": 0, "oldest_age_seconds": 0} for s in STAGES}
+    for l in ok_legs.values():
+        stages.update({k: v for k, v in l.get("stages", {}).items()})
+    block("artifact_hold_oldest_age_seconds", "Age of the oldest unresolved hold or stuck row per pipeline stage.",
+          [(f'{{stage="{s}"}}', v["oldest_age_seconds"]) for s, v in sorted(stages.items())])
+    block("artifact_hold_count", "Unresolved holds or stuck rows per pipeline stage.",
+          [(f'{{stage="{s}"}}', v["count"]) for s, v in sorted(stages.items())])
+    block("artifact_parity_last_run_timestamp_seconds", "Unix time of the last reconciler run.",
+          [("", int(now.timestamp()))])
+    return "\n".join(out) + "\n"
+
+
+def atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+# ----------------------------------------------------------------------------- alerting
+
+def load_state(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {"alerted": {}, "last_alert_at": None, "last_counts": {}}
+
+
+def plan_alert(report: dict, state: dict, now: dt.datetime, min_interval_h: float) -> dict | None:
+    """Return {message, ids_by_leg, title} when a NEW miss state needs an alert, else None."""
+    new_by_leg, total_by_leg = {}, {}
+    for name, leg in report["legs"].items():
+        if leg["status"] != "ok":
+            continue
+        seen = set(state.get("alerted", {}).get(name, []))
+        ids = leg.get("all_miss_ids", [])
+        total_by_leg[name] = len(ids)
+        fresh = [i for i in ids if i not in seen]
+        if fresh:
+            new_by_leg[name] = fresh
+    if not new_by_leg:
+        return None
+    last = parse_ts(state.get("last_alert_at"))
+    was_clean = any(state.get("last_counts", {}).get(n, 0) == 0 for n in new_by_leg)
+    if last and (now - last).total_seconds() < min_interval_h * 3600 and not was_clean:
+        return None
+    lines = []
+    for name, leg in report["legs"].items():
+        if leg["status"] != "ok":
+            lines.append(f"{name}: UNREADABLE ({leg.get('error', '')[:80]})")
+        elif leg["missing"]:
+            lines.append(f"{name}: {leg['missing']} missing ({len(new_by_leg.get(name, []))} new), "
+                         f"oldest {fmt_age(leg['oldest_missing_age_seconds'])}")
+    examples = []
+    for name, fresh in new_by_leg.items():
+        by_id = {m["id"]: m for m in report["legs"][name]["misses"]}
+        examples += [i for i in fresh if i in by_id][:2]
+    msg = "Artifact parity: new misses.\n" + "\n".join(lines)
+    if examples:
+        msg += "\ne.g. " + "; ".join(examples[:5])
+    msg += "\nFull list: ~/.local/state/artifact-parity/last-report.json"
+    return {"title": "artifact-parity: new misses", "message": msg, "new": new_by_leg}
+
+
+def send_ntfy(title: str, message: str) -> bool:
+    cmd = shlex.split(os.environ.get("ARTIFACT_PARITY_NTFY_CMD", "")) or [str(NTFY_ALERT)]
+    try:
+        proc = subprocess.run([*cmd, "--title", title, "--priority", "default", "--tags", "artifact,parity",
+                               "--", message], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"artifact-parity: ntfy failed: {exc}", file=sys.stderr)
+        return False
+    if proc.returncode != 0:
+        print(f"artifact-parity: ntfy exit {proc.returncode}: {proc.stderr.strip()[:200]}", file=sys.stderr)
+    return proc.returncode == 0
+
+
+def apply_alert(report: dict, a, now: dt.datetime) -> dict:
+    state_path = a.state_dir / "state.json"
+    state = load_state(state_path)
+    plan = plan_alert(report, state, now, a.alert_min_interval_hours)
+    result = {"sent": False, "new": {k: len(v) for k, v in (plan or {}).get("new", {}).items()}}
+    if plan and send_ntfy(plan["title"], plan["message"]):
+        result["sent"] = True
+        for name, fresh in plan["new"].items():
+            state.setdefault("alerted", {})[name] = sorted(set(state.get("alerted", {}).get(name, [])) | set(fresh))
+        state["last_alert_at"] = now.isoformat(timespec="seconds")
+    # Forget ids that were fixed, so a regression of the same item alerts again.
+    for name, leg in report["legs"].items():
+        if leg["status"] == "ok":
+            live = set(leg.get("all_miss_ids", []))
+            state.setdefault("alerted", {})[name] = sorted(set(state["alerted"].get(name, [])) & live)
+            state.setdefault("last_counts", {})[name] = leg["missing"]
+    atomic_write(state_path, json.dumps(state, indent=1), 0o600)
+    return result
+
+
+# ----------------------------------------------------------------------------- output
+
+def human(report: dict) -> str:
+    lines = [f"artifact parity @ {report['generated_at']} (grace {report['grace_minutes']}m, "
+             f"window {report['window_days']}d): {'OK' if report['ok'] else 'MISSES'}"]
+    for name, leg in report["legs"].items():
+        if leg["status"] != "ok":
+            lines.append(f"  {name:<10} ERROR  {leg.get('error')}")
+            continue
+        lines.append(f"  {name:<10} missing {leg['missing']:>5} / expected {leg['expected']:<6} "
+                     f"pending {leg['pending_in_grace']:<4} oldest {fmt_age(leg['oldest_missing_age_seconds'])}")
+        if leg["detail"]:
+            lines.append(f"             {json.dumps(leg['detail'], sort_keys=True)}")
+        for m in leg["misses"][:3]:
+            lines.append(f"             - {m['id']} ({fmt_age(m.get('age_s'))})")
+        if leg["missing"] > 3:
+            lines.append(f"             ... {leg['missing'] - 3} more (see --json / last-report.json)")
+    return "\n".join(lines)
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--json", action="store_true", help="print the full JSON report")
+    ap.add_argument("--legs", default=",".join(ALL_LEGS), help="comma list of legs to run")
+    ap.add_argument("--window-days", type=int, default=30)
+    ap.add_argument("--grace-minutes", type=float, default=15)
+    ap.add_argument("--hook-hours", type=float, default=24)
+    ap.add_argument("--max-list", type=int, default=200, help="missing keys listed per leg; 0 = all")
+    ap.add_argument("--alert", action="store_true", help="ntfy one summary on NEW misses")
+    ap.add_argument("--alert-min-interval-hours", type=float, default=12)
+    ap.add_argument("--soft-exit", action="store_true", help="exit 0 on misses (errors still exit 2)")
+    ap.add_argument("--metrics-file", type=Path, default=METRICS_FILE)
+    ap.add_argument("--no-metrics", action="store_true")
+    ap.add_argument("--state-dir", dest="state_dir", type=Path, default=STATE_DIR)
+    ap.add_argument("--no-state", action="store_true", help="do not write last-report.json / dedupe state")
+    ap.add_argument("--sidecar-db", type=Path, default=SIDECAR_DB)
+    ap.add_argument("--vault-db", type=Path, default=VAULT_DB)
+    a = ap.parse_args(argv)
+    a.legs = [x.strip() for x in a.legs.split(",") if x.strip()]
+    bad = [x for x in a.legs if x not in LEG_FUNCS]
+    if bad:
+        ap.error(f"unknown leg(s): {', '.join(bad)}")
+    return a
+
+
+def main(argv=None, src: Sources | None = None) -> int:
+    a = parse_args(argv)
+    now = now_utc()
+    report = build_report(src or Sources(), now, a)
+    if not a.no_state:
+        full = json.loads(json.dumps(report))
+        for leg in full["legs"].values():
+            leg["misses"] = leg.get("all_miss_ids", [])  # uncapped worklist
+        atomic_write(a.state_dir / "last-report.json", json.dumps(full, indent=1, default=str), 0o600)
+    if not a.no_metrics:
+        atomic_write(a.metrics_file, render_metrics(report, now))
+    if a.alert and not a.no_state:
+        report["alert"] = apply_alert(report, a, now)
+    for leg in report["legs"].values():
+        leg.pop("all_miss_ids", None)
+    print(json.dumps(report, indent=2, default=str) if a.json else human(report))
+    if any(l["status"] != "ok" for l in report["legs"].values()):
+        return 2
+    if any(l["missing"] for l in report["legs"].values()):
+        return 0 if a.soft_exit else 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
