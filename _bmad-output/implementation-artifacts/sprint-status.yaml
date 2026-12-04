@@ -41,7 +41,7 @@ development_status:
   1-3-bus-runtime-and-retention: done
   1-4-inline-store-to-minio: done
   1-5-policy-hubs-metrics: done
-  1-6-publish-py-via-service: backlog
+  1-6-publish-py-via-service: done
   1-7-live-proof-and-finalized-skill: backlog
   epic-1-retrospective: optional
 

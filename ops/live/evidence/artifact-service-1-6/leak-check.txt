@@ -1,0 +1,16 @@
+Leak grep over the runtime stderr log (kept local in /tmp, logs are never committed), the client stdout/stderr of every run
+(hub URLs in the receipts carry the hub token by design: that is today's receipt, so the .out files are scanned for the S3 key only).
+Counts (0 = clean):
+hub token in runtime log + client stderr: 0
+s3 secret key in runtime log + all client output: 0
+X-Amz-Signature in runtime log: 0
+inline page text in runtime log: 0
+
+How (values read with `op read` into shell variables, never printed; run in /tmp/proof-1-6):
+  TOKEN=$(op read "op://DeLoSecrets/osv2ikrkqowlquv6vkyn3xx6au/credential")   # hub token
+  SK=$(op read "op://DeLoSecrets/pu2opum6bnvhqln5d3ucgjjbva/credential")      # artifact-service S3 secret key
+  cat /tmp/as-1-6-stderr.log run1.err run2.err rej1.err | grep -c -F -e "$TOKEN"
+  cat /tmp/as-1-6-stderr.log run1.out run1.err run2.out run2.err rej1.out rej1.err | grep -c -F -e "$SK"
+  grep -c -i X-Amz-Signature /tmp/as-1-6-stderr.log
+  grep -c 'naïve' /tmp/as-1-6-stderr.log        # a word only the page body contains
+The committed transcript's run outputs were redacted (TOKEN -> <hub-token>) and re-grepped: 0 hits.

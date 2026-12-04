@@ -1,0 +1,68 @@
+Story 1.6 live proof: publish.py via artifact-service against real MinIO/NATS/Candystore (2026-12-04).
+Runtime: `op run --no-masking --env-file ops/systemd/artifact-service/artifact-service.env.op -- python3 -m artifact_service run`
+(cwd services/artifact-service, started by hand, stopped afterwards; the unit is not installed).
+Client: `ARTIFACTS_VIA_SERVICE=1 python3 ~/code/skillex/all-skills/artifacts/scripts/publish.py /tmp/proof-1-6/page.html --name story-1-6-proof --project bloodbank`
+Revisions: client skillex/all-skills de62541 (the run below); service bloodbank 763486c (stories 1.1-1.5).
+Review fixes after the proof: all-skills 2aef2f6 (socket-error wrapping, dry-run limit order, tests only; wire format unchanged).
+Hub tokens in index URLs are redacted as <hub-token>. Ids, states and digests only.
+
+== local file
+e8f69e71f2aa28175cdb63807f88833f44c56d211adac9e87d70756fc7933bff  page.html
+
+== run 1: exit 0, last stdout line is the URL
+{
+  "project": "bloodbank",
+  "project_source": "--project",
+  "date": "2026-12-04",
+  "name": "story-1-6-proof",
+  "files": 1,
+  "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/story-1-6-proof/index.html",
+  "verified": 1,
+  "ok": true,
+  "state": "published",
+  "command_id": "51680aa8-8174-40e0-8b18-32f18ca0daa9",
+  "idempotency_key": "67323f20-dbbb-5286-8baf-0de10566eeda",
+  "event_ids": [
+    "67323f20-dbbb-5286-8baf-0de10566eeda"
+  ],
+  "date_index_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/index-<hub-token>.html",
+  "project_index_url": "https://s3.delo.sh/projects/bloodbank/index-<hub-token>.html"
+}
+https://s3.delo.sh/projects/bloodbank/2026-12-04/story-1-6-proof/index.html
+
+== anonymous GET of that URL (no credentials)
+status=200 content-type=text/html; charset=utf-8
+e8f69e71f2aa28175cdb63807f88833f44c56d211adac9e87d70756fc7933bff  (anonymous GET body)
+local sha256 equal: yes
+
+== Candystore: select producer, service, causationid, origin.basis from events where id = event_ids[0]
+artifact-service|artifact-service|51680aa8-8174-40e0-8b18-32f18ca0daa9|artifact_service   (causationid == command_id)
+
+== command spool after run 1: empty (bus.py --pending: pending [], rejected [])
+
+== run 2 (same command line): exit 0
+{
+  "project": "bloodbank",
+  "project_source": "--project",
+  "date": "2026-12-04",
+  "name": "story-1-6-proof",
+  "files": 1,
+  "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/story-1-6-proof/index.html",
+  "verified": 1,
+  "ok": true,
+  "state": "duplicate",
+  "command_id": "27ae13f4-e8b9-4e69-bedd-c55071f4eb60",
+  "idempotency_key": "67323f20-dbbb-5286-8baf-0de10566eeda",
+  "event_ids": [
+    "67323f20-dbbb-5286-8baf-0de10566eeda"
+  ]
+}
+https://s3.delo.sh/projects/bloodbank/2026-12-04/story-1-6-proof/index.html
+
+== extra: a folder with .env through the service -> rejected by the service, exit 1 (client carries no policy)
+stderr: {"ok": false, "state": "rejected", "command_id": "e81171f6-a602-45d7-ad2e-c26b8c3b09be", "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/story-1-6-reject/index.html", "error": "credential_file: refusing to make .env public: it looks like a credential file", "error_code": "credential_file", "retryable": false}
+entry moved to .rejected/ as a slim record; the next publish.py run printed the one-line stderr warning for it:
+artifacts: command e81171f6-a602-45d7-ad2e-c26b8c3b09be (https://s3.delo.sh/projects/bloodbank/2026-12-04/story-1-6-reject/index.html) was rejected by artifact-service: credential_file: refusing to make .env public: it looks like a credential file (remove <spool>/.rejected/e81171f6-a602-45d7-ad2e-c26b8c3b09be.json to dismiss)
+anonymous GET of the rejected URL: 404. The record was removed afterwards (dismissed).
+
+== runtime after the proof: stopped (SIGTERM, 'stopping: letting running commands finish'), textfile removed; unit not installed (systemctl --user is-enabled: not-found)

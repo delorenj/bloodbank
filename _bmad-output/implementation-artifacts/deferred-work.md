@@ -85,3 +85,11 @@ source_spec: `spec-1-5-policy-hubs-metrics.md`
 severity: low
 reason: Pre-existing: publish.py build_indexes renders the same href (html.escape only), and story 1.5 AC2 requires byte-identical hub output to the legacy path (golden fixture plus live parity). Artifact names are slug-safe (^[a-z0-9][a-z0-9._-]*$) but entry paths are only safe_path. Fix in hubs.render_day by quoting name/entry in the href, deliberately regenerating tests/fixtures/hubs/*.html, once parity with the legacy renderer no longer binds (story 5.5) or with publish.py changed in the same commit.
 status: open
+
+### DW-12: Unreadable `deferred:` items in spec-1-6-publish-py-via-service.md
+origin: spec-deferred-malformed 7b3133af0c97
+location: n/a
+source_spec: `spec-1-6-publish-py-via-service.md`
+severity: low
+reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str). Read `spec-1-6-publish-py-via-service.md`'s frontmatter and re-file them by hand.
+status: open
