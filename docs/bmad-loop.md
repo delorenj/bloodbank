@@ -11,6 +11,9 @@ finished stories with a false "manual rollback required").
 checkout `~/code/33GOD/bloodbank` is never clean: parallel agents edit it all day. So loops
 run in a dedicated clone, `~/code/bloodbank-loop`, `scm.isolation = "none"`:
 
+Provision or refresh it with `ops/bmad-loop-clone.sh` (the `_bmad/` install, skills and hooks
+are gitignored, so a bare clone lacks them). Then:
+
 ```bash
 cd ~/code/bloodbank-loop
 git pull --rebase origin main            # start from the latest main
@@ -31,6 +34,6 @@ is deselected: it finds `/usr/bin/copilot` on this host and fails on main.
 
 ## Policy
 
-`.bmad-loop/policy.toml` is tracked (shared limits, verify, reviewer = codex, triage = opus).
+`.bmad-loop/policy.toml` is tracked (shared limits, verify, triage = opus). Review runs on claude: codex needs a per-directory hook-trust dialog accepted once in the clone (`codex`, "Trust all and continue"), then uncomment `[adapter.review]`.
 `bmad-loop init` re-adds it to `.gitignore`; delete that line again. Runtime dirs
 (`.bmad-loop/runs/`, `.bmad-loop/cache/`, `_bmad/render/`) stay ignored.

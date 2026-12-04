@@ -133,8 +133,11 @@ cleanup_session_on_finish = true  # kill the run's tmux session when it finishes
 # after the [adapter] keys above.
 # [adapter.dev]
 # model = "opus"
-[adapter.review]
-name = "codex"
+# Review runs on claude, the default. Pilot reviews with codex, but codex keeps a per-directory
+# hook-trust grant (interactive dialog) that a fresh clone lacks; to switch: run `codex` once in
+# the loop clone, accept both prompts, then uncomment.
+# [adapter.review]
+# name = "codex"
 # model = "gpt-5-codex"
 # stop_without_result_nudges = 5     # e.g. a multi-turn review needs more nudges than dev
 [adapter.triage]
