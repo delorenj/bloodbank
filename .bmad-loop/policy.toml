@@ -1,0 +1,273 @@
+# bmad-loop orchestration policy. All keys optional; defaults shown.
+
+[gates]
+mode = "per-epic"            # none | per-epic | per-story-spec-approval
+retrospective = "notify"     # never | notify | auto — auto runs a headless /bmad-retrospective -H session at each epic boundary and for a finished last epic at run end ([adapter.retro]) and commits its doc + board
+
+[limits]
+max_review_cycles = 3
+max_dev_attempts = 2
+artifact_file_max_mb = 5    # raw-byte cap for each ignored artifact selected for publication
+artifact_payload_max_mb = 10 # raw-byte cap across all selected ignored publication artifacts
+max_followup_reviews = 1     # additional review rounds granted solely because a finalized (status: done) round still recommended a follow-up; once spent, such a round converges + refiles the recommendation instead of burning another cycle. 0 = never honor a pass's own recommendation
+# 240, as pjangler: 90 min kills a working session at the dev->review handoff.
+session_timeout_min = 240
+git_timeout_s = 120          # bound on any single git subprocess; exceeding it pauses/degrades (never crashes the run) — raise on a loaded host or a very large worktree
+teardown_grace_s = 20        # verified teardown: poll a killed session window up to this long, then force-kill its pane pids and re-kill (#157). 0 = single unverified best-effort kill
+stop_without_result_nudges = 1
+dev_stall_grace_s = 600      # silence grace armed at dev/review launch and re-armed by transport activity or fresh Stop/idle evidence before bounded recovery; also the transcript-idle notice threshold (journal session-idle/session-active, TUI idle age). 0 = no launch timer (and no idle notice), but a result-less turn end still fails fast
+session_start_grace_s = 120  # seconds a session whose CLI maps SessionStart may run without one before a session-start-missing journal notice (and, with session_start_exit, the early exit); 0 = off
+session_start_exit = false   # true: a session whose CLI maps SessionStart and that has delivered no hook event of any kind by session_start_grace_s ends there non-completed instead of waiting out session_timeout_min, taking the existing uncharged pauses (hook channel silent, or parked / no work produced when the pane shows a parked prompt or never changed). false: the notice stays observation only
+dev_stall_nudges = 2         # best-effort wake nudges per silent grace before stalling; fresh Stop/idle evidence restores this budget. 0 = stall on grace expiry
+dev_stall_nudges_cap = 6     # total (never-restored) nudge bound per dev/review session; bounds launch-time recovery and Stop/idle budget refills because an accepted nudge does not guarantee a wake. 0 = stall on first grace expiry
+workflow_stall_nudges_cap = 3 # total (never-restored) stall nudges for an injected plugin-workflow session before it is called stalled; bounds a session that finished its work but never wrote its completion marker. 0 = stall on first grace expiry
+quota_wait_max_min = 300     # cumulative minutes one session may wait out a usage-window reset (pane shows the CLI's wait line, transcript idle) with its timeout frozen and stall nudge held; past it the session ends parked. 0 = off
+dev_contract_nudge = true    # true: one targeted nudge per session (#276) when a Stop finds a spec finalized to a terminal frontmatter status but missing its `## Auto Run Result` marker, asking the skill to append it and end its turn; sent exactly once, never refilled, touches no stall counters. false: rely only on harness-side frontmatter synthesis
+max_tokens_per_story = 20000000   # dev + 2-3 adversarial review passes land at 7-15M weighted; a hit ceiling kills a finished-but-uncommitted story
+cache_read_weight = 0.1      # cache reads bill at ~0.1x input on all vendors; 1.0 = count raw
+session_budget_mode = "warn"  # off | warn | enforce — weighted per-SESSION cap sampled every ~30s mid-session; warn = one ATTENTION + breadcrumb; enforce = wrap-up nudge (best-effort courtesy; the kill is the guarantee) then over_budget termination (retry→defer). Live-verified on claude; other transcript parsers sample best-effort (mid-turn flush unverified); inert where no mid-session usage signal exists (usage_parser "none", copilot's shutdown-only flush)
+max_tokens_per_session = 4000000 # weighted cap a single session may spend before the guard trips; healthy sessions run ~1-2.5M weighted, so the default trips only true runaways (#158)
+session_budget_grace_s = 240 # enforce mode: seconds a tripped session gets to wrap up after the nudge before over_budget termination. 0 = terminate at trip, no nudge
+usage_limit_action = "pause" # pause | relaunch — a session that ends on a usage limit or account StopFailure: pause = the uncharged usage-limit pause; relaunch = relaunch it at once as an uncharged retry (BMAD_LOOP_USAGE_RELAUNCH=<n> in the session env, for account rotation) (#959)
+max_usage_relaunches = 3     # relaunch mode: uncharged usage relaunches per story (dev, fix and review together); at the cap the session pauses instead. 0 = always pause
+
+[verify]
+# Deterministic gates run by the orchestrator after a clean review, before commit.
+# Fast local suites, each proven green on main 2026-12-04 (~40s total). The one
+# known pre-existing failure (finds /usr/bin/copilot) is deselected, not fixed here.
+# artifact-service tests join in only once that service exists.
+commands = [
+  "mise run smoketest:schemas",
+  "cd services/agent-hooks && python3 -m pytest tests -q -p no:cacheprovider --deselect tests/test_hub_migration.py::test_cli_discovery_works_with_user_service_path",
+  "cd services/artifact-sidecar && /home/delorenj/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m pytest test_sidecar.py -q -p no:cacheprovider",
+  "if [ -d services/artifact-service/tests ]; then cd services/artifact-service && python3 -m pytest tests -q -p no:cacheprovider; fi",
+]
+command_timeout_min = 30     # per-command wall-clock bound (minutes); a command running past it is killed and fails as an ordinary verify failure
+stream_capture_kb = 256      # per-stream cap (KiB) on the verifier stdout/stderr retained under the run's verify/ directory; the TAIL is kept and the journal records the full byte count plus a truncation flag. 0 = capture nothing (records still land, with null pointers)
+env_fault_rc = 0             # exit status a [verify] command uses to declare an environment fault (pause, attempt not charged) instead of a code failure. 0 = disabled; 75 (EX_TEMPFAIL) is a good choice
+reuse_unchanged = false      # true: a skip-review gate reuses the green dev/fix pass instead of re-running the commands when HEAD and the git-visible worktree are unchanged since it (submodules and nested repos fingerprinted recursively); ignored files, including those inside submodules, and non-git state are blind spots
+
+[environment]
+# Orchestrator-run health checks (e.g. a local container or database). They run
+# before [verify] commands, before session launches, and before a failed attempt
+# is charged. A failing probe (nonzero exit, timeout, unrunnable) is an
+# environment fault: the run pauses and the attempt is not charged.
+probes = []                  # e.g. ["pg_isready -h localhost", "curl -fsS http://localhost:54321/health"]
+probe_timeout_s = 60         # per-probe wall-clock bound; running past it is a failure
+
+[notify]
+desktop = true               # notify-send (Linux) / osascript (macOS) / PowerShell toast (Windows), best-effort
+file = true                  # ATTENTION file in the run dir
+
+[review]
+# enabled = true  -> run a follow-up review session (the dev primitive re-invoked
+#                    on the done spec for a fresh review pass) after a dev pass.
+# enabled = false -> skip that session; the dev pass's own inline review
+#                    is the only review and it finalizes the story straight to done.
+enabled = true
+# trigger (only consulted when enabled = true) decides WHEN that session runs:
+#   "recommended" -> only when the dev pass flags the story with
+#                    `followup_review_recommended: true` (it self-reviews inline
+#                    and flags this when its changes warrant an independent pass).
+#   "always"      -> run the second-opinion review on every story.
+# The loop is bounded by limits.max_review_cycles (hard cap) and damped by
+# limits.max_followup_reviews (a round that finalizes the story yet keeps
+# recommending a follow-up converges + refiles once the grant is spent) either way.
+trigger = "recommended"
+# What a timeout-like review verdict (timeout/stalled/over_budget) costs:
+#   "retry"           -> burn a review cycle per timeout until max_review_cycles (default).
+#   "salvage-if-done" -> if the dev product is already finalized and verify passes,
+#                        commit it and refile the outstanding follow-up to deferred work.
+#   "defer"           -> give up on the first timeout-like verdict.
+on_timeout = "salvage-if-done"
+# A review that writes sprint-status back off `done` (the sign-off the
+# orchestrator recorded at dev time) pauses the run naming both sides of the
+# disagreement: nothing in the review loop re-advances the board.
+# "escalate" is the only value.
+on_status_contradiction = "escalate"
+
+[stories]
+# Story-queue source. "sprint-status" (default) walks sprint-status.yaml written
+# by bmad-sprint-planning. "stories" opts into folder+id dispatch: the loop reads
+# a typed stories.yaml (Story Breakdown output, sibling of SPEC.md) and dispatches
+# each entry by spec-folder + story id. "tickets" drives the BMAD v7 ticket tree
+# of [core] active_initiative through _bmad/method/scripts/tickets.py
+# (experimental; see docs/tickets-guide.md). `bmad-loop run --spec <folder>`
+# forces stories mode for a single run regardless of this setting.
+source = "sprint-status"     # sprint-status | stories | tickets
+# Required (and must parse) when source = "stories": the project-relative path to
+# the epic's spec folder holding stories.yaml + SPEC.md. Ignored by the other sources.
+spec_folder = ""
+
+[tickets]
+# Ticket-tree runs (source = "tickets"); ignored by the other sources.
+# Who marks a ticket done once its build passes the verify and review gates:
+#   "auto"  -> bmad-loop runs `tickets.py mark <ref> done` (default).
+#   "never" -> the plan stays at `built` for a human to mark.
+mark_done = "auto"           # auto | never
+# When a ticket gets the thorough review: "high-risk" (its risk is high), "always", "never".
+thorough_review = "high-risk"  # never | high-risk | always
+
+[adapter]
+name = "claude"              # claude | codex | gemini | copilot | antigravity | opencode-http (alias: opencode) | <custom .bmad-loop/profiles/*.toml>
+model = ""                   # empty = CLI default model (opencode-http wants "provider/model")
+effort = ""                  # reasoning effort, free-form (e.g. "high", "max"); empty = provider default.
+                             # Sent by opencode-http as the per-prompt `variant`; the tmux CLIs ignore it
+cleanup_session_on_finish = true  # kill the run's tmux session when it finishes (false keeps it for inspection)
+# extra_args replaces the profile's default permission-bypass flags when set:
+# extra_args = ["--permission-mode", "bypassPermissions"]
+# permission_mode = "sandboxed"      # bypass (default) | sandboxed: launch the profile's
+#                                    # non-blocking sandboxed args instead of bypass_args
+#                                    # (claude and codex, linux/macOS); stages inherit it
+#                                    # even when they switch client
+# Optional overrides of the CLI profile's own defaults (unset = inherit the
+# profile's shipped value; copilot ships usage_grace_s = 8 and
+# stop_without_result_nudges = 5):
+# usage_grace_s = 8.0                # seconds to poll the transcript for token usage after a session ends
+# stop_without_result_nudges = 5     # result-less Stop signals tolerated before a session is called stalled
+
+# Per-stage overrides for the dev, review, sweep-triage and auto-retrospective
+# passes. Unset keys inherit from [adapter] when the stage runs the same client;
+# a stage that switches client falls back to that profile's defaults instead
+# (model, effort and extra_args are client-specific). Stage tables must come
+# after the [adapter] keys above.
+# [adapter.dev]
+# model = "opus"
+[adapter.review]
+name = "codex"
+# model = "gpt-5-codex"
+# stop_without_result_nudges = 5     # e.g. a multi-turn review needs more nudges than dev
+[adapter.triage]
+model = "opus"
+# [adapter.retro]                    # gates.retrospective = "auto" sessions
+# model = "opus"
+# With an opencode-http base, effort tunes reasoning per stage (opencode-http
+# only — a tmux CLI ignores it and `bmad-loop validate` warns):
+# [adapter.review]
+# effort = "max"                     # e.g. a deeper review pass than dev
+
+[sweep]
+# Deferred-work sweep: triage + execute open deferred-work.md entries.
+auto = "never"               # never | per-epic | run-end (auto-triggered sweeps never prompt)
+max_bundles = 5              # bundles executed per sweep; triage excess is truncated
+max_triage_attempts = 2      # triage validation retries before escalating
+max_migration_attempts = 2   # legacy-ledger migration retries before escalating
+repeat = false               # after a cycle completes, re-triage and continue on newly deferred work
+max_cycles = 5               # safety cap on total cycles per sweep run when repeat = true
+
+[cleanup]
+# Disk reclamation for .bmad-loop/runs. Only terminal (finished/stopped) runs are
+# ever touched; paused/interrupted runs stay intact so they remain resumable.
+# `bmad-loop clean` applies these, and every run/sweep start reconciles worktrees
+# leaked by a mid-flight stop.
+run_retention = 10           # newest concluded runs kept whole; older ones are trimmed/archived (0 keeps none)
+retention_days = 0           # 0 = disabled; else also keep runs newer than N days regardless of count
+trim_artifacts = true        # drop the heavy worktrees/ tree from concluded runs (run stays viewable in the TUI)
+archive_old = true           # archive (.bmad-loop/archive/<id>.tar.gz) rather than hard-delete runs past the window
+auto_clean_on_finish = true  # reconcile stale worktrees + apply retention when a run finishes cleanly
+clean_tmp = true             # let engine plugins clean their /tmp scratch on finish (e.g. Unity MCP server zips)
+
+[scm]
+# Source-control isolation + merge-back. Defaults reproduce today's behavior:
+# work happens in place on the checked-out branch, with no branches.
+isolation = "none"           # none | worktree. In place, but ONLY in the dedicated loop clone (see docs/bmad-loop.md): run/validate refuse any dirty tree, and the bloodbank main checkout is never clean (parallel agents).
+branch_per = "story"         # story | run (worktree mode only; "run" forces delete_branch = false)
+target_branch = ""           # "" = the branch checked out at run start
+merge_strategy = "merge"     # ff | merge | squash (worktree mode merges the unit branch into target locally)
+delete_branch = true         # delete the unit branch after a successful merge
+keep_failed = true           # keep a failed unit's worktree+branch for inspection
+rollback_on_failure = false  # in-place (isolation="none") recovery after a failed attempt. false = never touch the tree; pause with manual recovery steps. true = auto-revert the attempt's tracked changes + remove only the untracked files this run created (WARNING: discards the attempt's uncommitted work; never a blanket git clean). Governs unattended/stopped attempts only: a resolved escalation's re-drive always auto-recovers regardless (reverts the failed source, keeps the corrected spec). Prefer isolation="worktree" to avoid touching your main checkout.
+preserve_keep = 20           # attempt-preserve/* recovery branches, attempt-preserve-dirty/* rollback snapshots and merge-preflight-preserve/* merge pre-flight snapshots kept at run start (per family), newest by committer date; the tail is deleted (0 = never prune)
+failed_diff_max_mb = 5       # per-file size cap (MB) for untracked files in a kept-failed unit's changes.patch; oversized files are skipped with a marker
+failed_diff_unlimited = false # true = capture the failed-unit diff with no size cap (may produce very large patches; warns when active)
+# commit_message_template: when set, the commit message dev sessions use for a
+# story's commit. {story_key}, {run_id} and {story_title} (the spec's `title:`
+# frontmatter, else a first `#` heading, minus any "Story <id>:" label; falls back to the
+# key) are substituted.
+# Empty = built-in default.
+commit_message_template = ""
+max_parallel = 1             # units in flight at once (parallel fan-out unbuilt; values > 1 clamp to 1)
+# A git worktree checks out tracked files only, so gitignored MCP/CLI configs are
+# absent from every fresh worktree and isolated sessions can't reach their MCP
+# server. seed_adapter_defaults copies each loaded adapter's own config files
+# (claude -> .mcp.json/.claude/settings.json, codex -> .codex/config.toml, etc.)
+# into the worktree; worktree_seed adds extra project-specific gitignored paths.
+seed_adapter_defaults = true # seed each loaded adapter's default gitignored configs into worktrees
+worktree_seed = []           # extra gitignored files to copy into each worktree, on top of adapter defaults
+
+[plugins]
+# Trust allowlist for BUILTIN plugins: a shipped plugin's in-process [python]
+# module is imported only when its name is listed here. Empty = none trusted.
+# A project plugin under .bmad-loop/plugins/<name>/ with hooks, workflows, seeds
+# or [python] is NOT enabled here: it runs only under a content grant recorded
+# outside this file with `bmad-loop plugins enable <name>` (re-pin a changed one
+# with `bmad-loop plugins accept <name>`). Until granted it is inert; a project
+# plugin named here without a grant fails startup. Settings-only plugins load freely.
+enabled = []                 # e.g. ["unity"]
+
+# The game-engine layer is a plugin. For a Unity project whose dev/sweep cycle
+# drives a live Editor via an Editor MCP, enable it above and configure it here:
+#   [plugins.unity]
+#   editor_mode = "shared"       # shared (live Editor; requires scm.isolation = "none")
+#                                # | per_worktree (one Editor per worktree; requires
+#                                #   scm.isolation = "worktree")
+#   mcp = "ivanmurzak"           # which Editor MCP the scripts target: ivanmurzak | coplaydev
+#   unity_path = ""              # Editor binary for a per_worktree launch ("" = auto-detect)
+#   ready_timeout_sec = 600      # how long the readiness gate waits for the Editor + MCP
+#   ready_grace_sec = -1         # delay before the first probe (-1 = auto: per_worktree waits)
+
+[tui]
+# low_frame_rate = true caps Textual to 15fps and disables animations (sets
+# TEXTUAL_FPS=15 / TEXTUAL_ANIMATIONS=none at launch). Fixes repaint tearing
+# over slow/high-latency links (SSH, Tailscale). Equivalent to launching with
+# `bmad-loop tui --low-frame-rate`. Takes effect the next time the TUI starts.
+low_frame_rate = false
+# Persisted dashboard pane sizes, in terminal cells. 0 = unset (use the built-in
+# default proportions). The TUI writes these when you resize a pane by mouse-drag
+# or the Ctrl+W resize mode; they are re-applied on the next launch. Usually you
+# won't hand-edit these — resize in the TUI instead.
+# left_width = 0        # sidebar width, columns
+# runs_height = 0       # Runs pane height, rows
+# deferred_height = 0   # Deferred pane height, rows
+# tasks_height = 0      # Tasks table height, rows
+
+[operator]
+# Let a dev session park a story at `awaiting-operator`: its agent-doable work is
+# finished and COMMITTED, but its acceptance criteria include external actions
+# only a human can perform (buy a domain, publish a DNS record, grant an API
+# key). The story commits, the run moves on to the next one, and what is owed is
+# recorded in the story spec's `operator_actions:` frontmatter. Complete such a
+# story with `bmad-loop confirm <story-key>` once you have done those actions.
+# Turn this off to hold sessions to the two older outcomes (done / blocked).
+enabled = true
+# What happens when a REVIEW pass concludes a `done` story still owes such
+# actions and finalizes its spec at awaiting-operator. "escalate" (default): the
+# review is not offered the park and the demotion is not accepted. "park": the
+# review prompt offers the park, and a demotion that passes the verify gate
+# moves the board done -> awaiting-operator, commits, and parks the story.
+# on_review_demotion = "escalate"
+
+[mux]
+# Terminal-multiplexer backend for this machine (the transport axis — which
+# tmux-like program hosts sessions; independent of [adapter], the coding-CLI
+# axis). Machine-specific: `bmad-loop init` gitignores policy.toml, so this
+# choice never travels to teammates on other machines or OSes.
+# Unset = auto-select: the BMAD_LOOP_MUX_BACKEND env var wins, then this key,
+# then the platform default (win32: psmux, elsewhere: tmux) when installed,
+# then the first registered backend that matches this platform and is
+# available. Naming a backend that is not registered fails loudly at launch.
+# `bmad-loop mux` lists backends and shows the selection; `bmad-loop mux set
+# <name>` writes this key. Takes effect on the next bmad-loop invocation.
+# backend = "tmux"
+# psmux only: true = use an absolute PSMUX_DATA_DIR your profile exports into
+# every shell as the session registry, instead of bmad-loop's derived
+# per-project one. Leave false for a value typed into a single shell.
+# Takes effect on the next bmad-loop invocation; a running TUI refuses launches
+# until restarted.
+# honor_ambient_psmux_data_dir = false
+
+[skills]
+# Also resolve skills from the user-level folders each coding CLI loads on its
+# own (for example ~/.agents/skills after `npx skills add -g`), as declared in
+# its profile's [user_skills] table. Off = only the project's skill trees.
+user_roots = true   # ~/.claude/skills/bmad-build-auto shadows the project copy; make the checks read the copy that runs

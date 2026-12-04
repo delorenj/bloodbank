@@ -132,3 +132,11 @@ claudemap-maps.json
 /.agents/skills
 
 .env.jev-ingress
+# bmad-loop runtime state is never committed. NOTE: `bmad-loop init` re-adds
+# `.bmad-loop/policy.toml` here on every run; we deliberately track it (tuned
+# limits and verify commands every agent and machine shares, no credentials).
+# Re-delete the line if init puts it back.
+!.bmad-loop/policy.toml
+.bmad-loop/runs/
+.bmad-loop/cache/
+_bmad/render/
