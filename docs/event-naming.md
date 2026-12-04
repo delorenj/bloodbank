@@ -431,7 +431,7 @@ Segment 4 of `type` MUST be one of:
 | `escalation`       | (none)                   | Reserved generic entity; no live schema (the `portfolio` domain was retired, BB-78). |
 | `activity`         | `project`                | One audience-specific activity report over a bounded window of a project's repos, boards and agent sessions. |
 | `deployment`       | `project`                | One install of a project's built artifact on a target (phone, host service, site); version, commit, checksum and target live in data. |
-| `artifact`         | `project`                | One durable user-facing deliverable of a project (diagram, chart, document, idea, BMAD artifact) captured into content-addressed storage before publication; digest, media type, revision and provenance live in data, never paths or bytes. |
+| `artifact`         | `project`                | One durable user-facing deliverable of a project (diagram, chart, document, idea, BMAD artifact) captured into content-addressed storage before publication; digest, media type, revision and provenance live in data, never paths or bytes. `created` is the sidecar's capture of an agent-written deliverable; `published` is the artifacts skill pushing a page, file, folder, video or gallery to a host (MinIO projects/share, R2 video): entry URL, per-file digest manifest and publisher identity live in data. |
 | `duty`             | `crank`                  | One Wingman duty session: from going on duty to going off. `data.duty_id` is the session and the envelope `correlationid`. |
 | `binding`          | `crank`                  | One crank bound to one live interactive agent session (cli + native session id + pid/start time; the pane is location only), with its own Candybar. Born on `binding.created`, gone on `binding.ended`, whose `data.reason` says how (`orphan_reaped` = terminated non-explicitly). |
 | `alert`            | `crank`, `genesis`       | `crank`: one line Wingman said to the operator about crank tabs (a tab waiting, finished, broken, waiting too long, or the focused tab's progress); the signals behind it live in data. `genesis`: one thing that needs the operator (a desk asked for help, a gateway failure, a private-content guard firing); `data.reason` and `data.severity` say which. |
@@ -687,8 +687,9 @@ of the same artifact form a stable bucket. Every `audio.memo.*` stage uses
 `memo:<memo_id>`, where `memo_id = uuid5(NAMESPACE_URL, "s3://holocene-auto/" + key)`. A `project.activity.recorded`
 uses `project:<project_slug>` — the slug from the project's `.project.json`
 — never `activity:<slug>`; the bucket names the aggregate, not the entity.
-A `project.artifact.created` event uses the same `project:<project_slug>`
-bucket: the artifact is a fact of the same aggregate.
+A `project.artifact.created` or `project.artifact.published` event uses the
+same `project:<project_slug>` bucket: the artifact is a fact of the same
+aggregate.
 An `llm.usage.recorded` event uses `usage:<usage_id>`, and an
 `llm.allowance.observed` event uses
 `allowance:<provider>:<account_id>:<window>` so retries and observations for
@@ -806,6 +807,49 @@ producer delivery marker or a project producer-output tree (`_bmad_output/`,
 operator-allowlisted roots, never from inline strings. The
 bytes never travel in the event; they live in the sidecar's content-addressed
 store before the event is published (docs/project-artifact-sidecar.md).
+
+`bloodbank.project.artifact.published` is the publish fact of the `artifacts`
+skill (`publish.py`, `video.py`). It is deliberately NOT `artifact.created`:
+`created` is a deliverable the sidecar *captured* into content-addressed
+storage out of an agent event (content ref, revision, `causationid ==
+source_event.id`, closed capture-basis enum), while `published` is a
+deliverable a publisher *pushed* to a host, a different fact with a different
+payload (`entry_url`, a file manifest, no content ref, no causation chain).
+One page can be both; neither implies the other. Producer is `artifacts-skill`,
+service `artifacts`, `kind` `event`, schema
+`schemas/bloodbank/project/artifact.published.json`. Besides the bucket rule
+and the path hygiene, `assert_project_invariants` enforces:
+
+- `data.artifact.host` is `minio-projects`, `minio-share` or `r2-video`;
+  `url_date` (YYYY-MM-DD) exists iff the host is `minio-projects`.
+- `entry_url` is an https URL and is required for `minio-projects` and
+  `r2-video`. It is FORBIDDEN for `minio-share`: share links are bearer
+  secrets, so a share carries `share_token_sha256` (sha256 hex of the token)
+  instead, and no string anywhere in `data` may contain an
+  `s3.delo.sh/share/` URL. `share_token_sha256` is refused on other hosts.
+- `files` holds 1 to 255 entries, `path` relative (no leading slash, no `..`,
+  unique), `sha256` hex (null only with an `etag`, for a backfill that did not
+  re-read bytes), `bytes`, `media_type`.
+- `file_count == len(files)`, `bytes_total == sum(files[].bytes)` and
+  `manifest_sha256` recomputes: sha256 over the sorted lines
+  `"<path> <sha256 or etag:<etag>>\n"`.
+- Identity is deterministic so a republish dedupes: `artifact_id =
+  uuid5(6f1b0c4e-3d2a-5b8e-9c71-a0b1c2d3e4f5, "host|project|url_date|name")`
+  (`url_date` empty when absent) names the published location, and the
+  envelope `id` is the uuid5 of the same string plus `|manifest_sha256`.
+  Identical bytes at the same location are the same event (JetStream
+  `Nats-Msg-Id` and Candystore `ON CONFLICT` collapse it); changed bytes are a
+  new event with the same `artifact_id`. `correlationid` is the event id unless
+  the publisher runs inside an agent turn that exports one; `causationid` is
+  null or a uuid.
+- `data.origin`: `basis` is `skill_publish` or `skill_backfill`, `tool` is
+  `publish.py` or `video.py`, `machine` is the short hostname, `agent`
+  `{cli, session_id, agent_name}` is best-effort, `published_at` is RFC 3339.
+
+`bin/bb-emit` derives the envelope `id` for this type from the payload, so
+`bb emit --check --type bloodbank.evt.project.artifact.published` with the
+payload on stdin passes. The valid sample envelope is
+`services/agent-hooks/tests/fixtures/project.artifact.published.sample.json`.
 
 ---
 

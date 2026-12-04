@@ -57,6 +57,37 @@ Invariants (stdlib, fail-loud): content.ref == `sha256:`+sibling sha; render
 digest differs; causation binding; basis allowlist; RFC3339 created_at;
 no-absolute-path hygiene across all of `data`.
 
+## Sibling contract: `bloodbank.project.artifact.published`
+
+The sidecar only sees what an agent wrote or said. Pages published on
+purpose with the `artifacts` skill (`publish.py` to MinIO
+`s3.delo.sh/projects/<project>/<date>/<name>/` or the share bucket,
+`video.py` to R2 behind `v.delo.sh`) never pass through it, so
+`artifact.created` never described them: 387 dated MinIO artifacts in 30 days
+left no event. `bloodbank.project.artifact.published` /
+`bloodbank.evt.project.artifact.published` is that missing fact, emitted by
+the publisher itself (`producer` `artifacts-skill`, `service` `artifacts`).
+
+Why a separate event rather than another `basis` on `created`: `created`
+carries a content-addressed `content.ref`, a revision and a causation edge to
+the agent event whose bytes were captured, none of which a publish has; a
+publish has an `entry_url` and a file manifest, which `created` has no field
+for. Keeping them apart keeps both payloads closed (`additionalProperties:
+false`) and lets a consumer ask "what was published" without inventing
+capture provenance. The sidecar stays untouched.
+
+Payload: `project {slug,name}`, `artifact {artifact_id, name, title?, kind
+(page|file|folder|video|gallery), host (minio-projects|minio-share|r2-video),
+url_date?, entry_url?, share_token_sha256?, files[], file_count, bytes_total,
+manifest_sha256}`, `origin {basis (skill_publish|skill_backfill), tool,
+machine, agent?, published_at}`. A share link is a bearer secret, so a
+`minio-share` publish carries `share_token_sha256` and never a URL. Identity
+is uuid5 over the published location (and, for the event id, the manifest
+digest), so an identical republish is the same event and dedupes at both
+JetStream and Candystore. Full invariants: docs/event-naming.md §11.4. Schema:
+`schemas/bloodbank/project/artifact.published.json`; tests:
+`services/agent-hooks/tests/test_project_artifact_published.py`.
+
 ## Durability and delivery contracts (the parts reviews care about)
 
 - **Atomic state:** artifact head + processed-source ledger + outbox row

@@ -23,6 +23,7 @@ no aliases" in docs/event-naming.md §15.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -371,6 +372,15 @@ REQUIRED_COMMAND_FIELDS = ("actor", "command_id", "idempotency_key", "delivery")
 
 PROJECT_ACTIVITY_TYPE = "bloodbank.project.activity.recorded"
 PROJECT_ARTIFACT_TYPE = "bloodbank.project.artifact.created"
+PROJECT_ARTIFACT_PUBLISHED_TYPE = "bloodbank.project.artifact.published"
+# Fixed namespace for artifact.published ids (contract, not configuration): the
+# publisher and the validator derive artifact_id and the envelope id from it.
+PROJECT_ARTIFACT_PUBLISHED_NAMESPACE = uuid.UUID("6f1b0c4e-3d2a-5b8e-9c71-a0b1c2d3e4f5")
+PROJECT_ARTIFACT_PUBLISHED_BASES = frozenset({"skill_publish", "skill_backfill"})
+PROJECT_ARTIFACT_PUBLISHED_TOOLS = frozenset({"publish.py", "video.py"})
+PROJECT_ARTIFACT_PUBLISHED_KINDS = frozenset({"page", "file", "folder", "video", "gallery"})
+PROJECT_ARTIFACT_PUBLISHED_HOSTS = frozenset({"minio-projects", "minio-share", "r2-video"})
+PROJECT_ARTIFACT_PUBLISHED_MAX_FILES = 255
 PROJECT_ARTIFACT_BASES = frozenset(
     {
         "agent_tool_write",
@@ -503,6 +513,230 @@ def _assert_project_artifact(envelope: dict, data: dict, slug: str) -> None:
         )
 
 
+def project_artifact_published_ids(data: dict) -> tuple[str, str]:
+    """(artifact_id, event_id) the publisher must derive for an artifact.published payload.
+
+    artifact_id = uuid5(NS, "host|project|url_date|name") names the published
+    location; event id adds the manifest digest, so an identical republish
+    is the same event (JetStream Nats-Msg-Id + Candystore ON CONFLICT dedupe)
+    and changed bytes at the same location are a new event with the same
+    artifact_id.
+    """
+    artifact = data["artifact"]
+    location = "|".join(
+        (
+            str(artifact["host"]),
+            str(data["project"]["slug"]),
+            str(artifact.get("url_date") or ""),
+            str(artifact["name"]),
+        )
+    )
+    artifact_id = str(uuid.uuid5(PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, location))
+    event_id = str(
+        uuid.uuid5(
+            PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
+            f"{location}|{artifact['manifest_sha256']}",
+        )
+    )
+    return artifact_id, event_id
+
+
+def project_artifact_manifest_sha256(files: list) -> str:
+    """sha256 over the sorted lines '<path> <sha256 or etag:<etag>>\\n' (one per file)."""
+    lines = []
+    for item in files:
+        digest = item.get("sha256")
+        lines.append(f"{item['path']} {digest if digest else 'etag:' + str(item.get('etag'))}\n")
+    return hashlib.sha256("".join(sorted(lines)).encode("utf-8")).hexdigest()
+
+
+_SHARE_URL_MARKER = "s3.delo.sh/share/"
+
+
+def _project_refuse_share_urls(value: object, where: str) -> None:
+    """A minio-share link is a bearer secret: no string of the payload may hold one."""
+    if isinstance(value, str):
+        if _SHARE_URL_MARKER in value:
+            raise ContractViolation(
+                f"project {where} contains a share-bucket URL (share links are "
+                "bearer secrets; carry share_token_sha256 instead)"
+            )
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _project_refuse_share_urls(item, f"{where}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _project_refuse_share_urls(item, f"{where}[{index}]")
+
+
+def _is_sha256_hex(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _is_plain_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _assert_project_artifact_published(envelope: dict, data: dict, slug: str) -> None:
+    """Cross-field invariants for bloodbank.project.artifact.published (§11.4).
+
+    The schema fixes the shape; this fixes what it cannot see: the host decides
+    which of url_date / entry_url / share_token_sha256 exist (a share link is a
+    bearer secret and never travels), the file manifest adds up (count, bytes,
+    recomputed manifest digest), artifact_id and the envelope id are the
+    deterministic uuid5 values the publisher must derive (so an identical
+    republish dedupes), and no workstation path leaks into the payload.
+    """
+    _project_refuse_paths_anywhere(data, "data")
+
+    artifact = data.get("artifact")
+    if not isinstance(artifact, dict):
+        raise ContractViolation("project data.artifact must be an object")
+
+    host = artifact.get("host")
+    if host not in PROJECT_ARTIFACT_PUBLISHED_HOSTS:
+        raise ContractViolation(
+            "project data.artifact.host must be one of "
+            f"{sorted(PROJECT_ARTIFACT_PUBLISHED_HOSTS)}"
+        )
+    if artifact.get("kind") not in PROJECT_ARTIFACT_PUBLISHED_KINDS:
+        raise ContractViolation(
+            "project data.artifact.kind must be one of "
+            f"{sorted(PROJECT_ARTIFACT_PUBLISHED_KINDS)}"
+        )
+    name = artifact.get("name")
+    if not isinstance(name, str) or not name:
+        raise ContractViolation("project data.artifact.name must be a non-empty string")
+
+    # Host rules: url_date iff minio-projects; entry_url required except for
+    # minio-share, where it is forbidden; share_token_sha256 only for minio-share.
+    if (host == "minio-projects") != ("url_date" in artifact):
+        raise ContractViolation(
+            "project data.artifact.url_date must be present iff host is 'minio-projects'"
+        )
+    if "url_date" in artifact:
+        url_date = artifact["url_date"]
+        try:
+            datetime.strptime(url_date, "%Y-%m-%d")
+        except (TypeError, ValueError):
+            raise ContractViolation(
+                "project data.artifact.url_date must be a YYYY-MM-DD date"
+            ) from None
+    if host == "minio-share":
+        if "entry_url" in artifact:
+            raise ContractViolation(
+                "project data.artifact.entry_url is forbidden for host 'minio-share' "
+                "(share links are bearer secrets; carry share_token_sha256)"
+            )
+        if not _is_sha256_hex(artifact.get("share_token_sha256")):
+            raise ContractViolation(
+                "project data.artifact.share_token_sha256 (sha256 hex) is required "
+                "for host 'minio-share'"
+            )
+    else:
+        if "share_token_sha256" in artifact:
+            raise ContractViolation(
+                "project data.artifact.share_token_sha256 is only for host 'minio-share'"
+            )
+        entry_url = artifact.get("entry_url")
+        if not isinstance(entry_url, str) or not entry_url:
+            raise ContractViolation(
+                f"project data.artifact.entry_url is required for host {host!r}"
+            )
+        if not re.fullmatch(r"https://[^\s]+", entry_url):
+            raise ContractViolation("project data.artifact.entry_url must be an https URL")
+
+    _project_refuse_share_urls(data, "data")
+
+    files = artifact.get("files")
+    if not isinstance(files, list) or not files:
+        raise ContractViolation("project data.artifact.files must be a non-empty list")
+    if len(files) > PROJECT_ARTIFACT_PUBLISHED_MAX_FILES:
+        raise ContractViolation(
+            f"project data.artifact.files holds {len(files)} entries; "
+            f"at most {PROJECT_ARTIFACT_PUBLISHED_MAX_FILES}"
+        )
+    seen = set()
+    total = 0
+    for index, item in enumerate(files):
+        where = f"data.artifact.files[{index}]"
+        if not isinstance(item, dict):
+            raise ContractViolation(f"project {where} must be an object")
+        path = item.get("path")
+        if (
+            not isinstance(path, str)
+            or not path
+            or path.startswith("/")
+            or ".." in path.split("/")
+        ):
+            raise ContractViolation(
+                f"project {where}.path must be relative with no leading slash and no '..'"
+            )
+        if path in seen:
+            raise ContractViolation(f"project {where}.path {path!r} appears twice")
+        seen.add(path)
+        digest = item.get("sha256")
+        if digest is None:
+            if not item.get("etag"):
+                raise ContractViolation(
+                    f"project {where}.sha256 may be null only with an etag (backfill)"
+                )
+        elif not _is_sha256_hex(digest):
+            raise ContractViolation(f"project {where}.sha256 must be sha256 hex or null")
+        size = item.get("bytes")
+        if not _is_plain_int(size) or size < 0:
+            raise ContractViolation(f"project {where}.bytes must be a non-negative integer")
+        total += size
+
+    if artifact.get("file_count") != len(files):
+        raise ContractViolation(
+            f"project data.artifact.file_count must equal len(files) ({len(files)}), "
+            f"got {artifact.get('file_count')!r}"
+        )
+    if artifact.get("bytes_total") != total:
+        raise ContractViolation(
+            f"project data.artifact.bytes_total must equal the sum of files[].bytes ({total}), "
+            f"got {artifact.get('bytes_total')!r}"
+        )
+    expected_manifest = project_artifact_manifest_sha256(files)
+    if artifact.get("manifest_sha256") != expected_manifest:
+        raise ContractViolation(
+            "project data.artifact.manifest_sha256 does not recompute from files "
+            f"(expected {expected_manifest})"
+        )
+
+    expected_artifact_id, expected_event_id = project_artifact_published_ids(data)
+    if artifact.get("artifact_id") != expected_artifact_id:
+        raise ContractViolation(
+            "project data.artifact.artifact_id must be uuid5(NS, 'host|project|url_date|name') "
+            f"= {expected_artifact_id}"
+        )
+    if envelope.get("id") != expected_event_id:
+        raise ContractViolation(
+            "project artifact.published envelope.id must be "
+            "uuid5(NS, 'host|project|url_date|name|manifest_sha256') "
+            f"= {expected_event_id} (an identical republish must dedupe)"
+        )
+
+    origin = data.get("origin")
+    if not isinstance(origin, dict):
+        raise ContractViolation("project data.origin must be an object")
+    if origin.get("basis") not in PROJECT_ARTIFACT_PUBLISHED_BASES:
+        raise ContractViolation(
+            "project data.origin.basis must be one of "
+            f"{sorted(PROJECT_ARTIFACT_PUBLISHED_BASES)}"
+        )
+    if origin.get("tool") not in PROJECT_ARTIFACT_PUBLISHED_TOOLS:
+        raise ContractViolation(
+            "project data.origin.tool must be one of "
+            f"{sorted(PROJECT_ARTIFACT_PUBLISHED_TOOLS)}"
+        )
+    if not _is_rfc3339_datetime(origin.get("published_at")):
+        raise ContractViolation(
+            "project data.origin.published_at must be an RFC 3339 date-time"
+        )
+
+
 def _project_refuse_paths_anywhere(value: object, where: str) -> None:
     """No workstation path in any string of a project payload (§11.4 hygiene)."""
     if isinstance(value, str):
@@ -586,6 +820,10 @@ def assert_project_invariants(envelope: dict) -> None:
 
     if envelope.get("type") == PROJECT_ARTIFACT_TYPE:
         _assert_project_artifact(envelope, data, slug)
+        return
+
+    if envelope.get("type") == PROJECT_ARTIFACT_PUBLISHED_TYPE:
+        _assert_project_artifact_published(envelope, data, slug)
         return
 
     if envelope.get("type") != PROJECT_ACTIVITY_TYPE:
@@ -1159,6 +1397,9 @@ __all__ = [
     "MARKER_TO_KIND",
     "PROJECT_ACTIVITY_TYPE",
     "PROJECT_ARTIFACT_BASES",
+    "PROJECT_ARTIFACT_PUBLISHED_BASES",
+    "PROJECT_ARTIFACT_PUBLISHED_NAMESPACE",
+    "PROJECT_ARTIFACT_PUBLISHED_TYPE",
     "PROJECT_ARTIFACT_TYPE",
     "PROJECT_AUDIENCES",
     "SUBJECT_REGEX",
@@ -1173,6 +1414,8 @@ __all__ = [
     "assert_subject_matches",
     "assert_type_shape",
     "load_schema_for",
+    "project_artifact_manifest_sha256",
+    "project_artifact_published_ids",
     "game_event_id",
     "game_ordering_key",
     "subject_for",

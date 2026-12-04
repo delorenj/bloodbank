@@ -90,6 +90,8 @@ from pathlib import Path
 _ASSERT_CONTRACT = None
 _VALIDATE_ENVELOPE = None
 _IMPORT_ERROR = None
+_ARTIFACT_PUBLISHED_TYPE = None
+_ARTIFACT_PUBLISHED_IDS = None
 _HOOKS_DIR = Path(__file__).resolve().parent.parent / "services" / "agent-hooks"
 if _HOOKS_DIR.is_dir():
     if str(_HOOKS_DIR) not in sys.path:
@@ -101,6 +103,8 @@ if _HOOKS_DIR.is_dir():
             ValidationUnavailable,
             assert_contract as _ASSERT_CONTRACT,
             validate_envelope as _VALIDATE_ENVELOPE,
+            PROJECT_ARTIFACT_PUBLISHED_TYPE as _ARTIFACT_PUBLISHED_TYPE,
+            project_artifact_published_ids as _ARTIFACT_PUBLISHED_IDS,
         )
     except Exception as _e:  # noqa: BLE001
         # In-repo and still unimportable means validate.py is BROKEN, which is
@@ -109,6 +113,8 @@ if _HOOKS_DIR.is_dir():
         # unvalidated behaviour this flag was added to end.
         _ASSERT_CONTRACT = None
         _VALIDATE_ENVELOPE = None
+        _ARTIFACT_PUBLISHED_TYPE = None
+        _ARTIFACT_PUBLISHED_IDS = None
         _IMPORT_ERROR = _e
 
 # type <-> subject kind markers (§3/§4). Mirrored from core/validate.KIND_MARKERS
@@ -494,6 +500,15 @@ def main():
         "ordering_key": a.ordering_key or _derive_ordering_key(domain, entity, data, tid),
         "data": data,
     }
+    if ce_type == _ARTIFACT_PUBLISHED_TYPE:
+        # project.artifact.published: the id is uuid5 over the published
+        # location + manifest digest (identical republish dedupes), not a uuid4.
+        # A payload too broken to derive it keeps the uuid4 and the contract
+        # check below names the real problem.
+        try:
+            envelope["id"] = _ARTIFACT_PUBLISHED_IDS(data)[1]
+        except (KeyError, TypeError):
+            pass
     if kind == "command":
         # §11.2 — a command envelope is not a contract-valid event envelope; it
         # carries its own required fields. Without these a --kind command emit

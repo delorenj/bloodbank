@@ -118,6 +118,14 @@ def minimal_envelope(ce_type: str, kind: str) -> dict:
             # captured (assert_project_invariants); bind the envelope to the
             # fixture's source_event.id the way the sidecar producer does.
             env["causationid"] = payload["origin"]["source_event"]["id"]
+        if ce_type == "bloodbank.project.artifact.published":
+            # A publish fact carries uuid5 identity (location + manifest digest) so
+            # an identical republish dedupes; it has no causation chain.
+            from core.validate import project_artifact_published_ids
+            env["id"] = project_artifact_published_ids(payload)[1]
+            env["causationid"] = None
+            env["producer"] = "artifacts-skill"
+            env["service"] = "artifacts"
     if domain == "watch":
         # data: {} cannot satisfy assert_watch_invariants; bind the ordering
         # bucket to the target id and causationid to the event answered.

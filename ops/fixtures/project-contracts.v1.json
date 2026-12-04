@@ -292,5 +292,49 @@
       },
       "created_at": "2026-09-02T07:00:05Z"
     }
+  },
+  "bloodbank.project.artifact.published": {
+    "schema_version": 1,
+    "project": {
+      "slug": "bloodbank",
+      "name": "bloodbank"
+    },
+    "artifact": {
+      "artifact_id": "37d9683c-ada5-5c94-a071-40e8cb1c0018",
+      "name": "contract-probe-artifact-published",
+      "title": "Contract probe: artifact published",
+      "kind": "page",
+      "host": "minio-projects",
+      "url_date": "2026-12-04",
+      "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/contract-probe-artifact-published/index.html",
+      "files": [
+        {
+          "path": "index.html",
+          "sha256": "5116592428c1d30c7235678e306d6639c8333a343af5039c220ce1a8825100dd",
+          "bytes": 46,
+          "media_type": "text/html"
+        },
+        {
+          "path": "assets/style.css",
+          "sha256": "2007703776e20c24376ebae0a759bc90112c3d0632a9f44428e11f7a8444a297",
+          "bytes": 14,
+          "media_type": "text/css"
+        }
+      ],
+      "file_count": 2,
+      "bytes_total": 60,
+      "manifest_sha256": "a979fa015600445524d6ada11a3bf5d0e228f49359c232729e21f4ea6d5eca59"
+    },
+    "origin": {
+      "basis": "skill_publish",
+      "tool": "publish.py",
+      "machine": "big-chungus",
+      "agent": {
+        "cli": "claude",
+        "session_id": "00000000-0000-4000-8000-000000000000",
+        "agent_name": "contract-probe"
+      },
+      "published_at": "2026-12-04T16:00:00Z"
+    }
   }
 }
