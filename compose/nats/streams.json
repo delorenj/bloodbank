@@ -88,7 +88,15 @@
       "notes": [
         "Operational traffic only; covers commands (`bloodbank.cmd.>`) and replies (`bloodbank.rpy.>`).",
         "Dead-letter handling is documented in README.md and will be implemented in V3-007, not here."
-      ]
+      ],
+      "retention_audit": {
+        "decision": "max_age stays 1d (AD-9, artifact-service story 1.3, audited 2026-12-04)",
+        "reason": "Three of the 10 durables have no staleness guard and a week-old command is a worse failure than a resend: bloodbank-hermes-gateway (agent.invocation.start runs a full agent turn on stale context), bloodbank-hermes-gateway-feedback (the answer arrives a week late) and bloodbank-hermes-gateway-interactive (nobody is waiting; the turn is wasted). Raise to 7d only after those three skip an envelope `time` older than 24h; the client spool alone carries artifacts meanwhile.",
+        "safe_or_guarded": ["bloodbank-hermes-gateway-cancel", "candybar-executor-invoke", "candybar-steward", "milkshake-farm-invoice", "milkshake-mercury-hook", "pilot-harvest-worker", "zellij-sentinel"],
+        "guard_notes": {"candybar-steward": "Its reaper expires queued rows older than the stream max_age, so the guard is derived from max_age and follows it. Safe at 1d; it must be re-judged if max_age is ever raised (e.g. to 7d), because a 7d window would then let it run 7-day-old tasks."},
+        "needs_guard": ["bloodbank-hermes-gateway", "bloodbank-hermes-gateway-feedback", "bloodbank-hermes-gateway-interactive"],
+        "reply_cost": "A published reply is about 1.4 KiB of payload (measured live 2026-12-04); replies are never acked, so they stay until max_age: roughly 1 MiB per 700 artifacts held. Reproduce with ops/live/command-stream-report.py."
+      }
     }
   ],
   "dead_letter_assumptions": {

@@ -569,6 +569,8 @@ def test_stdlib_only_sources():
     root = Path(__file__).resolve().parents[1]
     pattern = re.compile(r"^\s*(import|from)\s+(nats|boto3)\b", re.MULTILINE)
     for path in list(root.rglob("*.py")):
+        if "artifact_service/adapters/" in path.as_posix():
+            continue  # the only place nats-py and boto3 may be imported
         assert not pattern.search(path.read_text()), path
 
 

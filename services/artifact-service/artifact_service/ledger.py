@@ -12,7 +12,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-__all__ = ["Ledger", "default_path"]
+__all__ = ["Ledger", "default_path", "fake_storage_path", "read_dead_letters", "read_snapshot"]
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger (
@@ -66,6 +66,70 @@ _LOCATION_COLUMNS = (
 def default_path() -> Path:
     """``~/.local/state/artifact-service/state.sqlite3`` (resolved at call time)."""
     return Path(os.path.expanduser("~/.local/state/artifact-service/state.sqlite3"))
+
+
+def fake_storage_path() -> Path:
+    """The state file used with the in-memory fake storage (story 1.3): a sibling of the real
+    ledger, so the real ledger never holds a ``published`` row for bytes nobody stored."""
+    return default_path().with_name("fake-storage.sqlite3")
+
+
+_DEAD_LETTER_KEYS = (
+    "id", "command_id", "idempotency_key", "artifact_id", "error_code", "error", "deliveries",
+    "created_at",
+)
+
+
+def _count_rows(db: sqlite3.Connection) -> dict:
+    """The one counting query behind ``Ledger.counts`` and ``read_snapshot``."""
+    states = {
+        state: n
+        for state, n in db.execute("SELECT state, COUNT(*) FROM ledger GROUP BY state ORDER BY state")
+    }
+    (pending,) = db.execute("SELECT COUNT(*) FROM outbox WHERE published_at IS NULL").fetchone()
+    (published,) = db.execute("SELECT COUNT(*) FROM outbox WHERE published_at IS NOT NULL").fetchone()
+    (dead,) = db.execute("SELECT COUNT(*) FROM dead_letter").fetchone()
+    (locations,) = db.execute("SELECT COUNT(*) FROM location").fetchone()
+    return {
+        "ledger": states,
+        "outbox_pending": pending,
+        "outbox_published": published,
+        "dead_letters": dead,
+        "locations": locations,
+    }
+
+
+def _open_readonly(path: str | os.PathLike) -> sqlite3.Connection | None:
+    target = Path(path)
+    if not target.is_file():
+        return None
+    db = sqlite3.connect(f"{target.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+    db.execute("PRAGMA query_only=ON")
+    return db
+
+
+def read_snapshot(path: str | os.PathLike) -> dict | None:
+    """Counts by state, outbox pending/published, dead letters and locations, read through a
+    ``mode=ro`` connection. None when the file does not exist (nothing is created)."""
+    db = _open_readonly(path)
+    if db is None:
+        return None
+    try:
+        return _count_rows(db)
+    finally:
+        db.close()
+
+
+def read_dead_letters(path: str | os.PathLike) -> list[dict] | None:
+    """Dead-letter rows (ids and error only), read-only. None when the file does not exist."""
+    db = _open_readonly(path)
+    if db is None:
+        return None
+    try:
+        cur = db.execute(f"SELECT {', '.join(_DEAD_LETTER_KEYS)} FROM dead_letter ORDER BY id")
+        return [dict(zip(_DEAD_LETTER_KEYS, row)) for row in cur.fetchall()]
+    finally:
+        db.close()
 
 
 class Ledger:
@@ -145,14 +209,14 @@ class Ledger:
     def dead_letters(self) -> list[dict]:
         with self._lock:
             cur = self._db.execute(
-                "SELECT id, command_id, idempotency_key, artifact_id, error_code, error, "
-                "deliveries, created_at FROM dead_letter ORDER BY id"
+                f"SELECT {', '.join(_DEAD_LETTER_KEYS)} FROM dead_letter ORDER BY id"
             )
-            keys = (
-                "id", "command_id", "idempotency_key", "artifact_id", "error_code", "error",
-                "deliveries", "created_at",
-            )
-            return [dict(zip(keys, r)) for r in cur.fetchall()]
+            return [dict(zip(_DEAD_LETTER_KEYS, r)) for r in cur.fetchall()]
+
+    def counts(self) -> dict:
+        """Counts by state, outbox pending/published, dead letters and locations."""
+        with self._lock:
+            return _count_rows(self._db)
 
     # ------------------------------------------------------------------ writes
 

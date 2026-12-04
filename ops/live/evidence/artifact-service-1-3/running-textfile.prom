@@ -1,0 +1,18 @@
+# HELP artifact_service_stream_bytes Bytes held by the BLOODBANK_COMMANDS stream.
+# TYPE artifact_service_stream_bytes gauge
+artifact_service_stream_bytes 115266
+# HELP artifact_service_stream_messages Messages held by the BLOODBANK_COMMANDS stream.
+# TYPE artifact_service_stream_messages gauge
+artifact_service_stream_messages 85
+# HELP artifact_service_outbox_pending Facts committed but not yet acknowledged by the bus.
+# TYPE artifact_service_outbox_pending gauge
+artifact_service_outbox_pending 0
+# HELP artifact_service_dead_letters Commands that exhausted their deliveries.
+# TYPE artifact_service_dead_letters gauge
+artifact_service_dead_letters 0
+# HELP artifact_service_fake_storage 1 while the service runs against in-memory fake storage.
+# TYPE artifact_service_fake_storage gauge
+artifact_service_fake_storage 1
+# HELP artifact_service_metrics_timestamp_seconds Unix time this file was written.
+# TYPE artifact_service_metrics_timestamp_seconds gauge
+artifact_service_metrics_timestamp_seconds 1796415769.3604639

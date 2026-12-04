@@ -29,3 +29,35 @@ source_spec: `spec-1-2-ledger-outbox-pipeline.md`
 severity: medium
 reason: maybe-false: the fake ports raise plain messages, and no real store/verify adapter exists yet. Settle in story 1.4 by checking what text the boto3 and https-verify adapters put in their exceptions for a minio-share key (prefix "<token>/<name>/"); if it can carry an encoded token, store the exception type only. (declared severity: medium (unverified))
 status: open
+
+### DW-5: BLOODBANK_COMMANDS holds 19 bloodbank.cmd.cron.candybar.invoke messages, the oldest about 18.6 h old, while the candybar-executor-invoke durable exists and its guard has a 2-minute BACKLOG_MAX_AGE.
+origin: spec-deferred 9c81c69b9ec4
+location: candybar executor (consumer candybar-executor-invoke on BLOODBANK_COMMANDS)
+source_spec: `spec-1-3-bus-runtime-and-retention.md`
+severity: medium
+reason: Seen in ops/live/evidence/artifact-service-1-3/stream-report-after.json (pre-existing, not caused by story 1.3). Either the consumer is stuck or its guard does not fire. Settle it by reading the candybar-executor-invoke consumer's num_pending, num_ack_pending, num_redelivered and last-delivered sequence in /jsz?consumers=1 and checking the candybar executor's logs. (declared severity: medium (unverified))
+status: open
+
+### DW-6: Unreadable `deferred:` items in spec-1-3-bus-runtime-and-retention.md
+origin: spec-deferred-malformed f0c6fd34f7a1
+location: n/a
+source_spec: `spec-1-3-bus-runtime-and-retention.md`
+severity: low
+reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str). Read `spec-1-3-bus-runtime-and-retention.md`'s frontmatter and re-file them by hand.
+status: open
+
+### DW-7: BLOODBANK_COMMANDS holds 61 bloodbank.cmd.audio.task.start messages (oldest about 23 h) that no durable filters, and the AD-9 audit covers durables only, not orphan subjects.
+origin: spec-deferred 22a8ac8654d0
+location: BLOODBANK_COMMANDS subject bloodbank.cmd.audio.task.start (producer unknown)
+source_spec: `spec-1-3-bus-runtime-and-retention.md`
+severity: low
+reason: ops/live/evidence/artifact-service-1-3/stream-report-before.json and stream-report-after.json list the subject; none of the ten audited durables filters it (pilot-harvest-worker takes audio.harvest.start and audio.harvest.publish). Pre-existing, not caused by story 1.3. Harmless at max_age 1d; any future raise toward 7d, or a new durable with deliver_policy all bound to it, would replay a week of stale commands. Settle it by finding the producer of audio.task.start and deciding whether it needs a consumer.
+status: open
+
+### DW-8: .github/workflows/ci.yml does not run the services/artifact-service test suite; only the bmad-loop policy verify step does.
+origin: spec-deferred 4010d6292c09
+location: .github/workflows/ci.yml
+source_spec: `spec-1-3-bus-runtime-and-retention.md`
+severity: low
+reason: Pre-existing CI scope (CI runs the attention tests only). The artifact-service suite is gated by .bmad-loop/policy.toml [verify] but a normal push to main never runs it.
+status: open

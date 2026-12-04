@@ -1,0 +1,2 @@
+After clean stop (SIGTERM, rc 0) on 2026-12-04:
+ls: cannot access '/home/delorenj/.local/state/node-exporter-textfile/artifact-service.prom': No such file or directory

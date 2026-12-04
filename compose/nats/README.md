@@ -21,6 +21,41 @@ component name; everything else flows from the Bloodbank naming contract.
   replies. They are handled once and aged out after 1 day. They are
   **not** replayable as source-of-truth history.
 
+### `BLOODBANK_COMMANDS` retention audit (AD-9, artifact-service story 1.3)
+
+The artifact-service spine wants `max_age` 7d so a command survives a long outage, but a
+longer window lets every durable on the stream act on a command up to 7 days old. The ten
+durables were audited read-only on 2026-12-04 (code evidence per row is in
+`_bmad-output/implementation-artifacts/spec-1-3-bus-runtime-and-retention.md`):
+
+| Durable | Verdict |
+|---------|---------|
+| `bloodbank-hermes-gateway` | **unsafe**: runs a full agent turn, no staleness guard |
+| `bloodbank-hermes-gateway-cancel` | safe (the target is already terminal) |
+| `bloodbank-hermes-gateway-feedback` | **unsafe (soft)**: the answer arrives a week late |
+| `bloodbank-hermes-gateway-interactive` | **unsafe**: nobody is waiting, the turn is wasted |
+| `candybar-executor-invoke` | guarded (scheduled backlog age check; manual invokes are a small gap) |
+| `candybar-steward` | safe at 1d only: its reaper guard is derived from the stream `max_age`, so it follows whatever `max_age` is and must be re-judged if `max_age` is raised (e.g. to 7d) |
+| `milkshake-farm-invoice` | guarded (`require_apply_age`, 900 s) |
+| `milkshake-mercury-hook` | safe (idempotent, "covered" check) |
+| `pilot-harvest-worker` | safe (lateness only delays) |
+| `zellij-sentinel` | guarded (`STALE_COMMAND_S`, 10 min) |
+
+**Outcome: `max_age` stays `1d`, in this file and live.** Three rows are unsafe. The fix is a
+staleness guard in the hermes-gateway (skip a command whose envelope `time` is older than 24 h),
+which belongs to that service, not here (deferred). Until it lands the client spool alone carries
+artifacts across an outage; nothing else changes.
+
+Reply cost, measured live (2026-12-04, `ops/live/command-stream-report.py`): a `published`
+reply is about 1.4 KiB of payload. Replies share this workqueue stream and nothing acks them, so
+they stay until `max_age`. At 1d that is negligible; at 7d it would be roughly 1 MiB per 700
+artifacts. The `artifact_service_stream_bytes` gauge tracks the stream size.
+
+The `bloodbank-artifact-service` durable (filter `bloodbank.cmd.project.artifact.create`, pull,
+explicit ack, `ack_wait` 120 s, `max_deliver` 20, deliver policy `all`) is created by the
+service itself; its start-up preflight refuses to run when another durable's filter overlaps it,
+which a workqueue stream would otherwise reject.
+
 ## Subject conventions
 
 Per `bloodbank/docs/event-naming.md` §3:

@@ -1,0 +1,74 @@
+command_id      9dfd86d6-c0a5-4baf-b6d3-2df6b338fbff
+idempotency_key c6dc7cce-23aa-52a0-bbeb-63431ec955ab
+subject         bloodbank.cmd.project.artifact.create
+ok   command subject
+ok   terminal reply arrived
+reply state     published
+reply subject   bloodbank.rpy.project.artifact.create
+reply id        fd768314-8d84-48bb-b180-ed3232af7790
+ok   reply subject
+ok   reply causationid == command_id
+ok   reply state is published
+ok   reply carries event_ids[0]
+fact id         c6dc7cce-23aa-52a0-bbeb-63431ec955ab
+ok   fact found in BLOODBANK_EVENTS
+ok   fact type
+ok   fact causationid == command_id
+ok   fact basis artifact_service
+# run 2 (after the clean-stop fix, durable bound)
+command_id      a90bc8b2-66b0-456c-adec-6637a74fb2d1
+idempotency_key e1be0374-a058-5da4-81b4-af1ecf30bd2a
+subject         bloodbank.cmd.project.artifact.create
+ok   command subject
+ok   terminal reply arrived
+reply state     published
+reply subject   bloodbank.rpy.project.artifact.create
+reply id        062084ad-a704-450b-bf42-60e5eea8b2cb
+ok   reply subject
+ok   reply causationid == command_id
+ok   reply state is published
+ok   reply carries event_ids[0]
+fact id         e1be0374-a058-5da4-81b4-af1ecf30bd2a
+ok   fact found in BLOODBANK_EVENTS
+ok   fact type
+ok   fact causationid == command_id
+ok   fact basis artifact_service
+probe rc=0
+# run 3 (after review patches: fetch-failure exit, textfile removed on clean stop)
+command_id      cc00705e-6c42-4fdb-89c5-76aab5b9a57b
+idempotency_key 5079136f-5e3d-50fb-aaa7-9c5514d4883e
+subject         bloodbank.cmd.project.artifact.create
+ok   command subject
+ok   terminal reply arrived
+reply state     published
+reply subject   bloodbank.rpy.project.artifact.create
+reply id        4c8432f3-07d9-4ea8-8f6f-445f10db7b4e
+ok   reply subject
+ok   reply causationid == command_id
+ok   reply state is published
+ok   reply carries event_ids[0]
+fact id         5079136f-5e3d-50fb-aaa7-9c5514d4883e
+ok   fact found in BLOODBANK_EVENTS
+ok   fact type
+ok   fact causationid == command_id
+ok   fact basis artifact_service
+
+# run 4 (2026-12-04, follow-up review re-verification, runtime in the foreground with --fake-storage)
+command_id      0e811b1c-b428-4be1-98a1-1f9758a3a84b
+idempotency_key 0922bb10-65c5-5035-ae5d-4fd3ee8b7ecd
+subject         bloodbank.cmd.project.artifact.create
+ok   command subject
+ok   terminal reply arrived
+reply state     published
+reply subject   bloodbank.rpy.project.artifact.create
+reply id        598fb9c2-4db9-4d2d-b6c0-66168cdd6192
+ok   reply subject
+ok   reply causationid == command_id
+ok   reply state is published
+ok   reply carries event_ids[0]
+fact id         0922bb10-65c5-5035-ae5d-4fd3ee8b7ecd
+ok   fact found in BLOODBANK_EVENTS
+ok   fact type
+ok   fact causationid == command_id
+ok   fact basis artifact_service
+probe rc=0

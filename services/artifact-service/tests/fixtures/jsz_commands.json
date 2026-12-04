@@ -1,0 +1,144 @@
+{
+  "account_details": [
+    {
+      "stream_detail": [
+        {
+          "name": "BLOODBANK_COMMANDS",
+          "config": {
+            "retention": "workqueue",
+            "subjects": [
+              "bloodbank.cmd.>",
+              "bloodbank.rpy.>"
+            ],
+            "max_age": 86400000000000
+          },
+          "state": {
+            "consumer_count": 10
+          },
+          "consumer_detail": [
+            {
+              "name": "bloodbank-hermes-gateway",
+              "config": {
+                "filter_subject": "bloodbank.cmd.agent.invocation.start",
+                "ack_policy": "explicit",
+                "deliver_policy": "all",
+                "ack_wait": 180000000000,
+                "max_deliver": 5,
+                "replay_policy": "instant"
+              }
+            },
+            {
+              "name": "bloodbank-hermes-gateway-cancel",
+              "config": {
+                "filter_subject": "bloodbank.cmd.agent.invocation.cancel",
+                "ack_policy": "explicit",
+                "deliver_policy": "all",
+                "ack_wait": 60000000000,
+                "max_deliver": 5,
+                "replay_policy": "instant"
+              }
+            },
+            {
+              "name": "bloodbank-hermes-gateway-feedback",
+              "config": {
+                "filter_subject": "bloodbank.cmd.review.feedback.send",
+                "ack_policy": "explicit",
+                "deliver_policy": "all",
+                "ack_wait": 180000000000,
+                "max_deliver": 8,
+                "replay_policy": "instant"
+              }
+            },
+            {
+              "name": "bloodbank-hermes-gateway-interactive",
+              "config": {
+                "filter_subject": "bloodbank.cmd.agent.invocation.invoke",
+                "ack_policy": "explicit",
+                "deliver_policy": "all",
+                "ack_wait": 180000000000,
+                "max_deliver": 8,
+                "replay_policy": "instant"
+              }
+            },
+            {
+              "name": "candybar-executor-invoke",
+              "config": {
+                "filter_subject": "bloodbank.cmd.cron.candybar.invoke",
+                "ack_policy": "explicit",
+                "deliver_policy": "all",
+                "ack_wait": 3600000000000,
+                "max_deliver": -1,
+                "replay_policy": "instant"
+              }
+            },
+            {
+              "name": "candybar-steward",
+              "config": {
+                "filter_subject": "bloodbank.cmd.cron.candybar.steward",
+                "ack_policy": "explicit",
+                "deliver_policy": "all",
+                "ack_wait": 600000000000,
+                "max_deliver": -1,
+                "replay_policy": "instant"
+              }
+            },
+            {
+              "name": "milkshake-farm-invoice",
+              "config": {
+                "filter_subjects": [
+                  "bloodbank.cmd.billing.cost.close",
+                  "bloodbank.cmd.billing.cost.receive",
+                  "bloodbank.cmd.billing.invoice.generate",
+                  "bloodbank.cmd.billing.payment.receive",
+                  "bloodbank.cmd.billing.rule.cancel",
+                  "bloodbank.cmd.billing.snapshot.send"
+                ],
+                "ack_policy": "explicit",
+                "deliver_policy": "all",
+                "ack_wait": 10000000000,
+                "max_deliver": 5,
+                "replay_policy": "instant"
+              }
+            },
+            {
+              "name": "milkshake-mercury-hook",
+              "config": {
+                "filter_subject": "bloodbank.cmd.billing.transaction.receive",
+                "ack_policy": "explicit",
+                "deliver_policy": "all",
+                "ack_wait": 10000000000,
+                "max_deliver": 5,
+                "replay_policy": "instant"
+              }
+            },
+            {
+              "name": "pilot-harvest-worker",
+              "config": {
+                "filter_subjects": [
+                  "bloodbank.cmd.audio.harvest.start",
+                  "bloodbank.cmd.audio.harvest.publish"
+                ],
+                "ack_policy": "explicit",
+                "deliver_policy": "all",
+                "ack_wait": 120000000000,
+                "max_deliver": 5,
+                "replay_policy": "instant"
+              }
+            },
+            {
+              "name": "zellij-sentinel",
+              "config": {
+                "filter_subject": "bloodbank.cmd.system.multiplexer.resume",
+                "ack_policy": "explicit",
+                "deliver_policy": "all",
+                "ack_wait": 1800000000000,
+                "max_deliver": 5,
+                "replay_policy": "instant"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,431 @@
+"""The nats-py adapter against a stub ``nats`` module: no real NATS, no nats-py needed."""
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import importlib
+import json
+import sys
+import threading
+import types
+from types import SimpleNamespace
+
+import pytest
+
+from artifact_service import runtime
+from artifact_service.runtime import OverlapError, RuntimeRefused, Settings, consumer_config
+from conftest import FakeDelivery
+
+INFO = f"$JS.API.CONSUMER.INFO.{runtime.STREAM}.{runtime.DURABLE}"
+CREATE = f"$JS.API.CONSUMER.DURABLE.CREATE.{runtime.STREAM}.{runtime.DURABLE}"
+
+
+class StubTimeout(Exception):
+    pass
+
+
+@pytest.fixture
+def nb(monkeypatch):
+    """artifact_service.adapters.nats_bus imported over a stub ``nats`` package."""
+    stub = types.ModuleType("nats")
+    errors = types.ModuleType("nats.errors")
+    errors.TimeoutError = StubTimeout
+    stub.errors = errors
+    monkeypatch.setitem(sys.modules, "nats", stub)
+    monkeypatch.setitem(sys.modules, "nats.errors", errors)
+    monkeypatch.delitem(sys.modules, "artifact_service.adapters.nats_bus", raising=False)
+    module = importlib.import_module("artifact_service.adapters.nats_bus")
+    yield module
+    sys.modules.pop("artifact_service.adapters.nats_bus", None)
+    import artifact_service.adapters as pkg
+
+    if hasattr(pkg, "nats_bus"):
+        delattr(pkg, "nats_bus")
+
+
+@pytest.fixture
+def loop_thread():
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    yield loop
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+    loop.close()
+
+
+class StubConn:
+    """``request`` answers from a script of {subject: dict} and records every call."""
+
+    def __init__(self, script):
+        self.script = script
+        self.calls: list[tuple[str, dict | None]] = []
+
+    async def request(self, subject, payload=b"", timeout=None):
+        self.calls.append((subject, json.loads(payload) if payload else None))
+        return SimpleNamespace(data=json.dumps(self.script[subject]).encode())
+
+    def subjects(self):
+        return [s for s, _ in self.calls]
+
+
+def clean_jsz(monkeypatch, nb):
+    doc = json.loads((__import__("pathlib").Path(__file__).parent / "fixtures" / "jsz_commands.json").read_text())
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: doc)
+
+
+# ---------------------------------------------------------------- ensure_consumer
+
+
+def test_ensure_consumer_creates_when_info_is_404(nb, monkeypatch):
+    clean_jsz(monkeypatch, nb)
+    nc = StubConn({INFO: {"error": {"code": 404}}, CREATE: {"config": {}}})
+    assert asyncio.run(nb.ensure_consumer(nc, Settings())) == "create"
+    assert nc.subjects() == [INFO, CREATE]
+    body = nc.calls[1][1]
+    assert body["action"] == "create" and body["stream_name"] == runtime.STREAM
+    assert body["config"] == consumer_config()
+
+
+def test_ensure_consumer_updates_a_drifted_durable(nb, monkeypatch):
+    clean_jsz(monkeypatch, nb)
+    drifted = consumer_config() | {"ack_wait": 30 * 1_000_000_000}
+    nc = StubConn({INFO: {"config": drifted}, CREATE: {"config": {}}})
+    assert asyncio.run(nb.ensure_consumer(nc, Settings())) == "update"
+    assert nc.subjects() == [INFO, CREATE] and nc.calls[1][1]["action"] == "update"
+
+
+def test_ensure_consumer_binds_an_identical_durable_without_a_create_call(nb, monkeypatch):
+    clean_jsz(monkeypatch, nb)
+    nc = StubConn({INFO: {"config": consumer_config()}})
+    assert asyncio.run(nb.ensure_consumer(nc, Settings())) == "bind"
+    assert nc.subjects() == [INFO]
+
+
+def test_ensure_consumer_refuses_a_non_404_info_error(nb, monkeypatch):
+    clean_jsz(monkeypatch, nb)
+    nc = StubConn({INFO: {"error": {"code": 503, "description": "jetstream unavailable"}}})
+    with pytest.raises(RuntimeRefused):
+        asyncio.run(nb.ensure_consumer(nc, Settings()))
+    assert nc.subjects() == [INFO]
+
+
+# ---------------------------------------------------------------- bus, delivery, bridge
+
+
+def test_jsbus_publishes_reply_and_fact_with_the_envelope_id_as_msg_id(nb, loop_thread):
+    sent = []
+
+    class Js:
+        async def publish(self, subject, payload, timeout=None, headers=None):
+            sent.append((subject, payload, headers))
+
+    bus = nb.JsBus(Js(), loop_thread)
+    reply = {"id": "11111111-1111-4111-8111-111111111111"}
+    fact = {"id": "22222222-2222-5222-8222-222222222222"}
+    bus.publish_reply(json.dumps(reply).encode(), reply["id"])
+    bus.publish_fact(json.dumps(fact).encode(), fact["id"])
+    assert sent[0][0] == "bloodbank.rpy.project.artifact.create"
+    assert sent[0][2] == {"Nats-Msg-Id": reply["id"]}
+    assert sent[1][0] == "bloodbank.evt.project.artifact.published"
+    assert sent[1][2] == {"Nats-Msg-Id": fact["id"]}
+
+
+def test_jsdelivery_nak_passes_the_delay_through(nb, loop_thread):
+    naks = []
+
+    class Msg:
+        data = b"{}"
+        headers = {"Bb-Resend": "1"}
+        metadata = SimpleNamespace(num_delivered=3)
+
+        async def nak(self, delay=None):
+            naks.append(delay)
+
+    delivery = nb.JsDelivery(Msg(), loop_thread)
+    assert delivery.num_delivered == 3 and delivery.headers == {"Bb-Resend": "1"}
+    delivery.nak(7.5)
+    assert naks == [7.5]
+
+
+def test_bridge_cancels_the_coroutine_on_timeout(nb, loop_thread, monkeypatch):
+    monkeypatch.setattr(nb, "BRIDGE_TIMEOUT_S", 0.05)
+    cancelled = threading.Event()
+
+    async def forever():
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    with pytest.raises(concurrent.futures.TimeoutError):
+        nb._bridge(loop_thread, forever())
+    assert cancelled.wait(5)
+
+
+# ---------------------------------------------------------------- run loop
+
+
+def _runtime(nb, tmp_path, sub, *, stream_state=None, published=None):
+    from artifact_service.fake_storage import AllowAllPolicy, MemoryStore, MemoryVerifier
+    from artifact_service.ledger import Ledger
+
+    class Js:
+        async def pull_subscribe(self, *a, **k):
+            return sub
+
+        async def stream_info(self, name):
+            if stream_state is None:
+                raise RuntimeError("no stream info in the stub")
+            return SimpleNamespace(state=SimpleNamespace(**stream_state))
+
+        async def publish(self, subject, payload, timeout=None, headers=None):
+            if published is None:
+                raise RuntimeError("no publish in the stub")
+            published.append((subject, json.loads(payload), headers))
+
+    class Nc:
+        closed = False
+
+        def jetstream(self):
+            return Js()
+
+        async def request(self, subject, payload=b"", timeout=None):
+            return SimpleNamespace(data=json.dumps({"config": consumer_config()}).encode())
+
+        async def flush(self, timeout=None):
+            pass
+
+        async def close(self):
+            Nc.closed = True
+
+    async def connect(*a, **k):
+        return Nc()
+
+    nb.nats.connect = connect
+    settings = Settings(fake_storage=True, textfile=tmp_path / "artifact-service.prom")
+    store = MemoryStore()
+    ledger = Ledger(tmp_path / "s.sqlite3")
+    return nb.Runtime(settings, ledger, store, MemoryVerifier(store), AllowAllPolicy()), ledger, settings
+
+
+def test_fetch_that_keeps_failing_exits_after_15_in_a_row(nb, tmp_path, monkeypatch):
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    monkeypatch.setattr(nb, "FETCH_RETRY_S", 0)
+    attempts = []
+
+    class Sub:
+        async def fetch(self, n, timeout=None):
+            attempts.append(n)
+            raise RuntimeError("consumer deleted")
+
+    shut = []
+
+    class RecordingLanes(runtime.Lanes):
+        def shutdown(self):
+            shut.append(True)
+            return super().shutdown()
+
+    monkeypatch.setattr(nb, "Lanes", RecordingLanes)
+    rt, ledger, settings = _runtime(nb, tmp_path, Sub())
+    try:
+        with pytest.raises(RuntimeRefused, match="15 times in a row"):
+            asyncio.run(rt.run())
+    finally:
+        ledger.close()
+    assert len(attempts) == 15
+    assert shut == [True]  # the lanes wind down before the connection closes
+    assert settings.textfile.exists()  # only a CLEAN stop removes it
+
+
+def test_an_empty_batch_resets_the_failure_count(nb, tmp_path, monkeypatch):
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    monkeypatch.setattr(nb, "FETCH_RETRY_S", 0)
+    script = ["fail"] * 14 + ["empty"] + ["fail"] * 14
+
+    class Sub:
+        calls = 0
+
+        async def fetch(self, n, timeout=None):
+            Sub.calls += 1
+            step = script.pop(0) if script else None
+            if step == "empty":
+                raise StubTimeout()
+            if step == "fail":
+                raise RuntimeError("blip")
+            rt.stop()
+            return []
+
+    rt, ledger, settings = _runtime(nb, tmp_path, Sub())
+    try:
+        assert asyncio.run(rt.run()) == 0  # 14 + 14 failures never reach 15 consecutive
+    finally:
+        ledger.close()
+    assert Sub.calls == 30
+    assert not settings.textfile.exists()  # clean stop removed the textfile
+
+
+class StubMsg:
+    """A JetStream message: records ack / nak / in_progress."""
+
+    def __init__(self, data: bytes, num_delivered: int = 1):
+        self.data = data
+        self.headers = None
+        self.metadata = SimpleNamespace(num_delivered=num_delivered)
+        self.acks = 0
+        self.naks: list = []
+        self.progress = 0
+        self.acked = threading.Event()
+
+    async def ack(self):
+        self.acks += 1
+        self.acked.set()
+
+    async def nak(self, delay=None):
+        self.naks.append(delay)
+
+    async def in_progress(self):
+        self.progress += 1
+
+
+def _command_bytes(name: str) -> bytes:
+    from datetime import datetime, timezone
+
+    from conftest import make_command
+
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return json.dumps(make_command(name=name, requested_at=now)).encode()
+
+
+def test_run_loop_takes_a_fetched_command_to_published_and_writes_metrics(nb, tmp_path, monkeypatch):
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    published: list = []
+    msg = StubMsg(_command_bytes("run-loop-e2e"))
+    seen_textfile: list[str] = []
+
+    class Sub:
+        calls = 0
+
+        async def fetch(self, n, timeout=None):
+            Sub.calls += 1
+            if Sub.calls == 1:
+                seen_textfile.append(settings.textfile.read_text())
+                return [msg]
+            await asyncio.to_thread(msg.acked.wait, 10)
+            rt.stop()
+            return []
+
+    rt, ledger, settings = _runtime(
+        nb, tmp_path, Sub(), stream_state={"bytes": 4242, "messages": 7}, published=published
+    )
+    try:
+        assert asyncio.run(rt.run()) == 0
+        counts = ledger.counts()
+    finally:
+        ledger.close()
+
+    assert msg.acks == 1 and msg.naks == []
+    replies = [doc for subject, doc, _ in published if subject == runtime.REPLY_SUBJECT]
+    facts = [doc for subject, doc, _ in published if subject == runtime.FACT_SUBJECT]
+    assert [r["data"]["state"] for r in replies] == ["published"]
+    assert [f["id"] for f in facts] == replies[0]["data"]["event_ids"][:1]  # drained by the loop
+    assert all(h == {"Nats-Msg-Id": doc["id"]} for _, doc, h in published)
+    assert counts["ledger"] == {"published": 1} and counts["outbox_pending"] == 0
+    text = seen_textfile[0]
+    assert "artifact_service_stream_bytes 4242" in text
+    assert "artifact_service_stream_messages 7" in text
+    assert "artifact_service_outbox_pending 0" in text and "artifact_service_dead_letters 0" in text
+    assert "artifact_service_fake_storage 1" in text
+    assert not settings.textfile.exists()  # clean stop
+
+
+def test_stop_naks_a_delivery_that_never_started(nb, tmp_path, monkeypatch):
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    monkeypatch.setattr(runtime, "LANE_SIZES", {"fast": 1, "heavy": 1})
+    first, second = StubMsg(_command_bytes("held-a")), StubMsg(_command_bytes("held-b"))
+    release = threading.Event()
+    loops: list = []
+
+    class Sub:
+        async def fetch(self, n, timeout=None):
+            assert n == 2 and not loops  # the lanes are full after this batch: no second fetch
+            loops.append(asyncio.get_running_loop())
+            return [first, second]  # both pages: one runs, one queues behind it
+
+    rt, ledger, _ = _runtime(nb, tmp_path, Sub(), published=[])
+
+    def held(delivery):
+        loops[0].call_soon_threadsafe(rt.stop)  # stop while this one runs and the other waits
+        threading.Timer(1.5, release.set).start()  # outlasts the loop's 0.5 s full-lanes sleep
+        release.wait(10)
+
+    rt._handle = held
+    try:
+        assert asyncio.run(rt.run()) == 0
+    finally:
+        ledger.close()
+    assert first.naks == []
+    assert second.naks == [0]  # never started: naked for immediate redelivery
+
+
+def test_jsdelivery_ack_and_a_throttled_progress(nb, loop_thread):
+    now = [100.0]
+    msg = StubMsg(b"{}")
+    delivery = nb.JsDelivery(msg, loop_thread, runtime.ProgressThrottle(15.0, clock=lambda: now[0]))
+    delivery.ack()
+    assert msg.acks == 1
+    for _ in range(3):
+        delivery.progress()
+    assert msg.progress == 1  # one +WPI per interval, however often the pipeline asks
+    now[0] += 15.0
+    delivery.progress()
+    assert msg.progress == 2
+
+
+def test_jsdelivery_swallows_a_failed_progress(nb, loop_thread):
+    class Broken(StubMsg):
+        async def in_progress(self):
+            raise RuntimeError("connection lost")
+
+    nb.JsDelivery(Broken(b"{}"), loop_thread).progress()  # must not raise
+
+
+def test_ensure_consumer_refuses_an_overlap_without_creating(nb, monkeypatch):
+    doc = json.loads((__import__("pathlib").Path(__file__).parent / "fixtures" / "jsz_commands.json").read_text())
+    stream = doc["account_details"][0]["stream_detail"][0]
+    stream["consumer_detail"][0]["config"]["filter_subject"] = "bloodbank.cmd.project.>"
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: doc)
+    for info in ({"error": {"code": 404}}, {"config": consumer_config()}):
+        nc = StubConn({INFO: info})
+        with pytest.raises(OverlapError, match="bloodbank-hermes-gateway"):
+            asyncio.run(nb.ensure_consumer(nc, Settings()))
+        assert nc.subjects() == [INFO]  # no CREATE went out
+
+
+def test_ensure_consumer_refuses_to_create_when_jsz_is_down(nb, monkeypatch):
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    nc = StubConn({INFO: {"error": {"code": 404}}})
+    with pytest.raises(RuntimeRefused):
+        asyncio.run(nb.ensure_consumer(nc, Settings()))
+    assert nc.subjects() == [INFO]
+
+
+# ---------------------------------------------------------------- exit codes
+
+
+@pytest.mark.parametrize(
+    "exc,code",
+    [
+        (OverlapError([("other", "bloodbank.cmd.>")]), 3),
+        (RuntimeRefused("transient"), 1),
+    ],
+)
+def test_run_exit_codes_for_refusals(nb, tmp_path, monkeypatch, exc, code):
+    from artifact_service.__main__ import main
+
+    async def refuse(self):
+        raise exc
+
+    monkeypatch.setattr(nb.Runtime, "run", refuse)
+    assert main(["run", "--fake-storage", "--state", str(tmp_path / "s.sqlite3")]) == code

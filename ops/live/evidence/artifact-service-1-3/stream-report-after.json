@@ -1,0 +1,67 @@
+{
+  "captured_at": "2026-12-04T19:59:39.883996Z",
+  "stream": "BLOODBANK_COMMANDS",
+  "config": {
+    "subjects": [
+      "bloodbank.cmd.>",
+      "bloodbank.rpy.>"
+    ],
+    "retention": "workqueue",
+    "max_age": 86400000000000,
+    "max_msgs": -1,
+    "max_bytes": -1,
+    "discard": "old",
+    "duplicate_window": 120000000000
+  },
+  "state": {
+    "messages": 82,
+    "bytes": 91793,
+    "first_seq": 593014,
+    "last_seq": 610891,
+    "num_deleted": 17796,
+    "num_subjects": 3,
+    "consumer_count": 11
+  },
+  "total": {
+    "messages": 82,
+    "payload_bytes": 86699
+  },
+  "rpy_share": {
+    "messages": 0.0244,
+    "payload_bytes": 0.0323
+  },
+  "kinds": {
+    "cmd": {
+      "messages": 80,
+      "payload_bytes": 83895,
+      "oldest_age_s": 83419.4,
+      "newest_age_s": 10726.3
+    },
+    "rpy": {
+      "messages": 2,
+      "payload_bytes": 2804,
+      "oldest_age_s": 120.1,
+      "newest_age_s": 1.2
+    }
+  },
+  "subjects": {
+    "bloodbank.cmd.audio.task.start": {
+      "messages": 61,
+      "payload_bytes": 63473,
+      "oldest_age_s": 83419.4,
+      "newest_age_s": 10726.3
+    },
+    "bloodbank.cmd.cron.candybar.invoke": {
+      "messages": 19,
+      "payload_bytes": 20422,
+      "oldest_age_s": 67179.9,
+      "newest_age_s": 24579.8
+    },
+    "bloodbank.rpy.project.artifact.create": {
+      "messages": 2,
+      "payload_bytes": 2804,
+      "oldest_age_s": 120.1,
+      "newest_age_s": 1.2
+    }
+  }
+}
