@@ -15,7 +15,7 @@ COLUMNS = {
     "ledger": ["command_id", "idempotency_key", "artifact_id", "state", "final", "reply_json", "updated_at"],
     "location": [
         "location", "artifact_id", "head_key", "head_meta_sha256", "watermark", "deleted",
-        "share_token_sha256",
+        "share_token_sha256", "head_seq",
     ],
     "outbox": ["event_id", "command_id", "envelope_json", "created_at", "published_at"],
     "dead_letter": [
@@ -209,5 +209,38 @@ def test_existing_lax_state_dir_is_tightened_to_0700(tmp_path):
     ledger = Ledger(state / "state.sqlite3")
     try:
         assert mode(state) == 0o700
+    finally:
+        ledger.close()
+
+
+def test_an_older_ledger_gains_head_seq_without_losing_rows(tmp_path):
+    """The live file predates head_seq: opening it adds the column and keeps every row."""
+    path = tmp_path / "state.sqlite3"
+    Ledger(path).close()
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE location DROP COLUMN head_seq")
+    db.execute(
+        "INSERT INTO location VALUES('L','a','k','m','2026-12-04T16:00:00Z',0,NULL)"
+    )
+    db.commit()
+    db.close()
+    ledger = Ledger(path)
+    try:
+        head = ledger.head("L")
+        assert head["head_key"] == "k" and head["head_seq"] is None
+    finally:
+        ledger.close()
+
+
+def test_head_seq_only_moves_forward(tmp_path):
+    ledger = Ledger(tmp_path / "state.sqlite3")
+    try:
+        loc = {
+            "location": "L", "artifact_id": "a", "head_key": "k", "head_meta_sha256": "m",
+            "watermark": NOW, "deleted": 0, "share_token_sha256": None, "head_seq": 9,
+        }
+        commit(ledger, location=loc)
+        commit(ledger, location={**loc, "head_seq": 4}, command_id="00000000-0000-4000-8000-000000000002")
+        assert ledger.head("L")["head_seq"] == 9
     finally:
         ledger.close()

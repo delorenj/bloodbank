@@ -292,3 +292,10 @@ Also covered: a crash does not leave the command in the in-flight registry or ho
 - An in-flight redelivery is acked (AD-12). If the running copy then fails transiently, the client spool carries the retry.
 - A failed rewrite can briefly leave storage ahead of the head. A resend of the prior content in that window answers `duplicate` until the newer command's retry lands.
 - Crash tests simulate death with an in-process `BaseException`. sqlite's own atomicity covers a real kill inside the transaction.
+
+## Epic 1 gate amendments (after the epic review)
+
+- AD-10: `contract.validate_command` refuses an entry URL over 2048 characters once percent-encoded, and the pipeline builds the fact and the reply before any write (`_prebuild`), so a command that cannot be answered is `rejected` `contract_violation` with nothing stored, never a 20-delivery retry after its bytes are public.
+- AD-12: the location row gains `head_seq` (additive migration of the live file). Under the location lock a delivery whose stream sequence is below the applied one is `superseded`. Tests `tests/test_epic1_gate.py`. Residual: DW-15.
+- AD-5: `duplicate` is answered only when the stored objects still verify anonymously; a duplicate advances the watermark and `head_seq`.
+- AD-12 `+WPI`: lock waits poll every `LOCK_POLL_S` (10 s) and the prune loop sends progress per delete. Residual: DW-16.

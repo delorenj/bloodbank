@@ -269,6 +269,34 @@ def test_an_empty_batch_resets_the_failure_count(nb, tmp_path, monkeypatch):
     assert not settings.textfile.exists()  # clean stop removed the textfile
 
 
+def test_a_bare_asyncio_timeout_is_an_empty_batch_too(nb, tmp_path, monkeypatch):
+    """nats-py's batch fetch raises asyncio.TimeoutError (not its own subclass) when the server's
+    408 lands just before the client deadline: that is an idle service, not a fetch failure."""
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    monkeypatch.setattr(nb, "FETCH_RETRY_S", 0)
+    script = ["fail"] * 14 + ["bare"] + ["fail"] * 14
+
+    class Sub:
+        calls = 0
+
+        async def fetch(self, n, timeout=None):
+            Sub.calls += 1
+            step = script.pop(0) if script else None
+            if step == "bare":
+                raise asyncio.TimeoutError()
+            if step == "fail":
+                raise RuntimeError("blip")
+            rt.stop()
+            return []
+
+    rt, ledger, settings = _runtime(nb, tmp_path, Sub())
+    try:
+        assert asyncio.run(rt.run()) == 0
+    finally:
+        ledger.close()
+    assert Sub.calls == 30
+
+
 class StubMsg:
     """A JetStream message: records ack / nak / in_progress."""
 
@@ -554,3 +582,19 @@ def test_run_exit_codes_for_refusals(nb, tmp_path, monkeypatch, exc, code):
 
     monkeypatch.setattr(nb.Runtime, "run", refuse)
     assert main(["run", "--fake-storage", "--state", str(tmp_path / "s.sqlite3")]) == code
+
+
+def test_jsdelivery_carries_the_stream_sequence(nb, loop_thread):
+    class Msg:
+        data = b"{}"
+        headers = None
+        metadata = SimpleNamespace(num_delivered=1, sequence=SimpleNamespace(stream=42, consumer=7))
+
+    assert nb.JsDelivery(Msg(), loop_thread).stream_seq == 42
+
+    class Bare:
+        data = b"{}"
+        headers = None
+        metadata = SimpleNamespace(num_delivered=1)
+
+    assert nb.JsDelivery(Bare(), loop_thread).stream_seq is None  # unordered, never an error

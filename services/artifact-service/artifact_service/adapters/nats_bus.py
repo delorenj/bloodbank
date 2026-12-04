@@ -72,6 +72,10 @@ class JsDelivery:
         self.payload: bytes = msg.data
         self.num_delivered: int = msg.metadata.num_delivered
         self.headers: dict[str, str] = dict(msg.headers or {})
+        try:  # the AD-12 ordering key; a message without metadata is simply unordered
+            self.stream_seq: int | None = int(msg.metadata.sequence.stream)
+        except (AttributeError, TypeError, ValueError):
+            self.stream_seq = None
 
     def ack(self) -> None:
         _bridge(self._loop, self._msg.ack())
@@ -226,7 +230,9 @@ class Runtime:
                     continue
                 try:
                     msgs = await sub.fetch(min(free, FETCH_MAX), timeout=2)
-                except nats.errors.TimeoutError:
+                except (nats.errors.TimeoutError, asyncio.TimeoutError):
+                    # nats-py's batch fetch can raise the bare asyncio error when the server's 408
+                    # for the lingering probe lands just before its own deadline: still an empty batch.
                     fetch_failures = 0  # an empty batch is a healthy fetch
                     continue
                 except Exception as exc:

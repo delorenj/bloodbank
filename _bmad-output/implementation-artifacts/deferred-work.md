@@ -68,7 +68,7 @@ location: ops/systemd/artifact-service/bloodbank-artifact-service.service
 source_spec: `spec-1-4-inline-store-to-minio.md`
 severity: low
 reason: Pre-existing: `op run` wrapped ExecStart since story 1.3. Story 1.4 adds the first real op:// refs, so a resolve failure is now possible. RestartSec=5 against the default StartLimitIntervalSec=10s / Burst=5 never trips the start limit, so the loop is unbounded and polls op-router every 5 s. The unit is not installed yet, so nothing loops today. Settle it when story 1.7 installs the unit: add StartLimitIntervalSec/StartLimitBurst (or a longer RestartSec), and check how op-router reports a failed resolve.
-status: open
+status: resolved (epic 1 gate: StartLimitIntervalSec=300, StartLimitBurst=5, RestartSec=10 in the unit; the unit now ends `failed` after 5 starts in 5 minutes)
 
 ### DW-10: The content-policy patterns inherited verbatim from publish.py miss case variants (.ENV, ID_RSA, Credentials.json, x.PEM), armored PGP private-key blocks and other credential formats (.p12, .pfx,
 origin: spec-deferred 05a069ccd8c8
@@ -86,13 +86,13 @@ severity: low
 reason: Pre-existing: publish.py build_indexes renders the same href (html.escape only), and story 1.5 AC2 requires byte-identical hub output to the legacy path (golden fixture plus live parity). Artifact names are slug-safe (^[a-z0-9][a-z0-9._-]*$) but entry paths are only safe_path. Fix in hubs.render_day by quoting name/entry in the href, deliberately regenerating tests/fixtures/hubs/*.html, once parity with the legacy renderer no longer binds (story 5.5) or with publish.py changed in the same commit.
 status: open
 
-### DW-12: Unreadable `deferred:` items in spec-1-6-publish-py-via-service.md
-origin: spec-deferred-malformed 7b3133af0c97
-location: n/a
+### DW-12: The artifacts client suite (artifacts/scripts: test_publish_service.py, test_bus.py) was gated only by bloodbank's bmad-loop [verify]; nothing in the skills repo ran it.
+origin: spec-1-6 `deferred:` item 1 (a bare string the orchestrator could not parse; re-filed by hand in the epic 1 gate)
+location: ~/code/skillex/all-skills/artifacts/scripts
 source_spec: `spec-1-6-publish-py-via-service.md`
 severity: low
-reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str). Read `spec-1-6-publish-py-via-service.md`'s frontmatter and re-file them by hand.
-status: open
+reason: skillex pyproject `testpaths = ["tests"]` does not collect all-skills/artifacts/scripts, and all-skills has no CI. Settled in part: `mise run test:artifacts` in all-skills runs the suite (commit f5671d9 in delorenj/skills). Still open: nothing runs it automatically on a client-only commit (no CI or hook in that repo), and the orchestrator drops a bare-string `deferred:` item instead of filing it (a bmad-loop defect, not in this repo).
+status: open (task added, no automatic gate)
 
 ### DW-13: The installed unit's canonical WorkingDirectory/ExecStart (shared checkout) has never run; the live proof ran through the temporary loop-clone drop-in.
 origin: spec-deferred 7d03f6c4dbd6
@@ -108,4 +108,20 @@ location: ~/code/skillex/all-skills/artifact-service/SKILL.md:129
 source_spec: `spec-1-7-live-proof-and-finalized-skill.md`
 severity: low
 reason: `~/code/33GOD/.candybars/artifact-parity.candybar.toml:24` reads `enabled = false`. The sentence was already in SKILL.md before story 1.7 (the 1.7 diff only appended the command-leg sentence after it), so the stale claim is pre-existing. Settle it when the parity Candybar is enabled after epic 1 lands in the shared checkout, or reword the sentence to "runs hourly once its Candybar is enabled".
+status: open
+
+### DW-15: A recreated BLOODBANK_COMMANDS stream restarts its sequence at 1, so every location row's `head_seq` would then outrank new commands and they would be answered `superseded`.
+origin: epic 1 gate (AD-12 stream-sequence order)
+location: services/artifact-service/artifact_service/pipeline.py (`_is_out_of_order`)
+source_spec: `spec-1-2-ledger-outbox-pipeline.md`
+severity: low
+reason: The stream is never recreated in normal operation (a purge keeps the sequence; `max_age` expiry does not reset it), and the failure is loud (`superseded` replies for fresh publishes). If the stream is ever deleted and recreated, clear the column first: `sqlite3 <ledger> "UPDATE location SET head_seq = NULL"`. Not worth storing a stream identity today.
+status: open
+
+### DW-16: The in-flight guard still acks a redelivery of a command another worker is running; a worker that stalls past `ack_wait` inside a single S3 call (no `+WPI` can be sent mid-call) loses the original's nak.
+origin: epic 1 gate (finding: lock waits and prune loops sent no +WPI)
+location: services/artifact-service/artifact_service/pipeline.py (`handle`), artifact_service/hubs.py
+source_spec: `spec-1-3-bus-runtime-and-retention.md`
+severity: low
+reason: The gate fixed the reachable causes (lock waits poll `+WPI` every 10 s, the prune loop sends one per delete, every put and verify already did). What remains is one blocking S3/https call or one hub rewrite (two lists and two puts, no progress inside) lasting over 120 s: boto3 is set to 5 s connect, 30 s read, 3 attempts per call. The client spool recovers such a command (resend after at least 10 minutes). Revisit with a heartbeat thread per running delivery if a 120 s stall is ever observed in the journal.
 status: open

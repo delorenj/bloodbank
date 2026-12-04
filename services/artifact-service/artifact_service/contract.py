@@ -297,7 +297,10 @@ class CommandView:
         return (self.share_token,) if self.share_token else ()
 
 
-def validate_command(envelope: object) -> CommandView:
+MAX_URL_CHARS = 2048  # the reply and fact schemas' https_url limit (the command schema has none)
+
+
+def validate_command(envelope: object, public_base: str = DEFAULT_PUBLIC_BASE) -> CommandView:
     """Validate an ``artifact.create`` command (stdlib contract + JSON Schema) and return its view.
 
     Raises ContractViolation / EnvelopeInvalid for a command the contract refuses, and
@@ -309,9 +312,15 @@ def validate_command(envelope: object) -> CommandView:
         raise ContractViolation(f"not a {COMMAND_TYPE} command")
     try:
         validate_envelope(envelope)
-        return CommandView.from_envelope(envelope)
+        view = CommandView.from_envelope(envelope)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ContractViolation(f"malformed command ({type(exc).__name__})") from None
+    # The entry URL is percent-encoded into the reply and the fact; a path that quotes past the
+    # URL limit could never be answered, so it is refused here, before anything is written.
+    url = entry_url(public_base, view)
+    if url is not None and len(url) > MAX_URL_CHARS:
+        raise ContractViolation(f"the entry URL is longer than {MAX_URL_CHARS} characters")
+    return view
 
 
 @dataclass(frozen=True)

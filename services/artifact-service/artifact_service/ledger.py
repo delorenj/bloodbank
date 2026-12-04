@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS location (
     head_meta_sha256  TEXT NOT NULL,
     watermark         TEXT NOT NULL,
     deleted           INTEGER NOT NULL DEFAULT 0,
-    share_token_sha256 TEXT
+    share_token_sha256 TEXT,
+    head_seq          INTEGER
 );
 CREATE TABLE IF NOT EXISTS outbox (
     event_id      TEXT PRIMARY KEY,
@@ -60,6 +61,7 @@ _LOCATION_COLUMNS = (
     "watermark",
     "deleted",
     "share_token_sha256",
+    "head_seq",
 )
 
 
@@ -150,9 +152,16 @@ class Ledger:
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.execute("PRAGMA busy_timeout=5000")
         self._db.executescript(_SCHEMA)
+        self._migrate()
         self._secure()
 
     # ------------------------------------------------------------------ housekeeping
+
+    def _migrate(self) -> None:
+        """Additive column upgrades for a ledger created by an older build (the live file)."""
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(location)")}
+        if "head_seq" not in columns:  # AD-12: the stream sequence of the command at the head
+            self._db.execute("ALTER TABLE location ADD COLUMN head_seq INTEGER")
 
     def _secure(self) -> None:
         for suffix in ("", "-wal", "-shm"):
@@ -275,14 +284,18 @@ class Ledger:
                         (outbox["event_id"], command_id, outbox["envelope_json"], now),
                     )
                 if location is not None:
-                    values = tuple(location[column] for column in _LOCATION_COLUMNS)
+                    values = tuple(
+                        location.get(column) if column == "head_seq" else location[column]
+                        for column in _LOCATION_COLUMNS
+                    )
                     db.execute(
                         "INSERT INTO location(location, artifact_id, head_key, head_meta_sha256, "
-                        "watermark, deleted, share_token_sha256) VALUES(?,?,?,?,?,?,?) "
+                        "watermark, deleted, share_token_sha256, head_seq) VALUES(?,?,?,?,?,?,?,?) "
                         "ON CONFLICT(location) DO UPDATE SET artifact_id=excluded.artifact_id, "
                         "head_key=excluded.head_key, head_meta_sha256=excluded.head_meta_sha256, "
                         "watermark=excluded.watermark, deleted=excluded.deleted, "
-                        "share_token_sha256=excluded.share_token_sha256",
+                        "share_token_sha256=excluded.share_token_sha256, "
+                        "head_seq=MAX(COALESCE(location.head_seq, 0), COALESCE(excluded.head_seq, 0))",
                         values,
                     )
                 if dead_letter is not None:

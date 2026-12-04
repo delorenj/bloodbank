@@ -70,13 +70,14 @@ class Chaos:
 
 
 class FakeDelivery:
-    def __init__(self, payload, num_delivered=1, headers=None, log=None, chaos=None):
+    def __init__(self, payload, num_delivered=1, headers=None, log=None, chaos=None, stream_seq=None):
         if not isinstance(payload, (bytes, bytearray)):
             payload = payload if isinstance(payload, str) else json.dumps(payload)
             payload = payload.encode("utf-8")
         self.payload = bytes(payload)
         self.num_delivered = num_delivered
         self.headers = headers or {}
+        self.stream_seq = stream_seq
         self.log = log if log is not None else []
         self.chaos = chaos or Chaos()
         self.acked = 0
@@ -417,11 +418,11 @@ class Rig:
         self.pipeline = Pipeline(self.ledger, ports, public_base=PUBLIC)
         return self.pipeline
 
-    def delivery(self, payload, n=1, headers=None):
-        return FakeDelivery(payload, n, headers, self.log, self.chaos)
+    def delivery(self, payload, n=1, headers=None, seq=None):
+        return FakeDelivery(payload, n, headers, self.log, self.chaos, stream_seq=seq)
 
-    def deliver(self, payload, n=1, headers=None):
-        delivery = self.delivery(payload, n, headers)
+    def deliver(self, payload, n=1, headers=None, seq=None):
+        delivery = self.delivery(payload, n, headers, seq)
         outcome = self.pipeline.handle(delivery)
         return outcome, delivery
 

@@ -55,6 +55,7 @@ log = logging.getLogger("artifact_service")
 
 MAX_DELIVER = 20
 MAX_NAK_DELAY = 300
+LOCK_POLL_S = 10.0  # a worker waiting for a lock sends +WPI at least this often
 
 
 def nak_delay(n: int) -> float:
@@ -102,6 +103,9 @@ class Delivery(Protocol):
     payload: bytes
     num_delivered: int
     headers: Mapping[str, str]
+    # The JetStream stream sequence of the message (AD-12 order). Optional: a delivery without
+    # one (a fake, a replay tool) is never ordered by sequence.
+    stream_seq: int | None
 
     def ack(self) -> None: ...
     def nak(self, delay: float) -> None: ...
@@ -249,8 +253,19 @@ class Pipeline:
         with self._mutex:
             self._inflight.discard(command_id)
 
+    @staticmethod
+    def _acquire(lock: threading.Lock, delivery: Delivery | None) -> None:
+        """Take ``lock``, sending ``+WPI`` while waiting: a worker queued behind a long folder
+        publish must not let ``ack_wait`` redeliver its command (the in-flight guard would ack
+        the redelivery away and a later nak of the original would be lost)."""
+        if delivery is None:
+            lock.acquire()
+            return
+        while not lock.acquire(timeout=LOCK_POLL_S):
+            delivery.progress()
+
     @contextmanager
-    def _location(self, key: str):
+    def _location(self, key: str, delivery: Delivery | None = None):
         """Per-location serial lock, refcounted so the registry does not grow."""
         with self._mutex:
             entry = self._location_locks.get(key)
@@ -258,8 +273,11 @@ class Pipeline:
                 entry = self._location_locks[key] = [threading.Lock(), 0]
             entry[1] += 1
         try:
-            with entry[0]:
+            self._acquire(entry[0], delivery)
+            try:
                 yield
+            finally:
+                entry[0].release()
         finally:
             with self._mutex:
                 entry[1] -= 1
@@ -284,6 +302,7 @@ class Pipeline:
             delivery.progress()
             try:
                 view = contract.validate_command(envelope)
+                self._prebuild(view)
             except (ContractViolation, EnvelopeInvalid) as exc:
                 message = str(exc)
                 if isinstance(exc, EnvelopeInvalid):
@@ -308,6 +327,22 @@ class Pipeline:
         except Exception as exc:  # port failures and anything unforeseen are transient
             return self._transient(delivery, rec, view, exc)
 
+    def _prebuild(self, view: CommandView) -> None:
+        """Build the published fact and reply (both pure) before anything is written. They check
+        limits the command schema does not have (an entry URL over 2048 characters, a title), and a
+        command that cannot be answered must be rejected with nothing stored, not retried after its
+        bytes are already public (AD-10)."""
+        now = self.ports.clock()
+        fact = contract.build_fact(view, now=now, public_base=self.public_base)
+        contract.build_reply(
+            **self._reply_ids(view),
+            state="published",
+            now=now,
+            view=view,
+            public_base=self.public_base,
+            event_ids=[fact["id"]],
+        )
+
     def _process(self, delivery: Delivery, view: CommandView, rec: Recovered) -> Outcome:
         ports = self.ports
         delivery.progress()
@@ -316,7 +351,7 @@ class Pipeline:
         if stored is not None:
             return self._replay(delivery, stored)
 
-        with self._location(view.location):
+        with self._location(view.location, delivery):
             delivery.progress()
             head = self.ledger.head(view.location)
             now = ports.clock()
@@ -326,6 +361,7 @@ class Pipeline:
                 and head["head_key"] == view.idempotency_key
                 and head["head_meta_sha256"] == view.meta_sha256
                 and not head["deleted"]
+                and self._head_is_served(delivery, view)
             ):
                 reply = contract.build_reply(
                     **self._reply_ids(view),
@@ -335,9 +371,20 @@ class Pipeline:
                     public_base=self.public_base,
                     event_ids=[contract.fact_event_id(view, self.public_base)],
                 )
-                return self._commit_and_answer(delivery, view, reply, final=True, now=now)
+                # A duplicate is still the newest request: it moves the watermark and the head
+                # sequence, so an older late resend cannot overwrite the head afterwards.
+                return self._commit_and_answer(
+                    delivery,
+                    view,
+                    reply,
+                    final=True,
+                    now=now,
+                    location=self._location_row(delivery, view, head),
+                )
 
-            if head is not None and self._is_late_resend(delivery, view, head):
+            if head is not None and (
+                self._is_late_resend(delivery, view, head) or self._is_out_of_order(delivery, head)
+            ):
                 reply = contract.build_reply(
                     **self._reply_ids(view),
                     state="superseded",
@@ -368,18 +415,7 @@ class Pipeline:
                 event_ids=[fact["id"]],
                 indexes=indexes,
             )
-            watermark = view.requested_at
-            if head is not None:
-                watermark = max(watermark, contract.parse_time(head["watermark"]))
-            location = {
-                "location": view.location,
-                "artifact_id": view.artifact_id,
-                "head_key": view.idempotency_key,
-                "head_meta_sha256": view.meta_sha256,
-                "watermark": contract.iso(watermark),
-                "deleted": 0,
-                "share_token_sha256": view.share_token_sha256,
-            }
+            location = self._location_row(delivery, view, head)
             outbox = {"event_id": fact["id"], "envelope_json": contract.dumps(fact)}
             return self._commit_and_answer(
                 delivery, view, reply, final=True, now=now, outbox=outbox, location=location
@@ -396,6 +432,49 @@ class Pipeline:
             "correlation_id": view.correlation_id,
             "actor": view.actor,
         }
+
+    def _location_row(self, delivery: Delivery, view: CommandView, head: dict | None) -> dict:
+        """The location head after ``view`` is applied (or answered ``duplicate``): the watermark
+        never moves backwards and ``head_seq`` is the highest stream sequence seen for it."""
+        watermark = view.requested_at
+        head_seq = self._stream_seq(delivery)
+        if head is not None:
+            watermark = max(watermark, contract.parse_time(head["watermark"]))
+            if head.get("head_seq") is not None:
+                head_seq = max(head_seq or 0, int(head["head_seq"]))
+        return {
+            "location": view.location,
+            "artifact_id": view.artifact_id,
+            "head_key": view.idempotency_key,
+            "head_meta_sha256": view.meta_sha256,
+            "watermark": contract.iso(watermark),
+            "deleted": 0,
+            "share_token_sha256": view.share_token_sha256,
+            "head_seq": head_seq,
+        }
+
+    @staticmethod
+    def _stream_seq(delivery: Delivery) -> int | None:
+        seq = getattr(delivery, "stream_seq", None)
+        return seq if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0 else None
+
+    def _is_out_of_order(self, delivery: Delivery, head: dict) -> bool:
+        """AD-12: commands for one location apply in stream-sequence order. A delivery whose
+        sequence is below the one already applied (an old redelivery, or a worker that lost the
+        race for the location lock) must not overwrite the newer bytes."""
+        seq = self._stream_seq(delivery)
+        applied = head.get("head_seq")
+        return seq is not None and applied is not None and seq < int(applied)
+
+    def _head_is_served(self, delivery: Delivery, view: CommandView) -> bool:
+        """The ledger says the head matches; confirm the storage still serves those bytes before
+        answering ``duplicate``. A direct write by the legacy ``publish.py`` path (it does not
+        touch the ledger) or a lost object makes the answer false, so the write path runs."""
+        for spec in view.files:
+            delivery.progress()
+            if self.ports.verifier.sha256(view.host, view.prefix + spec.path) != spec.sha256:
+                return False
+        return True
 
     @staticmethod
     def _is_late_resend(delivery: Delivery, view: CommandView, head: dict) -> bool:
@@ -461,6 +540,7 @@ class Pipeline:
         for key in self.ports.store.list_keys(view.host, view.prefix):
             # Only this location's own prefix (trailing "/"): a sibling name is never touched.
             if key.startswith(view.prefix) and key not in keep:
+                delivery.progress()
                 self.ports.store.delete(view.host, key)
 
     def _rewrite_hubs(self, delivery: Delivery, view: CommandView) -> dict | None:
@@ -468,12 +548,16 @@ class Pipeline:
         if hubs is None or view.host != "minio-projects" or not view.index:
             return None
         delivery.progress()
-        with self._project_lock(view.slug):
+        lock = self._project_lock(view.slug)
+        self._acquire(lock, delivery)
+        try:
             try:
                 result = hubs.rewrite(view)
             except Exception as exc:  # best effort: the artifact is already stored and verified
                 log.warning("hub rewrite failed for %s (%s)", view.command_id, type(exc).__name__)
                 return None
+        finally:
+            lock.release()
         if (
             isinstance(result, dict)
             and isinstance(result.get("date_index_url"), str)

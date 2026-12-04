@@ -55,6 +55,10 @@ Documentation=file://%h/code/33GOD/bloodbank/services/artifact-service/README.md
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=%h/code/33GOD/bloodbank/services/artifact-service/artifact_service/__main__.py
+# A failing `op run` (op-router down, a vault ref that no longer resolves) exits 1, which is a restartable
+# failure: bound it, so the unit ends `failed` after 5 starts in 5 minutes instead of polling op-router forever.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -64,9 +68,9 @@ WorkingDirectory=%h/code/33GOD/bloodbank/services/artifact-service
 ExecStart=%h/.local/bin/op run --no-masking --env-file=%h/code/33GOD/bloodbank/ops/systemd/artifact-service/artifact-service.env.op -- %h/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m artifact_service run
 Restart=on-failure
 # 2: S3 credentials or hub token missing/malformed (storage not configured); 3: another durable overlaps our filter. Both are
-# permanent, so a restart every 5 s would only loop.
+# permanent, so a restart would only loop.
 RestartPreventExitStatus=2 3
-RestartSec=5
+RestartSec=10
 # A running command may take minutes (2000-file folders): let it finish before SIGKILL.
 TimeoutStopSec=120
 UMask=0077
