@@ -60,6 +60,25 @@ missing attribution ⇒ durable hold keyed by
 `--hold-show` / `--hold-resolve <hold_id> <slug>` / `--hold-publish
 <hold_id>` close the loop with basis `operator_resolution`.
 
+**Path-first.** A file write with an ABSOLUTE logical path is attributed by the
+file's own directory (registry containment + the same git-identity check, using
+the nearest existing ancestor when the directory was deleted), before the cwd:
+BMAD docs for 33god written from a sibling repo's cwd belong to 33god. A file
+inside a foreign nested repo is held even from an enrolled cwd; no registered
+repo containing the file falls back to the cwd, whose containment check still
+holds an escaping path.
+
+**Holds are not write-once.** `main.py --hold-reevaluate [--dry-run|--apply]
+[--limit N] [--basis agent_tool_write[,...]]` replays unresolved holds (oldest
+first) through the CURRENT rules; `--apply` enqueues the ones that now
+attribute (same artifact_id a live write gets), closes them with resolution
+`via: hold-reevaluate`, and the running sidecar publishes the outbox. Default
+is a dry-run report that also breaks `conversation_reply_delivered` holds down
+by cwd bucket and producer (those are not widened: hermes marks every reply
+delivered). New hold records persist basis, producer, agent_name, correlation,
+cli, thread and invocation; `--hold-publish` converts an absolute logical path
+to the project-relative one and applies the denylist.
+
 ## Durability & idempotency
 
 Ordering inside the sidecar: **bytes → atomic (state+ledger+outbox) →
