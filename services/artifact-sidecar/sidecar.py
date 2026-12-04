@@ -754,8 +754,17 @@ class Sidecar:
         logical_path: str,
         sha: str,
         ref: str,
+        *,
+        guard_stale: bool = False,
     ) -> Disposition:
-        """Ledger/revision checks, envelope build+validate, atomic enqueue."""
+        """Ledger/revision checks, envelope build+validate, atomic enqueue.
+
+        guard_stale: the source event is a REPLAY of an old capture (a hold
+        re-evaluation or operator resolution), not a live one. When the head
+        revision was captured from a NEWER source event, minting a revision
+        from the old bytes would regress the artifact (the vault projector
+        would overwrite the newer page): the replay is a duplicate.
+        """
         artifact_id = artifact_id_for(project["slug"], logical_path)
         source_event_id = str(envelope.get("id"))
 
@@ -776,6 +785,15 @@ class Sidecar:
             return Disposition(
                 kind="duplicate",
                 detail=f"bytes unchanged at revision {prior['revision']}",
+                artifact_id=artifact_id,
+                revision=prior["revision"],
+            )
+        if guard_stale and prior is not None and _source_is_older(
+            str(envelope.get("time")), str(prior["created_at"])
+        ):
+            return Disposition(
+                kind="duplicate",
+                detail=f"superseded: revision {prior['revision']} was captured from a newer source event",
                 artifact_id=artifact_id,
                 revision=prior["revision"],
             )
@@ -1039,7 +1057,7 @@ class Sidecar:
         )
         return self._enqueue_attributed(
             self._source_from_hold(record), candidate, project, logical_path,
-            str(record["sha256"]), str(record["ref"]),
+            str(record["sha256"]), str(record["ref"]), guard_stale=True,
         )
 
     # -- hold re-evaluation (Gap 5) --------------------------------------------
@@ -1216,8 +1234,12 @@ class Sidecar:
             ledger = self.state._processed_row(artifact_id, str(source["id"]))
             if ledger is not None or (prior is not None and prior["sha256"] == sha):
                 return "duplicate", "artifact already published", slug, logical_path
+            if prior is not None and _source_is_older(str(source["time"]), str(prior["created_at"])):
+                return "duplicate", "superseded by a newer revision", slug, logical_path
             return "attributed", "would enqueue", slug, logical_path
-        d = self._enqueue_attributed(source, candidate, project, logical_path, sha, str(record["ref"]))
+        d = self._enqueue_attributed(
+            source, candidate, project, logical_path, sha, str(record["ref"]), guard_stale=True
+        )
         if d.kind == "error":
             return "error", d.detail, slug, logical_path
         # enqueued / duplicate: the artifact exists or is durably queued, so
@@ -1225,6 +1247,22 @@ class Sidecar:
         # as `duplicate` and closes it then.
         self.state.resolve_hold(str(record["hold_id"]), slug, via="hold-reevaluate")
         return ("enqueued" if d.kind == "enqueued" else "duplicate"), d.detail, slug, logical_path
+
+
+def _source_is_older(source_time: str, head_time: str) -> bool:
+    """True when source_time is strictly before head_time (both RFC3339).
+    Unparseable times never claim staleness (the replay proceeds)."""
+    from datetime import datetime, timezone
+
+    def parse(text: str) -> datetime | None:
+        try:
+            value = datetime.fromisoformat(text.strip())
+        except ValueError:
+            return None
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+    a, b = parse(source_time), parse(head_time)
+    return a is not None and b is not None and a < b
 
 
 def _nearest_existing_dir(path: str) -> str:

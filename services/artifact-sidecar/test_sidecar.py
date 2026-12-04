@@ -2917,6 +2917,25 @@ class HoldReevaluateTests(unittest.TestCase):
         self.assertEqual(len(h.state.holds()), 1)  # untouched
         self.assertEqual(h.state.pending(), [])
 
+    def test_stale_hold_never_regresses_a_newer_live_revision(self):
+        h = self._world()
+        hold, _env = self._old_file_hold(h, body="OLD")
+        self._enroll_late(h)
+        live = tool_completed_envelope(
+            path=str(h.tmp / "late" / "docs" / "a.md"), content="NEW",
+            working_directory=str(h.tmp / "late"),
+        )
+        live["time"] = "2099-01-01T00:00:00Z"
+        [d] = h.sidecar.process(live)
+        self.assertEqual(d.kind, "enqueued", d.detail)
+        dry = h.sidecar.reevaluate_holds(apply=False)
+        self.assertEqual(dry["outcomes"], {"duplicate": 1})
+        report = h.sidecar.reevaluate_holds(apply=True)
+        self.assertEqual(report["outcomes"], {"duplicate": 1})
+        events = h.drain()
+        self.assertEqual([e["data"]["artifact"]["revision"] for e in events], [1])
+        self.assertEqual(h.state.holds(), [])  # closed, no event minted
+
     def test_apply_publishes_resolves_and_is_idempotent(self):
         h = self._world()
         hold, env = self._old_file_hold(h)
