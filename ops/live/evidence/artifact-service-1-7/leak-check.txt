@@ -1,0 +1,21 @@
+Leak grep for the 1.7 live proof: unit journald output since the unit start, plus the proof's own output (the client receipts it
+prints, hub URLs masked by the script). Counts (0 = clean). Logs are kept local in /tmp and never committed.
+
+hub token in journal + proof output: 0
+s3 secret key in journal + proof output: 0
+X-Amz-Signature in journal: 0
+inline page text (a word only the page body contains) in journal: 0
+share_token field in journal: 0
+absolute home path in proof output: 0
+client spool (isolated, /tmp) after the run: no entries, no .rejected records
+
+How (values read with `op read` into shell variables, never printed):
+  TOKEN=$(op read "op://DeLoSecrets/osv2ikrkqowlquv6vkyn3xx6au/credential")   # hub token
+  SK=$(op read "op://DeLoSecrets/pu2opum6bnvhqln5d3ucgjjbva/credential")      # artifact-service S3 secret key
+  journalctl --user -u bloodbank-artifact-service --since <unit start> -o cat > journal.txt
+  cat journal.txt proof-run1.txt | grep -c -F -e "$TOKEN"
+  cat journal.txt proof-run1.txt | grep -c -F -e "$SK"
+  grep -c -i X-Amz-Signature journal.txt
+  grep -c 'naïve' journal.txt
+  grep -c -i 'share_token"' journal.txt
+  grep -c '/home/delorenj' proof-run1.txt

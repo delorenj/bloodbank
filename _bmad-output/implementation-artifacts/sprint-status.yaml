@@ -42,7 +42,7 @@ development_status:
   1-4-inline-store-to-minio: done
   1-5-policy-hubs-metrics: done
   1-6-publish-py-via-service: done
-  1-7-live-proof-and-finalized-skill: backlog
+  1-7-live-proof-and-finalized-skill: done
   epic-1-retrospective: optional
 
   epic-2: backlog

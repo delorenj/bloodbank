@@ -18,6 +18,15 @@ ap = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ap)
 REAL_SEND_NTFY = ap.send_ntfy  # other tests monkeypatch ap.send_ntfy
 
+# The command-leg fixture db is built from the service's own schema, so a column rename there fails here.
+_LEDGER_SPEC = importlib.util.spec_from_file_location(
+    "artifact_service_ledger",
+    Path(__file__).resolve().parents[2] / "services/artifact-service/artifact_service/ledger.py")
+service_ledger = importlib.util.module_from_spec(_LEDGER_SPEC)
+_LEDGER_SPEC.loader.exec_module(service_ledger)
+# The client spool writer, when the skillex checkout is present (bus.py's own layout, not a hand copy).
+BUS_PY = Path.home() / "code/skillex/all-skills/artifacts/scripts/bus.py"
+
 NOW = dt.datetime(2026, 12, 4, 12, 0, tzinfo=dt.timezone.utc)
 
 
@@ -196,6 +205,248 @@ class SidecarVaultHook(unittest.TestCase):
         leg = ap.leg_hook(src, NOW, args(self.tmp))
         self.assertEqual((leg["expected"], leg["missing"]), (3, 1))
         self.assertEqual(leg["detail"]["unpaired_by_cli"], {"claude": 1})
+
+
+class CommandSources(ap.Sources):
+    """Fixture ledger sqlite + a fact-id list + a real tmp spool; Candystore is a set of ids."""
+
+    def __init__(self, tmp: Path, ledger=(), outbox=(), facts=(), fact_error=False):
+        self.db, self.facts, self.fact_error = tmp / "service.sqlite3", set(facts), fact_error
+        self.queries = []
+        self.db.unlink(missing_ok=True)
+        c = sqlite3.connect(self.db)
+        c.executescript(service_ledger._SCHEMA)
+        c.executemany("insert into ledger values (?,?,?,?,?,?,?)", ledger)
+        c.executemany("insert into outbox values (?,?,?,?,?)", outbox)
+        c.commit(); c.close()
+
+    def psql_rows(self, sql):
+        self.queries.append(sql)
+        if self.fact_error:
+            raise ap.SourceError("candystore down")
+        return [{"id": i} for i in self.facts if f"'{i}'" in sql]
+
+
+def uid(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+def zts(minutes_ago: float) -> str:
+    return (NOW - dt.timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class CommandLeg(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.spool = self.tmp / "spool"
+
+    def a(self, **kw):
+        return args(self.tmp, service_db=self.tmp / "service.sqlite3", command_spool=self.spool, **kw)
+
+    def row(self, n, state="published", final=1, minutes_ago=600, key=None, reply="{}"):
+        return (uid(n), key or uid(1000 + n), uid(2000 + n), state, final, reply, zts(minutes_ago))
+
+    def leg(self, **kw):
+        src = CommandSources(self.tmp, **kw)
+        return ap.leg_command(src, NOW, self.a()), src
+
+    def put_spool(self, name, body, rejected=False):
+        d = self.spool / ".rejected" if rejected else self.spool
+        d.mkdir(parents=True, exist_ok=True)
+        (d / name).write_text(body if isinstance(body, str) else json.dumps(body))
+
+    def test_clean(self):
+        ledger = [self.row(1), self.row(2, "duplicate"), self.row(3, "rejected"), self.row(4, "superseded")]
+        outbox = [(uid(5001), uid(1), "{}", zts(600), zts(599))]
+        leg, _ = self.leg(ledger=ledger, outbox=outbox, facts=[uid(5001)])
+        self.assertEqual((leg["status"], leg["missing"], leg["expected"], leg["pending_in_grace"]), ("ok", 0, 4, 0))
+        self.assertEqual(leg["detail"]["ledger_states"], {"published": 1, "duplicate": 1, "rejected": 1, "superseded": 1})
+
+    def test_failed_row_is_a_miss_with_error_code_and_young_one_is_pending(self):
+        reply = json.dumps({"data": {"error": {"code": "storage_unavailable", "message": "x"}}})
+        leg, _ = self.leg(ledger=[self.row(1, "failed", 0, 20, reply=reply), self.row(2, "failed", 0, 5)])
+        self.assertEqual([m["id"] for m in leg["misses"]], [f"command-ledger:{uid(1)}"])
+        self.assertEqual(leg["misses"][0]["error_code"], "storage_unavailable")
+        self.assertEqual((leg["pending_in_grace"], leg["detail"]["non_final"]), (1, 2))
+
+    def test_published_without_a_fact_is_a_miss(self):
+        leg, _ = self.leg(ledger=[self.row(1), self.row(2, minutes_ago=5)],
+                          outbox=[(uid(5001), uid(1), "{}", zts(600), zts(599)), (uid(5002), uid(2), "{}", zts(5), zts(4))])
+        self.assertEqual([m["id"] for m in leg["misses"]], [f"command-fact:{uid(1)}"])
+        self.assertEqual(leg["pending_in_grace"], 1)  # the young one
+
+    def test_fact_id_falls_back_to_the_idempotency_key(self):
+        leg, src = self.leg(ledger=[self.row(1, key=uid(777))], facts=[uid(777)])  # no outbox row (OR IGNORE)
+        self.assertEqual(leg["missing"], 0)
+        leg, _ = self.leg(ledger=[self.row(1, key=uid(777))], facts=[])
+        self.assertEqual([m["id"] for m in leg["misses"]], [f"command-fact:{uid(1)}"])
+
+    def test_published_row_outside_the_window_is_not_checked(self):
+        leg, _ = self.leg(ledger=[self.row(1, minutes_ago=60 * 24 * 40)])
+        self.assertEqual((leg["missing"], leg["expected"]), (0, 0))
+
+    def test_stuck_outbox_row(self):
+        leg, _ = self.leg(ledger=[self.row(1)], outbox=[(uid(5001), uid(1), "{}", zts(30), None)], facts=[uid(5001)])
+        self.assertEqual([m["id"] for m in leg["misses"]], [f"command-outbox:{uid(5001)}"])
+
+    def test_rejected_record_and_stale_pending_entry(self):
+        now = int(NOW.timestamp())
+        self.put_spool(f"{uid(8)}.json", {"version": 1, "command_id": uid(8), "rejected_at": now - 3600,
+                                          "error": {"code": "key_material", "message": "secret words", "retryable": False}},
+                       rejected=True)
+        self.put_spool(f"{uid(9)}.json", {"version": 1, "command": {"id": uid(9), "data": {"share_token": "tok"}},
+                                          "entry_url": "https://x/secret", "spooled_at": now - 3600, "sends": 3,
+                                          "last_state": "pending"})
+        self.put_spool(f"{uid(10)}.json", {"command": {"id": uid(10)}, "spooled_at": now - 60, "sends": 0})
+        leg, _ = self.leg(ledger=[self.row(1)], outbox=[(uid(5001), uid(1), "{}", zts(600), zts(599))], facts=[uid(5001)])
+        by_id = {m["id"]: m for m in leg["misses"]}
+        self.assertEqual(set(by_id), {f"command-rejected:{uid(8)}", f"command-pending:{uid(9)}"})
+        self.assertEqual(by_id[f"command-rejected:{uid(8)}"]["error_code"], "key_material")
+        self.assertEqual(by_id[f"command-pending:{uid(9)}"]["sends"], 3)
+        self.assertEqual(leg["pending_in_grace"], 1)  # the 1-minute-old spool entry
+        dumped = json.dumps(leg)
+        for leaked in ("secret words", "https://x/secret", "tok\""):
+            self.assertNotIn(leaked, dumped)
+
+    def test_corrupt_spool_file_is_counted_not_a_crash(self):
+        self.put_spool("x.json", "{not json")
+        self.put_spool("y.json", json.dumps({"command": "oops"}))
+        leg, _ = self.leg(ledger=[self.row(1)], outbox=[(uid(5001), uid(1), "{}", zts(600), zts(599))], facts=[uid(5001)])
+        self.assertEqual((leg["status"], leg["missing"], leg["detail"]["unreadable_spool_files"]), ("ok", 0, 2))
+
+    def test_uppercase_fact_id_is_looked_up_lowercase(self):
+        ledger = [self.row(1, key=uid(1001).upper())]
+        leg, src = self.leg(ledger=ledger, facts=[uid(1001)])
+        self.assertEqual((leg["missing"], leg["detail"]["non_uuid_fact_ids"]), (0, 0))
+        self.assertIn(f"'{uid(1001)}'", src.queries[0])
+
+    def test_odd_sends_and_deep_json_stay_out_of_the_report(self):
+        self.put_spool(f"{uid(8)}.json", {"command": {"id": uid(8)}, "spooled_at": 0, "sends": {"blob": "x" * 500}})
+        self.put_spool("deep.json", "[" * 100000 + "]" * 100000)
+        leg, _ = self.leg()
+        by_id = {m["id"]: m for m in leg["misses"]}
+        self.assertIsNone(by_id[f"command-pending:{uid(8)}"]["sends"])
+        self.assertEqual(leg["detail"]["unreadable_spool_files"], 1)
+
+    @unittest.skipUnless(BUS_PY.exists(), "skillex checkout not present")
+    def test_spool_written_by_bus_py_is_read(self):
+        import os
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("artifacts_bus", BUS_PY)
+        bus = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bus)
+        with mock.patch.dict(os.environ, {"ARTIFACTS_COMMAND_SPOOL": str(self.spool)}):
+            bus.command_spool_put({"id": uid(7), "command_id": uid(7), "idempotency_key": uid(1007)}, "https://x/e/")
+            gone = bus.command_spool_put({"id": uid(6), "command_id": uid(6), "idempotency_key": uid(1006)}, "https://x/f/")
+            entry = json.loads(gone.read_text())
+            bus._reject_entry(gone, entry, {"state": "rejected", "error": {"code": "bad_request", "message": "m"}})
+        spool = ap.Sources().command_spool(self.spool)
+        self.assertEqual(spool["unreadable"], 0)
+        self.assertEqual([(e["command_id"], e["sends"], e["last_state"]) for e in spool["pending"]],
+                         [(uid(7), 0, "spooled")])
+        self.assertEqual([(r["command_id"], r["code"]) for r in spool["rejected"]], [(uid(6), "bad_request")])
+
+    def test_no_service_db_is_an_error_and_other_legs_still_run(self):
+        src = FakeSources(self.tmp)
+        a = args(self.tmp, legs=["command", "hook"], service_db=self.tmp / "nope.sqlite3", command_spool=self.spool)
+        rep = ap.build_report(src, NOW, a)
+        self.assertEqual((rep["legs"]["command"]["status"], rep["legs"]["hook"]["status"]), ("error", "ok"))
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = ap.main(["--legs", "command,hook", "--no-metrics", "--no-state", "--service-db",
+                            str(self.tmp / "nope.sqlite3"), "--command-spool", str(self.spool)], src)
+        self.assertEqual(code, 2)
+
+    def test_unreadable_candystore_is_an_error_even_with_nothing_to_look_up(self):
+        src = CommandSources(self.tmp, ledger=[self.row(1, "rejected")], fact_error=True)
+        self.assertEqual(ap.leg_command(src, NOW, self.a())["status"], "error")
+
+    def test_only_uuid_ids_reach_sql(self):
+        bad = "x'; drop table events; --"
+        leg, src = self.leg(ledger=[self.row(1, key=bad)])
+        joined = " ".join(src.queries)
+        self.assertNotIn("drop table", joined)
+        self.assertEqual(leg["detail"]["non_uuid_fact_ids"], 1)
+        self.assertEqual(len(leg["misses"]), 1)  # still a miss: no fact can exist for it
+
+    def test_more_than_one_fact_chunk_is_queried_in_chunks(self):
+        n = 450
+        ledger = [self.row(i) for i in range(1, n + 1)]
+        outbox = [(uid(5000 + i), uid(i), "{}", zts(600), zts(599)) for i in range(1, n + 1)]
+        leg, src = self.leg(ledger=ledger, outbox=outbox, facts=[uid(5000 + i) for i in range(1, n + 1)])
+        self.assertEqual((leg["status"], leg["missing"], leg["expected"]), ("ok", 0, n))
+        self.assertGreaterEqual(len(src.queries), 3)  # ceil(450 / FACT_CHUNK)
+        self.assertTrue(all(len(q.split("','")) <= ap.FACT_CHUNK for q in src.queries))
+
+    def test_fact_query_filters_on_the_published_type(self):
+        _, src = self.leg(ledger=[self.row(1)])
+        self.assertTrue(src.queries)
+        for sql in src.queries:
+            self.assertIn(f"type = '{ap.PUBLISHED_TYPE}'", sql)
+
+    def test_final_row_with_unparseable_updated_at_stays_in_scope(self):
+        row = (uid(1), uid(1001), uid(2001), "published", 1, "{}", "not-a-time")
+        leg, _ = self.leg(ledger=[row])
+        self.assertEqual(leg["expected"], 1)
+        self.assertEqual([m["id"] for m in leg["misses"]], [f"command-fact:{uid(1)}"])  # fact checked, none exists
+
+    def test_spool_values_are_coerced_and_capped(self):
+        now = int(NOW.timestamp())
+        self.put_spool("a.json", {"command": {"id": "x" * 200}, "spooled_at": now - 3600, "sends": 1,
+                                  "last_state": "y" * 200})
+        self.put_spool("b.json", {"command_id": "z" * 200, "rejected_at": now - 3600, "error": {"code": 12345678 * 10 ** 9}},
+                       rejected=True)
+        spool = ap.Sources().command_spool(self.spool)
+        self.assertEqual(len(spool["pending"][0]["command_id"]), 64)
+        self.assertEqual(len(spool["pending"][0]["last_state"]), 60)
+        self.assertEqual(len(spool["rejected"][0]["command_id"]), 64)
+        self.assertEqual(spool["rejected"][0]["code"], str(12345678 * 10 ** 9)[:60])
+
+    def test_unreadable_spool_file_is_counted(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest("root reads chmod 000 files")
+        self.put_spool("locked.json", {"command": {"id": uid(9)}, "spooled_at": 1, "sends": 0})
+        locked = self.spool / "locked.json"
+        locked.chmod(0)
+        try:
+            spool = ap.Sources().command_spool(self.spool)
+        finally:
+            locked.chmod(0o600)
+        self.assertEqual((spool["unreadable"], spool["pending"]), (1, []))
+
+    def test_unlistable_spool_directory_counts_one_unreadable(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest("root lists chmod 000 directories")
+        self.spool.mkdir()
+        self.spool.chmod(0)
+        try:
+            spool = ap.Sources().command_spool(self.spool)
+        finally:
+            self.spool.chmod(0o700)
+        self.assertEqual(spool["unreadable"], 1)
+
+    def test_default_command_spool_resolution(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"ARTIFACTS_COMMAND_SPOOL": "/x/spool", "XDG_STATE_HOME": "/x/state"}):
+            self.assertEqual(ap.default_command_spool(), Path("/x/spool"))
+        env = {k: v for k, v in os.environ.items() if k not in ("ARTIFACTS_COMMAND_SPOOL", "XDG_STATE_HOME")}
+        with mock.patch.dict(os.environ, {**env, "XDG_STATE_HOME": "/x/state"}, clear=True):
+            self.assertEqual(ap.default_command_spool(), Path("/x/state/artifacts/command-spool"))
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(ap.default_command_spool(), ap.HOME / ".local/state/artifacts/command-spool")
+
+    def test_default_legs_include_command_and_metrics_render_it(self):
+        self.assertIn("command", ap.ALL_LEGS)
+        self.assertIn("command", ap.parse_args([]).legs)
+        src = CommandSources(self.tmp, ledger=[self.row(1, "failed", 0, 60)])
+        a = args(self.tmp, legs=["command"], service_db=self.tmp / "service.sqlite3", command_spool=self.spool)
+        text = ap.render_metrics(ap.build_report(src, NOW, a), NOW)
+        self.assertIn('artifact_parity_missing{leg="command"} 1', text)
+        self.assertIn('artifact_parity_expected{leg="command"} 1', text)
+        self.assertIn('artifact_parity_leg_up{leg="command"} 1', text)
 
 
 class OutputsAndAlerts(unittest.TestCase):

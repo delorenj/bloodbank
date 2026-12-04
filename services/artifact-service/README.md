@@ -6,7 +6,7 @@ Design: `_bmad-output/planning-artifacts/architecture-artifact-service/ARCHITECT
 (AD-10 order, AD-11 crash and replay, AD-12 concurrency). Rules while under construction: the
 `artifact-service` skill (`~/code/skillex/all-skills/artifact-service/SKILL.md`).
 
-Status (story 1.5): the stdlib-only core is wrapped in a live NATS runtime, stores to real MinIO,
+Status (story 1.7): the chain is live-proved as an installed systemd unit (see "Unit and live proof" below). The stdlib-only core is wrapped in a live NATS runtime, stores to real MinIO,
 enforces content policy and writes the hubs. It consumes the durable `bloodbank-artifact-service` on
 `BLOODBANK_COMMANDS`, runs fast and heavy lanes with `+WPI` progress acks, drains the outbox and
 writes a metrics textfile. `run` materializes each command, refuses credential-named files and
@@ -14,7 +14,8 @@ private-key material (`rejected`, nothing written), writes inline artifacts to t
 bucket through an S3 adapter, verifies each object with an anonymous https GET (sha256), prunes
 stale keys after verify, rewrites the day and project hub pages (when `options.index` is true) and
 answers the command with `indexes`. The in-memory fake stays behind `--fake-storage`. Share is
-refused (`host_unavailable`) until 2.3.
+refused (`host_unavailable`) until 2.3. Behind the opt-in `ARTIFACTS_VIA_SERVICE=1`, `publish.py` sends the command
+through this service (story 1.6); the hourly parity reconciler has a `command` leg for the whole command door.
 
 ## Layout
 
@@ -72,16 +73,47 @@ overlaps ours. 2 and 3 are permanent, and the unit
 sets `RestartPreventExitStatus=2 3`. `run` cannot be combined with `--status` / `--dead-letters`.
 A clean stop removes the metrics textfile.
 
-The unit is a template, never installed or enabled by the repo:
-`ops/systemd/artifact-service/bloodbank-artifact-service.service` (real storage by default; the header
-shows the optional fake-storage drop-in). Live store proof (runtime up under `op run`):
+## Unit and live proof (story 1.7)
+
+`ops/systemd/artifact-service/bloodbank-artifact-service.service` is installed (copied to
+`~/.config/systemd/user/`) and `enable`d. It runs from the shared checkout `~/code/33GOD/bloodbank` and carries a
+`ConditionPathExists=` on `services/artifact-service/artifact_service/__main__.py` there, so until epic 1 lands in
+that checkout the enabled unit is skipped cleanly at login (no restart loop); the first `systemctl --user start`
+after the pull begins the soak gate. Real storage by default; the header shows the optional fake-storage drop-in, the
+throwaway `loop-clone.conf` drop-in used to prove the unit from the loop clone, and the rollback (unset
+`ARTIFACTS_VIA_SERVICE`, `systemctl --user disable --now bloodbank-artifact-service`, `max_age` untouched).
+
+End-to-end proof (the reusable gate for every later I-16 story that changes the command path; needs the unit running,
+nats-py, docker for Candystore, `systemctl --user`; it holds no credentials and drives the real client scripts):
+
+```bash
+~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-e2e-proof.py [--tag T] [--skip-crash] [--unit U]
+```
+
+Steps: A page, F folder with a binary, D reruns (`duplicate`, no new fact), K stop the unit -> `pending` with a spooled
+entry -> start -> reply and fact -> past the 120 s dedupe window `bus.py --replay` (the stored reply makes two replies
+for that command_id; the ledger, outbox and Candystore keep one row/fact), P parity. Exit 1 on any failed check.
+Evidence: `ops/live/evidence/artifact-service-1-7/`.
+
+Parity (read-only; opens the service sqlite `mode=ro`, Candystore SELECT only, the client spool read only):
+
+```bash
+python3 ops/live/artifact-parity.py --legs command --json --no-metrics --no-state   # --service-db / --command-spool to override
+python3 -m unittest discover -s ops/live -p 'test_artifact_parity.py'
+```
+
+The `command` leg misses: `command-ledger:<id>` (non-final `failed` row), `command-fact:<id>` (published row whose
+fact is not in Candystore), `command-outbox:<event_id>` (fact never published), `command-rejected:<id>` (client
+`.rejected/` record) and `command-pending:<id>` (stale spool entry); all older than `--grace-minutes`.
+
+Earlier proofs, with the runtime started by hand under `op run`. Live store proof:
 `op run --no-masking --env-file ops/systemd/artifact-service/artifact-service.env.op -- python3 ops/live/artifact-service-store-proof.py`
 (A, A2 with fewer files, late resend B; anonymous GET checks; fact in Candystore; scope: a put to
 `share` is denied). Policy + hubs proof (runtime up under `op run`): `op run --no-masking --env-file ops/systemd/artifact-service/artifact-service.env.op -- python3 ops/live/artifact-service-policy-hubs-proof.py`
 (a published page with `indexes`; anonymous hub bytes equal the legacy `build_indexes` render; a `.env` and a key-material
 command are `rejected` and their URLs are 404). Bus-only probe: `python3 ops/live/artifact-service-command-probe.py`;
 stream size: `python3 ops/live/command-stream-report.py`. Both need nats-py (the mise python has it).
-Evidence: `ops/live/evidence/artifact-service-1-3/`, `artifact-service-1-4/` (before/after MinIO state, proof transcript) and `artifact-service-1-5/` (proof transcript, textfile samples, leak check; the runtime stderr log was kept local and is not committed, the leak check records the grep commands used on it).
+Evidence: `ops/live/evidence/artifact-service-1-3/`, `artifact-service-1-4/` (before/after MinIO state, proof transcript), `artifact-service-1-5/` (proof transcript, textfile samples, leak check; the runtime stderr log was kept local and is not committed, the leak check records the grep commands used on it), `artifact-service-1-6/` and `artifact-service-1-7/` (the unit end to end).
 
 A verify mismatch, a 404, a 5xx or a network error is transient: the pipeline naks with backoff and
 delivery 20 answers `failed` with a dead letter. A host with no bucket entry is `rejected`

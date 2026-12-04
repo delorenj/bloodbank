@@ -93,3 +93,19 @@ source_spec: `spec-1-6-publish-py-via-service.md`
 severity: low
 reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str). Read `spec-1-6-publish-py-via-service.md`'s frontmatter and re-file them by hand.
 status: open
+
+### DW-13: The installed unit's canonical WorkingDirectory/ExecStart (shared checkout) has never run; the live proof ran through the temporary loop-clone drop-in.
+origin: spec-deferred 7d03f6c4dbd6
+location: ops/systemd/artifact-service/bloodbank-artifact-service.service
+source_spec: `spec-1-7-live-proof-and-finalized-skill.md`
+severity: medium
+reason: Unverified. The canonical unit differs from the proved one only in the two paths the drop-in overrode, and today it is a clean ConditionPathExists skip because epic 1 is not yet in ~/code/33GOD/bloodbank. Settle it after the orchestrator lands epic 1: pull the shared checkout, run `systemctl --user start bloodbank-artifact-service`, confirm `is-active`, and rerun `ops/live/artifact-service-e2e-proof.py` (that start also begins the owner's 1.7 soak gate). (declared severity: medium (unverified))
+status: open
+
+### DW-14: The artifact-service skill says "Candybar runs it hourly" for artifact-parity.py, but the Candybar manifest is `enabled = false` and runs the 33GOD bloodbank submodule, whose ALL_LEGS has no `command`
+origin: spec-deferred 6861f1e33dcb
+location: ~/code/skillex/all-skills/artifact-service/SKILL.md:129
+source_spec: `spec-1-7-live-proof-and-finalized-skill.md`
+severity: low
+reason: `~/code/33GOD/.candybars/artifact-parity.candybar.toml:24` reads `enabled = false`. The sentence was already in SKILL.md before story 1.7 (the 1.7 diff only appended the command-leg sentence after it), so the stale claim is pre-existing. Settle it when the parity Candybar is enabled after epic 1 lands in the shared checkout, or reword the sentence to "runs hourly once its Candybar is enabled".
+status: open

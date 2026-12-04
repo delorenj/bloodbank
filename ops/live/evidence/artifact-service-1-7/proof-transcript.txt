@@ -1,0 +1,158 @@
+Story 1.7 live proof: the whole chain as a systemd unit against real MinIO/NATS/Candystore (2026-12-04).
+Unit: bloodbank-artifact-service, installed from ops/systemd/artifact-service/ into ~/.config/systemd/user/, `enable`d,
+started with the throwaway drop-in loop-clone.conf (WorkingDirectory/ExecStart on ~/code/bloodbank-loop, ConditionPathExists
+reset) because epic 1 is not in the shared checkout yet. Drop-in removed afterwards (see the end of this file).
+Proof: `~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-e2e-proof.py --tag e2e-1-7a`
+Client: ARTIFACTS_VIA_SERVICE=1 /usr/bin/python3 publish.py / bus.py (system python, stdlib only), isolated client spool.
+Revisions: bloodbank-loop base 39c9a4f (stories 1.1-1.6) plus the 1.7 working tree; client skillex/all-skills as of this run.
+Hub tokens in index URLs are masked <hub-token>. Ids, states, digests and counts only.
+
+== unit start (journald, counts only of secrets: see leak-check.txt)
+Started bloodbank-artifact-service.service - Bloodbank artifact-service (artifact.create command consumer).
+2026-12-04 16:51:49,632 INFO artifact_service durable bloodbank-artifact-service: bind
+2026-12-04 16:51:49,633 INFO artifact_service artifact-service running (fake_storage=False)
+
+== proof run (stdout, verbatim)
+e2e proof tag=e2e-1-7a unit=bloodbank-artifact-service project=bloodbank
+A: e2e-1-7a-page
+  receipt {"command_id": "7ff4b322-d330-4592-8f99-97dd619a1715", "date_index_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/index-<hub-token>.html", "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/e2e-1-7a-page/index.html", "event_ids": ["d8df855c-e946-52be-855e-3c91055f907c"], "files": 1, "idempotency_key": "d8df855c-e946-52be-855e-3c91055f907c", "project_index_url": "https://s3.delo.sh/projects/bloodbank/index-<hub-token>.html", "state": "published", "verified": 1}
+ok   A: exit 0
+ok   A: state published
+ok   A: URL is the last stdout line
+ok   A: event_ids[0] == idempotency_key
+  replies for command_id: 1 states=['published']; facts on the bus: 1
+ok   A: exactly 1 reply for the command_id
+ok   A: exactly 1 fact for the command_id
+ok   A: fact is in Candystore
+  candystore fact d8df855c-e946-52be-855e-3c91055f907c: producer=artifact-service service=artifact-service basis=artifact_service
+ok   A: producer and service artifact-service
+ok   A: basis artifact_service
+ok   A: causationid == command_id
+ok   A: Candystore holds 1 fact for the key
+  GET page.html status=200 sha256=4fddab0a52064febe8ac615dcacac8664e11c3c68bb30748b7a0fe80499ae208
+ok   A page.html: anonymous GET 200
+ok   A page.html: sha256 equals local (4fddab0a5206)
+F: e2e-1-7a-folder
+  receipt {"command_id": "bd4425db-f2f9-4db4-aaad-69808f696174", "date_index_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/index-<hub-token>.html", "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/e2e-1-7a-folder/index.html", "event_ids": ["204cf468-3d35-5f3e-be26-e1288650aa9c"], "files": 3, "idempotency_key": "204cf468-3d35-5f3e-be26-e1288650aa9c", "project_index_url": "https://s3.delo.sh/projects/bloodbank/index-<hub-token>.html", "state": "published", "verified": 3}
+ok   F: exit 0
+ok   F: state published
+ok   F: URL is the last stdout line
+ok   F: event_ids[0] == idempotency_key
+  replies for command_id: 1 states=['published']; facts on the bus: 1
+ok   F: exactly 1 reply for the command_id
+ok   F: exactly 1 fact for the command_id
+ok   F: fact is in Candystore
+  candystore fact 204cf468-3d35-5f3e-be26-e1288650aa9c: producer=artifact-service service=artifact-service basis=artifact_service
+ok   F: producer and service artifact-service
+ok   F: basis artifact_service
+ok   F: causationid == command_id
+ok   F: Candystore holds 1 fact for the key
+  GET index.html status=200 sha256=8a6181974e6754707808effb0d95b29d39bc7e9b91efb95809f634c64072f69c
+ok   F index.html: anonymous GET 200
+ok   F index.html: sha256 equals local (8a6181974e67)
+  GET assets/style.css status=200 sha256=ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78
+ok   F assets/style.css: anonymous GET 200
+ok   F assets/style.css: sha256 equals local (ba789a2cc83d)
+  GET assets/logo.png status=200 sha256=fee26f8e9183b32925df35f84be4e704b1bcb60c445e1443f2aca44c67b5ce18
+ok   F assets/logo.png: anonymous GET 200
+ok   F assets/logo.png: sha256 equals local (fee26f8e9183)
+D(A): rerun of e2e-1-7a-page
+  receipt {"command_id": "c6d93a69-4bfe-4477-a2ea-a57a5e5f6b58", "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/e2e-1-7a-page/index.html", "event_ids": ["d8df855c-e946-52be-855e-3c91055f907c"], "files": 1, "idempotency_key": "d8df855c-e946-52be-855e-3c91055f907c", "state": "duplicate", "verified": 1}
+ok   D(A): exit 0
+ok   D(A): state duplicate
+ok   D(A): new command_id
+ok   D(A): same idempotency_key
+ok   D(A): exactly 1 reply for the new command_id
+ok   D(A): no fact on the bus for the new command_id
+ok   D(A): no Candystore fact for the new command_id
+ok   D(A): Candystore still holds 1 fact for the key
+D(F): rerun of e2e-1-7a-folder
+  receipt {"command_id": "84e5d7e1-9621-42f7-aaca-f7975a8f64af", "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/e2e-1-7a-folder/index.html", "event_ids": ["204cf468-3d35-5f3e-be26-e1288650aa9c"], "files": 3, "idempotency_key": "204cf468-3d35-5f3e-be26-e1288650aa9c", "state": "duplicate", "verified": 3}
+ok   D(F): exit 0
+ok   D(F): state duplicate
+ok   D(F): new command_id
+ok   D(F): same idempotency_key
+ok   D(F): exactly 1 reply for the new command_id
+ok   D(F): no fact on the bus for the new command_id
+ok   D(F): no Candystore fact for the new command_id
+ok   D(F): Candystore still holds 1 fact for the key
+K: crash and restart with the client spool
+ok   K: unit stopped
+  receipt {"command_id": "9e7a6ff9-8f34-4143-bb6a-172224d42336", "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/e2e-1-7a-crash/index.html", "files": 1, "idempotency_key": "60b9424b-9e30-5e91-a3e1-f1d4df40695e", "state": "pending"}
+ok   K: stopped-service publish exits 0
+ok   K: receipt state pending, ok
+ok   K: URL printed as the last stdout line
+  spool entries: ['9e7a6ff9-8f34-4143-bb6a-172224d42336']
+ok   K: spool holds exactly this command
+ok   K: bus.py --pending lists it
+ok   K: URL is 404 while the service is down
+ok   K: no reply and no fact yet
+ok   K: unit started
+ok   K: reply for the spooled command_id after start
+ok   K: fact for the spooled command_id after start
+  after start: replies=1 states=['published'] facts=1
+ok   K: reply state published
+ok   K: fact is in Candystore
+  candystore fact 60b9424b-9e30-5e91-a3e1-f1d4df40695e: producer=artifact-service service=artifact-service basis=artifact_service
+ok   K: producer and service artifact-service
+ok   K: basis artifact_service
+ok   K: causationid == command_id
+  waiting 104s so the resend is outside the 120s stream dedupe window
+  bus.py --replay exit=0 ok=True
+ok   K: bus.py --replay ok
+ok   K: spool resolved (no entry, no .rejected)
+  replies for command_id after replay: 2 (original + stored-reply resend); facts on the bus: 1
+ok   K: ledger holds exactly 1 row for the command_id
+ok   K: Candystore holds 1 fact for the key
+ok   K: still exactly 1 fact on the bus for the command_id
+  GET e2e-1-7a-crash.html status=200 sha256=03c61b2632d769fdefa559124cddcf0fd8098e779e37f26b363605f94f293e30
+ok   K e2e-1-7a-crash.html: anonymous GET 200
+ok   K e2e-1-7a-crash.html: sha256 equals local (03c61b2632d7)
+P: parity command leg
+  exit=0 status=ok missing=0 expected=21 pending_in_grace=0
+  detail {"dead_letters": 0, "ledger_rows": 21, "ledger_states": {"duplicate": 4, "published": 11, "rejected": 3, "superseded": 3}, "non_final": 0, "non_uuid_fact_ids": 0, "outbox_unpublished": 0, "published_checked": 11, "spool_pending": 0, "spool_rejected": 0, "unreadable_spool_files": 0, "window_days": 30}
+ok   P: parity command leg ok and missing 0
+
+70/70 checks ok
+
+== service journal for the run (secret-free; ids and states only)
+Started bloodbank-artifact-service.service - Bloodbank artifact-service (artifact.create command consumer).
+2026-12-04 16:51:49,632 INFO artifact_service durable bloodbank-artifact-service: bind
+2026-12-04 16:51:49,633 INFO artifact_service artifact-service running (fake_storage=False)
+2026-12-04 16:52:00,035 INFO artifact_service command 7ff4b322-d330-4592-8f99-97dd619a1715: published
+2026-12-04 16:52:02,363 INFO artifact_service command bd4425db-f2f9-4db4-aaad-69808f696174: published
+2026-12-04 16:52:04,630 INFO artifact_service command c6d93a69-4bfe-4477-a2ea-a57a5e5f6b58: duplicate
+2026-12-04 16:52:09,854 INFO artifact_service command 84e5d7e1-9621-42f7-aaca-f7975a8f64af: duplicate
+Stopping bloodbank-artifact-service.service - Bloodbank artifact-service (artifact.create command consumer)...
+2026-12-04 16:52:15,851 INFO artifact_service stopping: letting running commands finish
+Stopped bloodbank-artifact-service.service - Bloodbank artifact-service (artifact.create command consumer).
+bloodbank-artifact-service.service: Consumed 494ms CPU time, 65.7M memory peak.
+Started bloodbank-artifact-service.service - Bloodbank artifact-service (artifact.create command consumer).
+2026-12-04 16:52:36,375 INFO artifact_service durable bloodbank-artifact-service: bind
+2026-12-04 16:52:36,375 INFO artifact_service artifact-service running (fake_storage=False)
+2026-12-04 16:52:36,483 INFO artifact_service command 9e7a6ff9-8f34-4143-bb6a-172224d42336: published
+2026-12-04 16:52:38,377 WARNING artifact_service fetch failed (TimeoutError), 1 in a row
+2026-12-04 16:54:21,083 INFO artifact_service command 9e7a6ff9-8f34-4143-bb6a-172224d42336: published
+
+Journal notes:
+- c6d93a69 / 84e5d7e1 are the two D reruns (`duplicate`); 9e7a6ff9 is the K command: stored in the stream while the
+  unit was stopped, answered `published` right after `start` (16:52:36).
+- "fetch failed (TimeoutError), 1 in a row" is the pull consumer's empty-fetch timeout while idle; it reset on the next fetch.
+- The second `command 9e7a6ff9...: published` line (16:54:21) is `bus.py --replay` resending the SAME command_id after the 120 s
+  stream dedupe window: the service answered from the final ledger row (stored reply). So the reply subject carries two
+  replies for that id (the original and the stored one) while the ledger, the outbox and Candystore each hold exactly one
+  row/fact for it (checked above: "ledger holds exactly 1 row", "Candystore holds 1 fact for the key").
+
+== acceptance parity command after the proof
+$ /usr/bin/python3 -I ops/live/artifact-parity.py --legs command --json --no-metrics --no-state
+exit 0; status=ok missing=0 expected=21 pending_in_grace=0
+detail {"dead_letters": 0, "ledger_rows": 21, "ledger_states": {"duplicate": 4, "published": 11, "rejected": 3, "superseded": 3}, "non_final": 0, "non_uuid_fact_ids": 0, "outbox_unpublished": 0, "published_checked": 11, "spool_pending": 0, "spool_rejected": 0, "unreadable_spool_files": 0, "window_days": 30}
+
+== after the proof: drop-in removed, runtime stopped
+$ systemctl --user stop bloodbank-artifact-service; rm -r ~/.config/systemd/user/bloodbank-artifact-service.service.d; systemctl --user daemon-reload
+is-enabled: enabled
+is-active: inactive
+drop-in directory present: no
+loop-clone runtime processes (pgrep 'python3.14 -m artifact_service run'): 0
+$ systemctl --user start bloodbank-artifact-service   # shared checkout has no services/artifact-service yet
+exit 0, is-active inactive, "Condition: start condition unmet" (ConditionPathExists): a clean skip, not a restart loop.

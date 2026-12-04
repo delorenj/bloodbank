@@ -23,6 +23,12 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
              (split into unresolved hold / resolved hold / no trace at all).
   hook       write-family agent.tool.requested with no agent.tool.completed (paired by
              tool_call_id) in the last --hook-hours (24), per actor.cli.
+  command    the artifact.create command door (artifact-service, I-16): ledger rows that are
+             not terminal (`failed`, final 0), `published` rows (within --window-days) whose
+             fact is not in Candystore (fact id = outbox event_id, else idempotency_key),
+             outbox rows never published, client spool `.rejected/` records and stale
+             pending spool entries. Reads the service sqlite (--service-db, mode=ro) and the
+             client spool (--command-spool) read only; ids, states, ages and error codes only.
 
 A "miss" only counts once it is older than --grace-minutes (default 15); younger
 ones are reported as pending. Exit 1 when any leg has a miss older than grace
@@ -49,6 +55,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -69,20 +76,32 @@ VAULT_DB = HOME / ".local/state/artifact-vault-projector/state.sqlite3"
 STATE_DIR = HOME / ".local/state/artifact-parity"
 METRICS_FILE = HOME / ".local/state/node-exporter-textfile/artifact-parity.prom"
 VIDEO_PY = HOME / ".agents/skills/artifacts/scripts/video.py"
+SERVICE_DB = HOME / ".local/state/artifact-service/state.sqlite3"
 NTFY_ALERT = HOME / ".local/bin/ntfy-alert"
 
-ALL_LEGS = ("published", "sidecar", "vault", "hook")
+ALL_LEGS = ("published", "sidecar", "vault", "hook", "command")
 PUBLISHED_TYPE = "bloodbank.project.artifact.published"
 CREATED_TYPE = "bloodbank.project.artifact.created"
 OUTBOX_MAX_ATTEMPTS = 20  # services/artifact-sidecar/sidecar.py OUTBOX_MAX_ATTEMPTS
 WRITE_FAMILY = ("write", "edit", "multiedit", "notebookedit", "write_file", "patch", "apply_patch")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TOKEN_RE = re.compile(r"^[0-9a-f]{16,}$")
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+NIL_UUID = "00000000-0000-0000-0000-000000000000"
+FACT_CHUNK = 200
 STAGES = (
     "sidecar_hold_tool_write", "sidecar_hold_reply", "sidecar_hold_other",
     "sidecar_outbox_pending", "sidecar_outbox_exhausted",
     "vault_hold_unmapped", "vault_untraced",
 )
+
+
+def default_command_spool() -> Path:
+    """Same resolution as bus.py command_spool_dir()."""
+    base = os.environ.get("ARTIFACTS_COMMAND_SPOOL")
+    if base:
+        return Path(base).expanduser()
+    return Path(os.environ.get("XDG_STATE_HOME") or str(HOME / ".local/state")) / "artifacts" / "command-spool"
 
 
 class SourceError(RuntimeError):
@@ -198,6 +217,61 @@ class Sources:
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
         conn.row_factory = sqlite3.Row
         return conn
+
+    def command_spool(self, path: Path) -> dict:
+        """The client command spool, read only: {"pending": [...], "rejected": [...], "unreadable": n}.
+
+        Layout is bus.py's: `<id>.json` entries ({command{id}, spooled_at, sends, last_state, ...}) and
+        `.rejected/<id>.json` slim records ({command_id, rejected_at, error{code}, ...}). A missing
+        directory is an empty spool (the client never ran), an unparseable file is only counted."""
+        out = {"pending": [], "rejected": [], "unreadable": 0}
+
+        def load(file: Path):
+            try:
+                return json.loads(file.read_bytes())
+            except FileNotFoundError:
+                return None  # vanished meanwhile
+            except (OSError, ValueError, RecursionError):
+                out["unreadable"] += 1
+                return None
+
+        def listing(directory: Path) -> list[Path] | None:
+            """*.json files, [] for a missing directory, None (and one unreadable) when it cannot be listed."""
+            try:
+                return sorted(f for f in directory.iterdir() if f.suffix == ".json")
+            except (FileNotFoundError, NotADirectoryError):
+                return []
+            except OSError:
+                out["unreadable"] += 1
+                return None
+
+        files = listing(path)
+        for file in files or []:
+            if file.name.startswith("."):
+                continue
+            entry = load(file)
+            if entry is None:
+                continue
+            try:
+                command_id, spooled_at, sends = entry["command"]["id"], entry["spooled_at"], entry.get("sends", 0)
+            except (KeyError, TypeError, AttributeError):
+                out["unreadable"] += 1
+                continue
+            sends = sends if isinstance(sends, int) and not isinstance(sends, bool) else None
+            out["pending"].append({"command_id": str(command_id)[:64], "spooled_at": spooled_at, "sends": sends,
+                                   "last_state": None if entry.get("last_state") is None
+                                              else str(entry["last_state"])[:60]})
+        for file in (listing(path / ".rejected") if files is not None else []):
+            rec = load(file)
+            if rec is None:
+                continue
+            try:
+                err = rec.get("error") if isinstance(rec.get("error"), dict) else {}
+                out["rejected"].append({"command_id": str(rec["command_id"])[:64], "rejected_at": rec["rejected_at"],
+                                        "code": str(err.get("code") or "unknown")[:60]})
+            except (KeyError, TypeError, AttributeError):
+                out["unreadable"] += 1
+        return out
 
 
 # ----------------------------------------------------------------------------- leg plumbing
@@ -517,7 +591,107 @@ def leg_hook(src: Sources, now: dt.datetime, a) -> dict:
     return finish_leg(leg, misses, a.max_list)
 
 
-LEG_FUNCS = {"published": leg_published, "sidecar": leg_sidecar, "vault": leg_vault, "hook": leg_hook}
+# ----------------------------------------------------------------------------- leg: command
+
+def epoch_ts(value) -> dt.datetime | None:
+    """bus.py spool times are epoch seconds."""
+    try:
+        return dt.datetime.fromtimestamp(float(value), dt.timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def reply_error_code(reply_json) -> str | None:
+    try:
+        err = (json.loads(reply_json).get("data") or {}).get("error") or {}
+        return str(err.get("code"))[:60] if err.get("code") else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def candystore_fact_ids(src: Sources, ids: list[str]) -> set[str]:
+    """Which of these (uuid-checked) ids are bloodbank.project.artifact.published events in Candystore.
+
+    Always asks at least once (a nil uuid when there is nothing to look up), so an unreadable
+    Candystore turns the leg to `error` instead of reading clean."""
+    safe = sorted({i for i in ids if UUID_RE.fullmatch(i)}) or [NIL_UUID]
+    found: set[str] = set()
+    for start in range(0, len(safe), FACT_CHUNK):
+        chunk = ",".join(sql_str(i) for i in safe[start:start + FACT_CHUNK])
+        rows = src.psql_rows(
+            "select row_to_json(t) from (select id::text as id from events "
+            f"where type = {sql_str(PUBLISHED_TYPE)} and id::text in ({chunk})) t")
+        found.update(str(r.get("id")) for r in rows)
+    return found
+
+
+def leg_command(src: Sources, now: dt.datetime, a) -> dict:
+    leg = new_leg("command")
+    grace = now - dt.timedelta(minutes=a.grace_minutes)
+    cutoff = now - dt.timedelta(days=a.window_days)
+    try:
+        with contextlib.closing(src.sqlite_ro(a.service_db)) as conn:
+            ledger = conn.execute(
+                "select command_id, idempotency_key, state, final, updated_at, reply_json from ledger").fetchall()
+            outbox = conn.execute("select event_id, command_id, created_at, published_at from outbox").fetchall()
+            dead_letters = conn.execute("select count(*) from dead_letter").fetchone()[0]
+        spool = src.command_spool(a.command_spool)
+        in_scope = [r for r in ledger if not r["final"] or (u := parse_ts(r["updated_at"])) is None or u >= cutoff]
+        event_id_of = {r["command_id"]: r["event_id"] for r in outbox}
+        published = [r for r in in_scope if r["state"] == "published"]
+        # Candystore's id::text is lowercase; the contract accepts an uppercase uuid from a producer.
+        fact_ids = {r["command_id"]: str(event_id_of.get(r["command_id"]) or r["idempotency_key"]).lower()
+                    for r in published}
+        present = candystore_fact_ids(src, list(fact_ids.values()))
+    except (SourceError, sqlite3.Error) as exc:
+        return errored("command", exc)
+
+    misses, pending = [], 0
+
+    def judge(miss_id: str, when: dt.datetime | None, **ctx) -> None:
+        nonlocal pending
+        if when is not None and when > grace:
+            pending += 1
+            return
+        misses.append({"id": miss_id, "age_s": age_s(when, now), **ctx})
+
+    non_final = 0
+    for r in ledger:
+        if not r["final"]:
+            non_final += 1
+            judge(f"command-ledger:{r['command_id']}", parse_ts(r["updated_at"]), state=r["state"],
+                  error_code=reply_error_code(r["reply_json"]))
+    non_uuid = 0
+    for r in published:
+        fid = fact_ids[r["command_id"]]
+        if not UUID_RE.fullmatch(fid):
+            non_uuid += 1
+        if fid in present:
+            continue
+        judge(f"command-fact:{r['command_id']}", parse_ts(r["updated_at"]), state=r["state"], fact_id=fid)
+    for r in outbox:
+        if r["published_at"] is None:
+            judge(f"command-outbox:{r['event_id']}", parse_ts(r["created_at"]), command_id=r["command_id"])
+    for rec in spool["rejected"]:
+        judge(f"command-rejected:{rec['command_id']}", epoch_ts(rec["rejected_at"]), error_code=rec["code"])
+    for ent in spool["pending"]:
+        judge(f"command-pending:{ent['command_id']}", epoch_ts(ent["spooled_at"]), sends=ent["sends"],
+              last_state=ent["last_state"])
+
+    leg["expected"] = len(in_scope)
+    leg["pending_in_grace"] = pending
+    leg["detail"] = {"window_days": a.window_days, "ledger_rows": len(ledger),
+                     "ledger_states": dict(Counter(r["state"] for r in ledger)), "non_final": non_final,
+                     "dead_letters": dead_letters, "published_checked": len(published),
+                     "non_uuid_fact_ids": non_uuid,
+                     "outbox_unpublished": sum(1 for r in outbox if r["published_at"] is None),
+                     "spool_pending": len(spool["pending"]), "spool_rejected": len(spool["rejected"]),
+                     "unreadable_spool_files": spool["unreadable"]}
+    return finish_leg(leg, misses, a.max_list)
+
+
+LEG_FUNCS = {"published": leg_published, "sidecar": leg_sidecar, "vault": leg_vault, "hook": leg_hook,
+             "command": leg_command}
 
 
 # ----------------------------------------------------------------------------- report / metrics
@@ -706,6 +880,11 @@ def parse_args(argv=None):
     ap.add_argument("--no-state", action="store_true", help="do not write last-report.json / dedupe state")
     ap.add_argument("--sidecar-db", type=Path, default=SIDECAR_DB)
     ap.add_argument("--vault-db", type=Path, default=VAULT_DB)
+    ap.add_argument("--service-db", type=Path, default=SERVICE_DB,
+                    help="artifact-service sqlite (opened read only) for the command leg")
+    ap.add_argument("--command-spool", type=Path, default=default_command_spool(),
+                    help="client command spool for the command leg (default: $ARTIFACTS_COMMAND_SPOOL or "
+                         "${XDG_STATE_HOME:-~/.local/state}/artifacts/command-spool)")
     a = ap.parse_args(argv)
     a.legs = [x.strip() for x in a.legs.split(",") if x.strip()]
     bad = [x for x in a.legs if x not in LEG_FUNCS]
