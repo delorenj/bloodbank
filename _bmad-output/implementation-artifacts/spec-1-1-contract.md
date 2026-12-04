@@ -7,7 +7,7 @@ baseline_revision: 'be0f5309f0603a5aeb3cc981bd200303770a42c0'
 baseline_revision_skillex_all_skills: 'a7364001a818034de5ccae2d255e3f1163ddb4ce'
 baseline_revision_33god: 'f1188eabb1e70edf79b0b998d9d0c0917586f0cf'
 review_loop_iteration: 0
-followup_review_recommended: true
+followup_review_recommended: false
 context:
   - '{project-root}/_bmad-output/planning-artifacts/architecture-artifact-service/ARCHITECTURE-SPINE.md'
   - '{project-root}/_bmad-output/implementation-artifacts/epic-1-context.md'
@@ -27,6 +27,13 @@ deferred:
       A single envelope cannot see its command; editing the service fact fixture's correlationid, origin.machine or actor.agent_id still passes both gates. Land a cross-fixture test with the story that builds the service emitter (epic 2).
     location: >-
       services/agent-hooks/tests/test_project_artifact_published.py; docs/event-naming.md 11.4
+    severity: medium
+  - summary: >-
+      test_sync_coexistence.py (sync.py vs project-notebook hook coexistence) runs in no CI job and no mise task, so it only executes when invoked by hand.
+    evidence: |-
+      Pre-existing: .github/workflows/ci.yml and mise validate:agent-hooks select test_attention*.py, test_asm.py, test_statekit.py and test_hotreload.py only. Wiring it in needs a skillex checkout (or SKILLEX_ALL_SKILLS) on the self-hosted runner.
+    location: >-
+      .github/workflows/ci.yml; mise.toml validate:agent-hooks
     severity: medium
 ---
 
@@ -140,6 +147,28 @@ deferred:
   - `[false]` `[reject]` intent: live proof on the shared checkout not evidenced — run on `~/code/33GOD/bloodbank` at 1e0ca3d after pull: PASS (transcript below).
   - `[false]` `[reject]` intent: three-repo delivery not visible — bloodbank 1e0ca3d, skillex all-skills and 33GOD are pushed (`main...origin/main` in each).
 
+### 2026-12-04 — Review pass
+Scope: the verification-repair diff since d772a70 (`services/agent-hooks/tests/test_sync_coexistence.py`). Deterministic verify failed at collection: the test located skillex at `parents[3]/skillex`, which is `~/code/skillex` only for the canonical checkout depth (`~/code/33GOD/bloodbank`), not this clone (`~/code/bloodbank-loop` → `~/skillex`). Story 1.1 code is unchanged since the previous pass.
+- verdicts: 17 findings — high 0, medium 3, low 8, false 6, maybe-false 0
+- findings:
+  - `[low]` `[reject]` blind: import-time resolution affects the whole module — the module holds one test, and the resolver now raises instead of skipping, so nothing is silently skipped; a lazy fixture adds structure for no reachable harm.
+  - `[medium]` `[patch]` blind: missing skillex now reads as a pass (SkipTest) — patched: the resolver raises `FileNotFoundError` naming every path tried; a missing master fails loudly as before.
+  - `[low]` `[patch]` blind: wrong `SKILLEX_ALL_SKILLS` silently falls through to other candidates — patched: when set, the override is the only candidate (probed: `SKILLEX_ALL_SKILLS=/nope` → FileNotFoundError naming `/nope/...`).
+  - `[low]` `[reject]` blind: fallback order untested, new env var undocumented — a test of a test helper; the docstring and error message name the variable.
+  - `[low]` `[reject]` edge: `parents[3]` IndexError for a checkout under `/app` — no such checkout exists here; an IndexError is still a loud failure, and the fix is a new guard.
+  - `[low]` `[patch]` edge: wrong override falls through — same group as the blind override finding; patched there.
+  - `[low]` `[reject]` edge: partial skillex checkout passes the probe — the later read raises FileNotFoundError, which is loud and correct.
+  - `[false]` `[reject]` edge: malformed master aborts collection — a loud failure on a corrupt input is correct behaviour, not a defect.
+  - `[low]` `[reject]` edge: `Path.home()` RuntimeError without HOME — not met in any runner here; a loud error, and the fix is a new guard.
+  - `[false]` `[reject]` edge: import-time SkipTest surfaces as an import error in some runners — the resolver no longer raises SkipTest; unittest's loader also converts it to a skip.
+  - `[medium]` `[patch]` edge: green suite vacuous when skillex is missing — same group as the blind silent-skip finding; patched there.
+  - `[medium]` `[patch]` verification-gap: coexistence test can silently skip and runs in no CI/mise path — skip half patched with the silent-skip group; the CI/mise wiring half is pre-existing (CI selects `test_attention*` etc. only) and recorded in `deferred`.
+  - `[low]` `[reject]` verification-gap other: module-level skip is easy to overlook — moot after the patch (no skip path remains).
+  - `[false]` `[reject]` intent: other Verification commands not evidenced — all four ran green after the patch (see Auto Run Result).
+  - `[false]` `[reject]` intent: fail→skip behaviour change — the patch restored fail-loud; no skip remains.
+  - `[false]` `[reject]` intent: hidden coupling to `~/code/skillex` — the spec's own Verification section names `~/code/skillex/all-skills/artifacts/scripts`; the override covers other layouts.
+  - `[false]` `[reject]` intent: unrelated working-tree changes — the spec status/result edits are this workflow's bookkeeping and sprint-status.yaml is orchestrator-owned; neither touches `<intent-contract>`.
+
 ## Design Notes
 
 - Kinds `video`/`gallery` are refused in epic 1: their host (`r2-video`) needs `artifact.video.token`, which AD-4a adds in 3.1. Story 3.1 relaxes the enum.
@@ -157,71 +186,31 @@ deferred:
 - `cd ~/code/skillex/all-skills/artifacts/scripts && python3 -m pytest -q -p no:cacheprovider .` -- expected: all pass.
 - `jq .data services/agent-hooks/tests/fixtures/project.artifact.create.command.inline.json | python3 cli/bb.py emit --check --type bloodbank.project.artifact.create` -- expected: PASS, schema yes.
 
+
 ## Auto Run Result
 
 **Status: done.** No acceptance criterion needs a human, so there are no operator_actions.
 
-**Summary.** `bloodbank.project.artifact.create` now has one validated contract for both the command and its reply. The `project.artifact.published` fact gained the `artifact_service` basis. Every producer and destination uses one AD-5 id formula, and that formula now includes the share-token term. The legacy share publisher, skillex `bus.py`, follows the same formula.
+**Summary.** Story 1.1 itself (the `bloodbank.project.artifact.create` command/reply contract, the `artifact_service` basis on `project.artifact.published`, the shared AD-5 id formula with the share-token term, bb-emit derivation, fixtures, tests, docs and skillex `bus.py` lockstep) landed in 7f17350, 8dd4a0e and 1e0ca3d and is unchanged by this pass. This resume repaired deterministic verification: `tests/test_sync_coexistence.py` failed collection because it located skillex at `parents[3]/skillex`, which only resolves to `~/code/skillex` at the canonical checkout depth. In this clone it pointed at the nonexistent `~/skillex`. The intent contract is untouched.
 
-**Files changed:**
-- `schemas/bloodbank/project/artifact.create.json`: new schema with `command_data` and `reply_data`, closed at every level.
-- `schemas/bloodbank/project/artifact.published.json`:
-  - adds the `artifact-service` producer and service pairing, basis `artifact_service`, and tool `artifact-sidecar`;
-  - requires a uuid `causationid` on the service basis.
-- `services/agent-hooks/core/validate.py`:
-  - adds the create type constant and the location and key helpers;
-  - adds the share term to the published ids;
-  - adds the command and reply invariants, a stdlib mirror of the schema shape, the 512 KiB limit, and the deferred-story refusals;
-  - adds the entry-membership and path-segment rules;
-  - adds the fact basis rules.
-- `bin/bb-emit` (the `--check` printout covers both id fields):
-  - derives the AD-5 key, sets `id = command_id` and infers `kind=command`;
-  - roots `correlationid` and `causationid` per AD-6.
-- `services/agent-hooks/tests/fixtures/project.artifact.create.*.json` and `project.artifact.published.service.json`: 3 command fixtures, 6 reply fixtures and 1 fact fixture.
-- `services/agent-hooks/tests/test_project_artifact_create.py`, `test_bb_emit_artifact_create.py`, `test_project_artifact_published.py`: the positives and every matrix negative.
-- `ops/smoketest/smoketest-project-artifact-contracts.py` and `smoketest-schema-contract-consistency.sh`: both now chain the new modules and fixtures.
-- `docs/event-naming.md`:
-  - updates 11.4 and adds 11.4.1, covering the command, reply, state machine, AD-5 key and head rule, and `Bb-Resend`;
-  - covers the path rules, the over-255-file folder exception, and the bb-emit lineage defaults.
-- skillex `artifacts/scripts/bus.py`, `backfill_events.py`, `test_bus.py`: the share term in ids, with tests; `artifact-service/SKILL.md`: a status row for 1.1.
-- 33GOD `_bmad-output/planning-artifacts/initiatives.md`: I-16 now links the spine, the epics and the spec.
+**Files changed (this pass):**
+- `services/agent-hooks/tests/test_sync_coexistence.py`: the project-notebook master is now resolved by `_resolve_project_notebook_master()`. `SKILLEX_ALL_SKILLS` wins when set and is the only candidate; otherwise it tries `parents[3]/skillex/all-skills`, then `~/code/skillex/all-skills`. A missing master raises `FileNotFoundError` naming every path tried, so it never becomes a silent skip. This works for every clone, worktree and the canonical checkout, not just this one.
+- `_bmad-output/implementation-artifacts/spec-1-1-contract.md`: status, a review triage entry, one deferred item and this result.
 
-**Review findings.** 32 findings: 0 high, 6 medium, 14 low, 9 false, 3 maybe-false.
-- **Patched (3 entries, all medium):**
-  - an entry must name a file;
-  - paths may not have empty or `.` segments, a trailing slash or a backslash;
-  - bb-emit honours `BLOODBANK_CAUSATION_ID`.
-- **Deferred (2):** share-id migration for facts already published (medium, unverified), and the fact-to-command lineage tests (medium).
-- **Rejected (21):** each rejection and its reason is in the Review Triage Log above. The 9 false findings were refuted by the spine (AD-4, AD-5, and AD-17 for the 255 cap, token floor and error codes), by a probe of the kind dispatch, and by the live proof and push state. The 12 low findings were either service-owned (digest, head meta, entry_url), new guards for rare input, or a spec edit.
+**Review findings (this pass).** 17 findings: 0 high, 3 medium, 8 low, 6 false, 0 maybe-false.
+- **Patched (2 entries):** silent skip on a missing skillex checkout (medium; 3 members), and a wrong `SKILLEX_ALL_SKILLS` falling through to other candidates (low; 2 members).
+- **Deferred (1):** `test_sync_coexistence.py` runs in no CI job or mise task (pre-existing, medium).
+- **Rejected (12):** every reason is in the Review Triage Log. The 6 false findings were disproved by the patch (no skip path remains), by the green runs of all four Verification commands, and by the spec's own `~/code/skillex` verification path. The 6 rejected low findings were new guards for layouts that don't occur here, or tests of a test helper.
 
-**Follow-up review recommended: true.** This first pass patched 3 medium entries, 0 high. The unverified risk is the tightened path rule: no producer sends `artifact.create` yet. The `publish.py` folder walk could emit a path with a `./` prefix or a trailing `/` and be refused once 2.x switches it to the command path. That 2.x review should run its folder fixtures through `assert_contract`.
+**Follow-up review recommended: false.** This pass patched 1 medium entry and 1 low entry, with no high. The earlier pass's named risk still stands for the 2.x story, independent of this pass: when `publish.py` moves to the command path, its folder walk must not emit `./`-prefixed or trailing-`/` paths. That review should run its folder fixtures through `assert_contract`.
 
-**Verification:**
-- `mise run smoketest:schemas`: exit 0. The artifact contracts ran 331 tests OK, and schema-contract-consistency, bloodbank-naming and agent-hooks-ssot all passed.
-- The agent-hooks suite, with `test_sync_coexistence.py` ignored in the clone because its `parents[3]/skillex` path is pre-existing and clone-only: 468 passed and 1 deselected. The shared checkout ran the full suite before the patches: 465 passed.
-- skillex `artifacts/scripts` with `BLOODBANK_REPO` set to the clone: 25 passed.
-- Live proof on the shared checkout `~/code/33GOD/bloodbank` at 1e0ca3d after the pull:
-  ```
-  $ jq .data services/agent-hooks/tests/fixtures/project.artifact.create.command.inline.json | \
-      python3 cli/bb.py emit --check --type bloodbank.project.artifact.create \
-      --producer artifacts-skill --service artifacts --command-id 7d1c2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f
-  PASS  bloodbank.project.artifact.create
-    kind        command
-    subject     bloodbank.cmd.project.artifact.create
-    schemaref   bloodbank.project.artifact.create.v1
-    dataschema  apicurio://holyfields/bloodbank.project.artifact.create/versions/1
-    ordering_key  project:bloodbank
-    correlationid 7d1c2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f
-    causationid   None
-    command_id    7d1c2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f
-    idempotency_key ebdc392b-1f24-5b65-be26-4d9f7bf25305
-    validated   yes (core.validate.assert_contract)
-    schema      yes (core.validate.validate_envelope)
-  ```
-  The share fixture also passes, with key `0a959c86-0be9-586b-a3cf-f29eb1e099f4`.
+**Verification (after the patch, on this clone at d772a70 + working tree):**
+- `cd services/agent-hooks && python3 -m pytest tests -q -p no:cacheprovider --deselect tests/test_hub_migration.py::test_cli_discovery_works_with_user_service_path`: 469 passed, 1 deselected, 460 subtests passed. This is the command that failed before.
+- `mise run smoketest:schemas`: exit 0, ending with agent-hooks-ssot PASS (76 bindings).
+- `cd ~/code/skillex/all-skills/artifacts/scripts && BLOODBANK_REPO=<this clone> python3 -m pytest -q -p no:cacheprovider .`: 25 passed.
+- `jq .data services/agent-hooks/tests/fixtures/project.artifact.create.command.inline.json | python3 cli/bb.py emit --check --type bloodbank.project.artifact.create`: PASS, `schema yes (core.validate.validate_envelope)`.
+- Negative probe: `SKILLEX_ALL_SKILLS=/nope pytest tests/test_sync_coexistence.py` fails with `FileNotFoundError ... (tried: /nope/project-notebook/hooks/hooks.master.json)`.
 
 **Residual risks:**
-- The share-id formula change could invalidate facts already in Candystore (deferred).
-- The lineage rules are documented but unenforced until the service exists (deferred).
-- The tightened path rule is not yet exercised by any real producer.
-
+- The coexistence test still runs in no automated gate (deferred).
+- The two medium deferrals from the first pass are unchanged: share-id migration for facts that are already published, and fact-to-command lineage tests.

@@ -13,14 +13,38 @@ from unittest import mock
 
 AGENT_HOOKS_DIR = Path(__file__).resolve().parents[1]
 SYNC_PATH = AGENT_HOOKS_DIR / "sync.py"
-PROJECT_NOTEBOOK_MASTER_PATH = (
-    AGENT_HOOKS_DIR.parents[3]
-    / "skillex"
-    / "all-skills"
-    / "project-notebook"
-    / "hooks"
-    / "hooks.master.json"
-)
+_PROJECT_NOTEBOOK_REL = Path("project-notebook") / "hooks" / "hooks.master.json"
+
+
+def _resolve_project_notebook_master() -> Path:
+    """Find skillex's project-notebook master wherever this checkout lives.
+
+    The canonical checkout (~/code/33GOD/bloodbank) sits two levels below
+    ~/code, so ``parents[3] / "skillex"`` lands on ~/code/skillex. Clones and
+    worktrees elsewhere (~/code/bloodbank-loop, .worktrees/<slug>) do not, so
+    fall back to the well-known ~/code/skillex. SKILLEX_ALL_SKILLS, when set,
+    is authoritative. A missing master fails loudly: this guard must never
+    turn into a silent skip.
+    """
+    override = os.environ.get("SKILLEX_ALL_SKILLS")
+    if override:
+        candidates = [Path(override).expanduser()]
+    else:
+        candidates = [
+            AGENT_HOOKS_DIR.parents[3] / "skillex" / "all-skills",
+            Path.home() / "code" / "skillex" / "all-skills",
+        ]
+    for root in candidates:
+        path = root / _PROJECT_NOTEBOOK_REL
+        if path.is_file():
+            return path
+    raise FileNotFoundError(
+        "skillex project-notebook hooks.master.json not found; set SKILLEX_ALL_SKILLS "
+        f"(tried: {', '.join(str(root / _PROJECT_NOTEBOOK_REL) for root in candidates)})"
+    )
+
+
+PROJECT_NOTEBOOK_MASTER_PATH = _resolve_project_notebook_master()
 PROJECT_NOTEBOOK_ROOT = PROJECT_NOTEBOOK_MASTER_PATH.parents[1]
 PROJECT_NOTEBOOK_FRAGMENT_PATH = PROJECT_NOTEBOOK_ROOT / "hooks" / "claude.settings.json"
 PROJECT_NOTEBOOK_PROJECTOR_PATH = PROJECT_NOTEBOOK_ROOT / "scripts" / "project-hooks.py"
