@@ -253,3 +253,19 @@ source_spec: `spec-3-3-r2-publish-and-token-authority.md`
 severity: medium
 reason: The unit's refs point at item "Cloudflare R2 - video bucket (v.delo.sh)", the item agents' `video.py` reads, so the service holds the shared key pair and purge token. Minting a bucket-`video` writer token and a zone Cache Purge token for the service is credential creation, which is the operator's, and the lock-down that makes the service the only R2 writer is story 5.4 (AC3 now names it). Until then log scrubbing covers every one of these values (`logscrub._SECRET_ENV`, tested against the adapter's reads).
 status: open
+
+### DW-33: A republish of the same name and url_date with different bytes mixes versions in one vault folder (old index.html kept, new bytes at index-<sha8>.html, relative links resolve to the old siblings).
+origin: spec-deferred a92c5e534620
+location: services/artifact-vault-projector/main.py Projector.commit_published / VaultWriter.write
+source_spec: `spec-4-1-projector-consumes-published.md`
+severity: medium
+reason: The no-clobber and deterministic -<sha8> rules apply unchanged by epic AC3 and AD-16, so the sink never replaces its own earlier projection. The created input has always behaved this way for revisions. Owner decision needed: keep it, use a whole-folder <name>-<manifest8> sibling when any file conflicts, or let the sink replace files it wrote itself (tracked in projections).
+status: open
+
+### DW-34: Nested file-where-a-directory-is-needed substitution (a regular file named `assets` inside the artifact folder sends `assets/style.css` to `assets-<sha8>/style.css`) has no test; only the
+origin: spec-deferred caebf791d21c
+location: services/artifact-vault-projector/test_published.py TwoInputTests (add a case with a pre-made file at <folder>/assets)
+source_spec: `spec-4-1-projector-consumes-published.md`
+severity: low
+reason: VaultWriter._walk substitutes every component from subst_from on (index >= subst_from), and commit_published passes subst_from = len(project_parts) + 1. TwoInputTests plants a clash only at the artifact folder itself; a regression to index == subst_from would pass every test and turn a nested clash into MappingError -> retry-exhausted hold. Review pass 2 verification-gap layer.
+status: open

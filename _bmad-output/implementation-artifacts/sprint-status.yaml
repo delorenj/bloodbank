@@ -62,7 +62,7 @@ development_status:
   epic-3-retrospective: optional
 
   epic-4: backlog
-  4-1-projector-consumes-published: backlog
+  4-1-projector-consumes-published: done
   4-2-pointer-notes: backlog
   4-3-backfill-and-live-proof: backlog
   epic-4-retrospective: optional
