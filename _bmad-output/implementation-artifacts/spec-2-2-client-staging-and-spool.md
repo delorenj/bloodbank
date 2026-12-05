@@ -2,7 +2,7 @@
 title: 'Story 2.2: Client staging and spool'
 type: 'feature'
 created: '2026-12-04'
-status: 'awaiting-operator'
+status: done
 baseline_revision: '342a0334d84cf673d317e2697f6915b4f465563e'
 skillex_baseline_revision: 'e78c67b4c430afc07891b6fe4228a3def37c116a'
 review_loop_iteration: 0
@@ -204,3 +204,13 @@ Missing-blob retries ride the normal backoff (≥ 20 min), never an immediate re
 - The real-service paths named above are tested only with fakes.
 - A pending entry that can never stage holds its copies until mc works or the operator deletes them; there is no abandon command.
 - Credential-named blobs over 512 KiB that the service refuses stay up to 10 d in the private staging bucket.
+
+## Operator Confirmation
+
+Confirmed 2026-12-05: the external actions this story owed were carried out.
+
+- Install the MinIO client mc on the Mac (carries-macbook-air, ssh alias mac), for example with `brew install minio/stable/mc`, so it is on the PATH of the account that publishes.
+- On the Mac, add the mc alias delo for https://s3.delo.sh with an access key that can stat and write the artifact-staging bucket (take the key from Bitwarden, folder DeLoSecrets), then confirm `mc alias list delo --json` prints status success.
+- On the Mac, copy bloodbank's ops/live/artifact-service-client-staging-proof.py and every .py file from ~/code/skillex/all-skills/artifacts/scripts into one directory, run `ARTIFACTS_SCRIPTS=<that directory> /usr/bin/python3 artifact-service-client-staging-proof.py --stage-only-mib 200`, and confirm it ends with `3 ok, 0 failed` (a 200 MiB blob staged to artifact-staging/sha256/<hex>, HEAD size equal); save the output as ops/live/evidence/artifact-service-2-2/stage-only-200mib-mac.txt.
+
+_Appended by the bmad-loop orchestrator (`bmad-loop confirm`, #335): a human confirmed these external actions out of band, and the story was advanced from `awaiting-operator` to `done`._
