@@ -22,6 +22,8 @@
     "d4545d0e-697b-5a5f-8108-b34b5759eeec": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
     "e1be0374-a058-5da4-81b4-af1ecf30bd2a": "older fact of a location whose newest fact (0922bb10-65c5-5035-ae5d-4fd3ee8b7ecd) has its objects gone from MinIO projects (HTTP 404), so these bytes are gone too and nothing can project; 2026-12-05, story 4.3",
     "ea6ca7fe-72db-5f15-8b23-3d7b089f5755": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
-    "f05c324a-82aa-596e-9a2c-6a2ee8feb26f": "the object is gone from MinIO projects (anonymous GET answers HTTP 404), so there are no bytes to fetch or sha-check; fetch-mismatch hold kept for the record; 2026-12-05, story 4.3"
+    "f05c324a-82aa-596e-9a2c-6a2ee8feb26f": "the object is gone from MinIO projects (anonymous GET answers HTTP 404), so there are no bytes to fetch or sha-check; fetch-mismatch hold kept for the record; 2026-12-05, story 4.3",
+    "aeabe8a1-cc1b-5fff-8e5f-ad130f1f248a": "backfilled publish whose entry is the BMAD decision log '.memlog.md'; the projector refuses dotfile paths by design (unsafe_path hold), and a hidden working log does not belong in the vault; 2026-12-05, story 4.3 operator pass",
+    "a6c20ff7-0567-5d94-9336-b8f5276be126": "backfilled publish whose entry is the BMAD decision log '.memlog.md'; the projector refuses dotfile paths by design (unsafe_path hold), and a hidden working log does not belong in the vault; 2026-12-05, story 4.3 operator pass"
   }
 }
