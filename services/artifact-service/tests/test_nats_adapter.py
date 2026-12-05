@@ -169,7 +169,7 @@ def test_bridge_cancels_the_coroutine_on_timeout(nb, loop_thread, monkeypatch):
 # ---------------------------------------------------------------- run loop
 
 
-def _runtime(nb, tmp_path, sub, *, stream_state=None, published=None, hubs=None, policy=None):
+def _runtime(nb, tmp_path, sub, *, stream_state=None, published=None, hubs=None, policy=None, staging=None):
     from artifact_service.fake_storage import AllowAllPolicy, MemoryStore, MemoryVerifier
     from artifact_service.ledger import Ledger
 
@@ -210,7 +210,7 @@ def _runtime(nb, tmp_path, sub, *, stream_state=None, published=None, hubs=None,
     store = MemoryStore()
     ledger = Ledger(tmp_path / "s.sqlite3")
     policy = policy or AllowAllPolicy()
-    return nb.Runtime(settings, ledger, store, MemoryVerifier(store), policy, hubs=hubs), ledger, settings
+    return nb.Runtime(settings, ledger, store, MemoryVerifier(store), policy, hubs=hubs, staging=staging), ledger, settings
 
 
 def test_fetch_that_keeps_failing_exits_after_15_in_a_row(nb, tmp_path, monkeypatch):
@@ -267,6 +267,24 @@ def test_an_empty_batch_resets_the_failure_count(nb, tmp_path, monkeypatch):
         ledger.close()
     assert Sub.calls == 30
     assert not settings.textfile.exists()  # clean stop removed the textfile
+
+
+def test_runtime_forwards_staging_to_the_pipeline_ports(nb, tmp_path, monkeypatch):
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    staging = object()
+
+    class Sub:
+        async def fetch(self, n, timeout=None):
+            rt.stop()
+            return []
+
+    for given in (staging, None):
+        rt, ledger, _ = _runtime(nb, tmp_path, Sub(), staging=given)
+        try:
+            assert asyncio.run(rt.run()) == 0
+        finally:
+            ledger.close()
+        assert rt.pipeline.ports.staging is given
 
 
 def test_a_bare_asyncio_timeout_is_an_empty_batch_too(nb, tmp_path, monkeypatch):

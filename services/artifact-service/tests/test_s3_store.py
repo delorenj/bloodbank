@@ -20,12 +20,15 @@ from artifact_service.adapters.https_verify import HttpsVerifier
 from artifact_service.adapters.s3_store import (
     BUCKETS,
     CACHE_CONTROL,
+    STAGING_BUCKET,
+    S3Staging,
     S3Store,
     StorageConfigError,
     make_client,
+    staging_key,
 )
 from artifact_service.ledger import Ledger
-from artifact_service.pipeline import MAX_DELIVER, Pipeline, Ports, Refusal
+from artifact_service.pipeline import MAX_DELIVER, Pipeline, Ports, Refusal, StagedBlobMissing
 from conftest import (
     PUBLIC,
     ROOT,
@@ -45,6 +48,18 @@ NON_ASCII = {
 }
 
 
+class FakeClientError(Exception):
+    """Shaped like botocore's ClientError: the code is in ``response["Error"]["Code"]``."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.response = {"Error": {"Code": code, "Message": "x"}}
+
+
+class FakeBody(io.BytesIO):
+    """A streaming body: records that it was closed."""
+
+
 class FakeS3:
     """The boto3 calls S3Store makes, with S3's 1000-key paging."""
 
@@ -54,6 +69,7 @@ class FakeS3:
         self.calls: list[str] = []
         self.fail_put: Exception | None = None
         self.fail_delete: Exception | None = None
+        self.fail_get: Exception | None = None
 
     def put_object(self, **kw):
         self.calls.append("put")
@@ -81,6 +97,16 @@ class FakeS3:
         if out["IsTruncated"]:
             out["NextContinuationToken"] = str(start + self.page_size)
         return out
+
+    def get_object(self, **kw):
+        self.calls.append("get")
+        if self.fail_get is not None:
+            raise self.fail_get
+        assert set(kw) == {"Bucket", "Key"}
+        found = self.objects.get((kw["Bucket"], kw["Key"]))
+        if found is None:
+            raise FakeClientError("NoSuchKey")
+        return {"Body": FakeBody(found["Body"])}
 
     def delete_object(self, **kw):
         self.calls.append("delete")
@@ -126,11 +152,17 @@ class S3Rig:
         self.s3 = FakeS3()
         self.opener = Opener(self.s3)
         self.store = S3Store(self.s3)
+        self.staging = S3Staging(self.s3)
         self.verifier = HttpsVerifier(PUBLIC, opener=self.opener)
         self.bus = FakeBus()
         self.ledger = Ledger(tmp_path / "state" / "state.sqlite3")
         ports = Ports(
-            store=self.store, verifier=self.verifier, bus=self.bus, policy=FakePolicy(), clock=lambda: T0
+            store=self.store,
+            verifier=self.verifier,
+            bus=self.bus,
+            policy=FakePolicy(),
+            staging=self.staging,
+            clock=lambda: T0,
         )
         self.pipeline = Pipeline(self.ledger, ports, public_base=PUBLIC)
 
@@ -139,7 +171,7 @@ class S3Rig:
         return self.pipeline.handle(delivery), delivery
 
     def keys(self):
-        return sorted(k for (_, k) in self.s3.objects)
+        return sorted(k for (b, k) in self.s3.objects if b == "projects")
 
 
 @pytest.fixture
@@ -454,3 +486,153 @@ def test_digest_of_a_stored_body_equals_the_declared_sha256(s3rig):
     for spec in env["data"]["artifact"]["files"]:
         stored = s3rig.s3.objects[("projects", f"bloodbank/2026-12-04/contract-probe-artifact-create/{spec['path']}")]
         assert hashlib.sha256(stored["Body"]).hexdigest() == spec["sha256"]
+
+
+# ---------------------------------------------------------------- staging (story 2.1)
+
+SHA = hashlib.sha256(b"x").hexdigest()
+
+
+def _stage(s3, data: bytes) -> str:
+    digest = hashlib.sha256(data).hexdigest()
+    s3.objects[(STAGING_BUCKET, staging_key(digest))] = {"Body": data}
+    return digest
+
+
+def test_staging_key_is_sha256_slash_hex_and_rejects_anything_else():
+    assert STAGING_BUCKET == "artifact-staging"
+    assert staging_key(SHA) == f"sha256/{SHA}"
+    for bad in ("", "abc", SHA.upper(), SHA[:-1], SHA + "0", "g" * 64, "../" + SHA[3:], None):
+        with pytest.raises(ValueError):
+            staging_key(bad)  # type: ignore[arg-type]
+
+
+def test_staging_fetch_reads_the_blob_and_closes_the_body():
+    s3 = FakeS3()
+    data = b"\x00\xff" * 1024
+    digest = _stage(s3, data)
+    closed = []
+
+    class Tracking(FakeBody):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    real = s3.get_object
+    s3.get_object = lambda **kw: {"Body": Tracking(real(**kw)["Body"].getvalue())}
+    assert S3Staging(s3).fetch(digest) == data
+    assert closed == [True]
+    assert s3.calls == ["get"]
+
+
+def test_staging_only_ever_reads_the_staging_bucket():
+    s3 = FakeS3()
+    digest = _stage(s3, b"blob")
+    seen = []
+    real = s3.get_object
+    s3.get_object = lambda **kw: (seen.append(dict(kw)), real(**kw))[1]
+    S3Staging(s3).fetch(digest)
+    assert seen == [{"Bucket": "artifact-staging", "Key": f"sha256/{digest}"}]
+    assert s3.calls == ["get"]  # no put, no delete, no list
+
+
+@pytest.mark.parametrize("code", ["NoSuchKey", "NotFound", "404"])
+def test_staging_missing_object_is_staged_blob_missing(code):
+    s3 = FakeS3()
+    s3.fail_get = FakeClientError(code)
+    with pytest.raises(StagedBlobMissing):
+        S3Staging(s3).fetch(SHA)
+
+
+@pytest.mark.parametrize("failure", [FakeClientError("AccessDenied"), FakeClientError("InternalError"), OSError("timeout")])
+def test_staging_other_errors_propagate_as_transient(failure):
+    s3 = FakeS3()
+    s3.fail_get = failure
+    with pytest.raises(type(failure)):
+        S3Staging(s3).fetch(SHA)
+
+
+def test_staging_a_bare_exception_without_a_response_is_not_missing():
+    s3 = FakeS3()
+    s3.fail_get = RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        S3Staging(s3).fetch(SHA)
+
+
+def test_a_3_mib_ref_publishes_through_the_real_adapters(s3rig):
+    big = bytes(range(256)) * (3 * 1024 * 4)  # 3 MiB
+    files = {"index.html": "<p>big</p>\n", "blob.bin": big}
+    env = make_command(files=files, refs={"blob.bin"})
+    _stage(s3rig.s3, big)
+    outcome, delivery = s3rig.deliver(env)
+    assert outcome.state == "published" and delivery.acked == 1
+    stored = s3rig.s3.objects[("projects", "bloodbank/2026-12-04/contract-probe-artifact-create/blob.bin")]
+    assert hashlib.sha256(stored["Body"]).hexdigest() == hashlib.sha256(big).hexdigest()
+    assert len(stored["Body"]) == 3 * 1024 * 1024
+    assert s3rig.keys()[0].startswith("bloodbank/")
+    # the staging blob is only ever read: still there, never rewritten or deleted
+    assert (STAGING_BUCKET, staging_key(hashlib.sha256(big).hexdigest())) in s3rig.s3.objects
+    assert "delete" not in s3rig.s3.calls
+    assert_wire_valid(s3rig.bus)
+
+
+def test_a_mixed_inline_and_ref_command_lands_both_files(s3rig):
+    files = {"index.html": "<p>mixed</p>\n", "blob.bin": b"B" * 4096}
+    env = make_command(files=files, refs={"blob.bin"})
+    _stage(s3rig.s3, files["blob.bin"])
+    assert s3rig.deliver(env)[0].state == "published"
+    assert s3rig.keys() == manifest_keys(env)
+
+
+def test_a_wrong_staged_blob_is_rejected_and_nothing_is_written(s3rig):
+    files = {"index.html": "<p>x</p>\n", "blob.bin": b"B" * 4096}
+    env = make_command(files=files, refs={"blob.bin"})
+    s3rig.s3.objects[(STAGING_BUCKET, staging_key(hashlib.sha256(files["blob.bin"]).hexdigest()))] = {
+        "Body": b"swapped"
+    }
+    outcome, delivery = s3rig.deliver(env)
+    assert outcome.state == "rejected" and outcome.code == "digest_mismatch" and delivery.acked == 1
+    assert s3rig.keys() == [] and "put" not in s3rig.s3.calls
+    assert s3rig.ledger.row(env["command_id"])["final"] == 1
+
+
+def test_a_missing_staged_blob_is_failed_retryable_and_a_restage_resend_publishes(s3rig):
+    files = {"index.html": "<p>x</p>\n", "blob.bin": b"B" * 4096}
+    env = make_command(files=files, refs={"blob.bin"})
+    outcome, delivery = s3rig.deliver(env)
+    assert outcome.state == "failed" and outcome.code == "staged_blob_missing" and delivery.acked == 1
+    (reply,) = s3rig.bus.reply_docs()
+    assert reply["data"]["error"]["retryable"] is True
+    assert s3rig.keys() == [] and "put" not in s3rig.s3.calls
+    assert s3rig.ledger.row(env["command_id"])["final"] == 0
+    _stage(s3rig.s3, files["blob.bin"])
+    assert s3rig.deliver(env, n=2)[0].state == "published"
+    assert s3rig.ledger.row(env["command_id"])["final"] == 1
+
+
+def test_a_vanishing_blob_through_the_adapter_writes_nothing(s3rig):
+    files = {"a.bin": b"A" * 2048, "b.bin": b"B" * 2048, "index.html": "<p>x</p>\n"}
+    env = make_command(files=files, refs={"a.bin", "b.bin"})
+    _stage(s3rig.s3, files["a.bin"])
+    gone = _stage(s3rig.s3, files["b.bin"])
+    real = s3rig.s3.get_object
+
+    def get(**kw):
+        out = real(**kw)
+        s3rig.s3.objects.pop((STAGING_BUCKET, staging_key(gone)), None)  # expires after the first read
+        return out
+
+    s3rig.s3.get_object = get
+    outcome, _ = s3rig.deliver(env)
+    assert outcome.state == "failed" and outcome.code == "staged_blob_missing"
+    assert "put" not in s3rig.s3.calls and s3rig.keys() == []
+    assert s3rig.ledger.row(env["command_id"])["final"] == 0
+
+
+def test_an_access_denied_read_naks_with_backoff(s3rig):
+    files = {"index.html": "<p>x</p>\n", "blob.bin": b"B" * 4096}
+    env = make_command(files=files, refs={"blob.bin"})
+    s3rig.s3.fail_get = FakeClientError("AccessDenied")
+    outcome, delivery = s3rig.deliver(env)
+    assert outcome.disposition == "nak" and delivery.naks == [1.0] and not delivery.acked
+    assert s3rig.keys() == []

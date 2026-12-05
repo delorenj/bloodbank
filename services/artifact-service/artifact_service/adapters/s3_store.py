@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Mapping
 
-from ..pipeline import Refusal
+from ..pipeline import Refusal, StagedBlobMissing
 
 __all__ = [
     "ACCESS_KEY_ENV",
@@ -23,9 +23,12 @@ __all__ = [
     "DEFAULT_ENDPOINT",
     "ENDPOINT_ENV",
     "SECRET_KEY_ENV",
+    "STAGING_BUCKET",
+    "S3Staging",
     "S3Store",
     "StorageConfigError",
     "make_client",
+    "staging_key",
 ]
 
 ACCESS_KEY_ENV = "ARTIFACT_SERVICE_S3_ACCESS_KEY"
@@ -38,6 +41,13 @@ CACHE_CONTROL = "no-cache, no-transform"
 
 # Host -> bucket. Share joins in story 2.3 as one entry here plus a grant on the credential.
 BUCKETS: dict[str, str] = {"minio-projects": "projects"}
+
+# The private claim-check bucket (story 2.1): producers stage a blob at ``sha256/<hex>`` and send
+# a ``ref``. Unversioned, ILM expiry 10 days; the service only reads it and never deletes.
+STAGING_BUCKET = "artifact-staging"
+
+_HEX = frozenset("0123456789abcdef")
+_MISSING_CODES = frozenset({"NoSuchKey", "NotFound", "404"})
 
 
 class StorageConfigError(Exception):
@@ -91,6 +101,53 @@ class S3Store:
 
     def delete(self, host: str, key: str) -> None:
         self._client.delete_object(Bucket=self._bucket(host), Key=key)
+
+
+def staging_key(sha256: str) -> str:
+    """The object key of a staged blob: ``sha256/<64 lowercase hex>``."""
+    if not isinstance(sha256, str) or len(sha256) != 64 or not set(sha256) <= _HEX:
+        raise ValueError("a staging key needs a 64-character lowercase hex sha256")
+    return f"sha256/{sha256}"
+
+
+class S3Staging:
+    """``Staging`` port over an S3 client: reads ``artifact-staging/sha256/<hex>``.
+
+    Read-only by design (the credential has no write grant there). A missing object raises
+    ``StagedBlobMissing`` (the client re-stages and resends); any other error propagates and the
+    pipeline treats it as transient. The error code is duck-typed from ``exc.response`` so
+    botocore is never imported here.
+    """
+
+    def __init__(self, client: Any, bucket: str = STAGING_BUCKET) -> None:
+        self._client = client
+        self.bucket = bucket
+
+    def fetch(self, sha256: str) -> bytes:
+        key = staging_key(sha256)
+        try:
+            response = self._client.get_object(Bucket=self.bucket, Key=key)
+        except Exception as exc:
+            if _error_code(exc) in _MISSING_CODES:
+                raise StagedBlobMissing(f"no staged blob at {self.bucket}/{key}") from None
+            raise
+        body = response["Body"]
+        try:
+            return bytes(body.read())
+        finally:
+            close = getattr(body, "close", None)
+            if close is not None:
+                close()
+
+
+def _error_code(exc: BaseException) -> str:
+    response = getattr(exc, "response", None)
+    if not isinstance(response, Mapping):
+        return ""
+    error = response.get("Error")
+    if not isinstance(error, Mapping):
+        return ""
+    return str(error.get("Code") or "")
 
 
 def make_client(env: Mapping[str, str], endpoint: str | None = None) -> Any:
