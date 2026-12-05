@@ -1,0 +1,8 @@
+# big-chungus, 2026-12-04, after the review patches: python3.14 ops/live/artifact-service-client-staging-proof.py --stage-only-mib 200 (wall 0.65 s; MinIO on the same host)
+# the AC4 size on this host; the Mac leg stays operator-owed (no mc, no delo alias there)
+blob            209715200 bytes, sha256=11ee38c2b7faf57aacc3cc404db3875bbbefd0fabadb1856f39cd5887c56b721
+ok   staging step completed
+HEAD            delo/artifact-staging/sha256/11ee38c2b7faf57aacc3cc404db3875bbbefd0fabadb1856f39cd5887c56b721 size=209715200 lastModified=2026-12-04T19:19:27-05:00
+ok   HEAD reads back the same size
+ok   a second staging step skips the PUT (fresh)
+3 ok, 0 failed

@@ -1,0 +1,43 @@
+# Mac, no mc installed (carries-macbook-air): over-limit folder, temp spool, removed after
+# $ ARTIFACTS_VIA_SERVICE=1 publish.py site --name mac-no-mc-probe --project bloodbank   (site/ = index.html + 900 KiB blob.bin)
+artifacts: pending: staging unavailable: mc (MinIO client) is not installed on this machine; the command and its blob copies stay spooled and the next run stages again (bus.py --pending lists it, --replay sends it)
+{
+  "project": "bloodbank",
+  "project_source": "--project",
+  "date": "2026-12-04",
+  "name": "mac-no-mc-probe",
+  "files": 2,
+  "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/mac-no-mc-probe/index.html",
+  "staged": 1,
+  "ok": true,
+  "state": "pending",
+  "command_id": "ec36d2f1-cd1b-4754-ae81-87667e4e1ab4",
+  "idempotency_key": "502ba75f-7351-549b-97b6-504b3a0f71cd"
+}
+https://s3.delo.sh/projects/bloodbank/2026-12-04/mac-no-mc-probe/index.html
+EXIT=0
+---pending
+{
+  "command_spool_dir": "/tmp/artifacts-test.kWpYYX/spool",
+  "pending": [
+    {
+      "command_id": "ec36d2f1-cd1b-4754-ae81-87667e4e1ab4",
+      "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/mac-no-mc-probe/index.html",
+      "sends": 0,
+      "last_sent_at": null,
+      "due_in_seconds": 0,
+      "last_state": "staging",
+      "last_error": "mc (MinIO client) is not installed on this machine",
+      "staged_files": 1
+    }
+  ],
+  "rejected": []
+}
+---tree
+spool/blobs/ec36d2f1-cd1b-4754-ae81-87667e4e1ab4/d82dedc12444bc39458bc066600e4494271b442cd85ff8cd40d86849f6e50c2e
+spool/ec36d2f1-cd1b-4754-ae81-87667e4e1ab4.json
+---mc
+mc not found
+mc: not found
+
+# The --stage-only-mib 200 check is operator-owed: the Mac has no mc and no delo alias.

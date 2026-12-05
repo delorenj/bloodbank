@@ -1,0 +1,24 @@
+folder          5 files, 5959843 bytes, name client-staging-6615bb2e
+ok   the folder is over 5 MiB
+exit            0
+state           published  staged=3  command_id=6b16554e-e80c-4217-82fc-e83f85d61e00
+ok   exit 0
+ok   receipt state is published
+ok   receipt says staged >= 1
+ok   the entry URL is the last stdout line
+  GET data.json status=200 sha256=fb87ace68a24dc9d2c25402ccffd22d3e364f228a573b5624d9a588653745c52
+ok   anonymous data.json sha256 equals the source (fb87ace68a24)
+  GET index.html status=200 sha256=b678f857534c2cf4f25c6c15d9bbc49e1727d80fee10f2e2568de9aa36e76566
+ok   anonymous index.html sha256 equals the source (b678f857534c)
+  GET media/a.bin status=200 sha256=0bee091135d0ca467516a06095accd1f16986bd5418c6e55dd2f5de0a3fce30f
+ok   anonymous media/a.bin sha256 equals the source (0bee091135d0)
+  GET media/b.bin status=200 sha256=6cffef1d8063e7a64f322cb26608bd46c73728db18c888d2ba0fdbf36ef6caac
+ok   anonymous media/b.bin sha256 equals the source (6cffef1d8063)
+  GET media/c.bin status=200 sha256=f27686dbf24e0ead0bb7a63ecd47f82f427a87493f5ffc1c0529da5afbeb5311
+ok   anonymous media/c.bin sha256 equals the source (f27686dbf24e)
+spool leftovers []
+ok   the command spool holds no entry and no blob copies
+rerun           exit 0 state duplicate command_id=4332b4f5-b5f3-46f1-948b-b608679cae6f
+ok   rerunning the same bytes is a duplicate
+ok   the rerun leaves the spool empty
+13 ok, 0 failed

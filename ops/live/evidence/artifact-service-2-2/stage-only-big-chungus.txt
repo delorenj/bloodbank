@@ -1,0 +1,6 @@
+blob            20971520 bytes, sha256=5fb574b34ed6dc808c720415fa62759245cfe66cf18c67a936105d3bd37d25a1
+ok   staging step completed
+HEAD            delo/artifact-staging/sha256/5fb574b34ed6dc808c720415fa62759245cfe66cf18c67a936105d3bd37d25a1 size=20971520 lastModified=2026-12-04T18:39:59-05:00
+ok   HEAD reads back the same size
+ok   a second staging step skips the PUT (fresh)
+3 ok, 0 failed

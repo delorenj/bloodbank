@@ -1,0 +1,8 @@
+# client suite under the Mac /usr/bin/python3 (carries-macbook-air), copied to a temp dir, removed after
+# re-run 2026-12-04 after the review patches (McRunReal drives the real mc_run against a stub mc)
+Python 3.9.6
+$ python3 -m unittest test_publish_service test_bus
+Ran 113 tests in 10.759s
+
+OK (skipped=2)
+(2 skipped: the optional bloodbank validator is not checked out on the Mac; every I/O-matrix row runs against the fake bus and fake mc)
