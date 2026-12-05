@@ -1,10 +1,5 @@
-$ the fact itself, read back from JetStream (BLOODBANK_EVENTS, last msg on bloodbank.evt.project.artifact.published for this id) and compared with the vault files
-fact id da1967d2-26f6-58f5-b443-959073ec4b2a host minio-projects url_date 2026-12-05 origin.basis artifact_service stream seq 14446541
-assets/style.css   fact sha256 ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78  bytes 29  | vault sha256 ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78 bytes 29 | match=True
-index.html         fact sha256 f6a586fbe7ec04962f384e1c99a9ce60efb8068abe4118f3527774490b04e013  bytes 153  | vault sha256 f6a586fbe7ec04962f384e1c99a9ce60efb8068abe4118f3527774490b04e013 bytes 153 | match=True
-
-$ main.py --status (exit 1 = the 63 pre-existing unmapped holds, unrelated)
-    "bb": "Projects/Bloodbank",
-    "bb": 104,
-  "unresolved_holds": 63,
-  "unresolved_hold_kinds": [
+$ the fact read back from JetStream (BLOODBANK_EVENTS) and compared with the vault files
+fact id 72ec7805-7ecc-5aee-9694-dc5d90a2a8f4 host minio-projects url_date 2026-12-05 origin.basis artifact_service stream seq 14447961
+_static/app.css    fact sha256 ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78 bytes 29 | vault sha256 ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78 bytes 29 | match=True
+assets/style.css   fact sha256 b706cde03a18b296dff21c6bdbb1464b81a750f46c0c9e9c3f2d91199e82b26a bytes 15 | vault sha256 b706cde03a18b296dff21c6bdbb1464b81a750f46c0c9e9c3f2d91199e82b26a bytes 15 | match=True
+index.html         fact sha256 6ab6960ba0ce4da2e08cb540c69f350ae08ca0234110cfa465a7cdf91076e0ef bytes 128 | vault sha256 6ab6960ba0ce4da2e08cb540c69f350ae08ca0234110cfa465a7cdf91076e0ef bytes 128 | match=True

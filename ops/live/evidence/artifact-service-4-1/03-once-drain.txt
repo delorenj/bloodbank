@@ -1,5 +1,5 @@
-$ ARTIFACT_VAULT_INPUTS=published ARTIFACT_VAULT_RESOLVE=off python3 services/artifact-vault-projector/main.py --once
-2026-12-05 02:23:49,578 [artifact-vault-projector] INFO connecting nats://127.0.0.1:4222 inputs=published created=bloodbank-artifact-vault-projector@bloodbank.evt.project.artifact.created published=bloodbank-artifact-vault-published@bloodbank.evt.project.artifact.published
-2026-12-05 02:23:49,579 [artifact-vault-projector] INFO subscribed; projecting
-2026-12-05 02:23:49,646 [artifact-vault-projector] INFO projection kind=projected :: written: 2 files at Projects/Bloodbank/2026-12-05/vault-sink-proof-4-1 (2 written)
+$ (same env) python3 services/artifact-vault-projector/main.py --once   # drain after the publish
+2026-12-05 02:50:57,456 [artifact-vault-projector] INFO connecting nats://127.0.0.1:4222 inputs=published created=bloodbank-artifact-vault-projector@bloodbank.evt.project.artifact.created published=bloodbank-artifact-vault-published@bloodbank.evt.project.artifact.published
+2026-12-05 02:50:57,458 [artifact-vault-projector] INFO subscribed; projecting
+2026-12-05 02:50:57,539 [artifact-vault-projector] INFO projection kind=projected :: written: 3 files at Projects/Bloodbank/2026-12-05/vault-sink-proof-4-1b (3 written)
 rc=0

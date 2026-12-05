@@ -1,21 +1,21 @@
-$ publish.py /tmp/proof41 --name vault-sink-proof-4-1 --project bb
+$ publish.py /tmp/proof41b --name vault-sink-proof-4-1b --project bb
 {
   "project": "bb",
   "project_source": "--project",
   "date": "2026-12-05",
-  "name": "vault-sink-proof-4-1",
-  "files": 2,
-  "entry_url": "https://s3.delo.sh/projects/bb/2026-12-05/vault-sink-proof-4-1/index.html",
-  "verified": 2,
+  "name": "vault-sink-proof-4-1b",
+  "files": 3,
+  "entry_url": "https://s3.delo.sh/projects/bb/2026-12-05/vault-sink-proof-4-1b/index.html",
+  "verified": 3,
   "ok": true,
   "state": "published",
-  "command_id": "7dc07c54-8407-497c-9c3d-85b1ac8431c3",
-  "idempotency_key": "da1967d2-26f6-58f5-b443-959073ec4b2a",
+  "command_id": "f3c14e29-003c-4a3d-b5b0-d6cee654e60d",
+  "idempotency_key": "72ec7805-7ecc-5aee-9694-dc5d90a2a8f4",
   "event_ids": [
-    "da1967d2-26f6-58f5-b443-959073ec4b2a"
+    "72ec7805-7ecc-5aee-9694-dc5d90a2a8f4"
   ],
   "date_index_url": "https://s3.delo.sh/projects/bb/2026-12-05/index-<hub-token>.html",
   "project_index_url": "https://s3.delo.sh/projects/bb/index-<hub-token>.html"
 }
-https://s3.delo.sh/projects/bb/2026-12-05/vault-sink-proof-4-1/index.html
+https://s3.delo.sh/projects/bb/2026-12-05/vault-sink-proof-4-1b/index.html
 rc=0

@@ -2,8 +2,8 @@
 title: 'Story 4.1: Projector consumes project.artifact.published'
 type: 'feature'
 created: '2026-12-05'
-status: 'in-review'
-baseline_revision: '142d4fe980bceac377d996ff6c77fafc8a079c1b'
+status: 'in-progress'
+baseline_revision: '0eac473e3a6e426b2d4d753ab9664d0caa83a6c1'
 review_loop_iteration: 1
 followup_review_recommended: false
 context:
@@ -194,3 +194,185 @@ Why `retry-exhausted`: JetStream stops redelivering after `max_deliver` without 
 
 **Manual checks:**
 - Live proof transcript present in this file; the vault folder listing shows the published files under the mapped project and date.
+
+## Auto Run Result
+
+### Review loop 1 re-derivation (2026-12-05)
+
+Applied `spec-4-1-attempt-1.patch`, then the amendments: published safe-segment rule (`unicodedata` category C*, backslash, `/`, hidden, empty, `.`/`..`, over 200 chars; `_static`, `_next`, non-ASCII accepted), hold superseding (`Projector.settle_hold`, used by `reproject_iter`, `reproject_aiter` and `--hold-retry`), exponential nak backoff plus a `retry-exhausted` hold on the last delivery (`MAX_DELIVER` = 10; `--hold-retry` re-handles it), one transient `except` arm in `UrllibFetcher.fetch`. Tests: `test_published.py` 89 passed (RuntimeConnectTests, safe-segment, superseding, retry-exhaustion added); sidecar 184 passed; agent-hooks 505 passed; `smoketest:schemas` exit 0; `ops/live` parity 49 OK. Docs: skillex 99d70d5 (+ gitlink 0576cd2), 33god-platform 0c0fab4.
+
+Live proof (production mapping, vault root `~/code/DeLoDocs`, production state DB, `ARTIFACT_VAULT_INPUTS=published`, existing durable `bloodbank-artifact-vault-published` reused). Evidence files: `ops/live/evidence/artifact-service-4-1/01..06`.
+
+#### 01-once-before
+
+```
+$ ARTIFACT_VAULT_ROOT=~/code/DeLoDocs ARTIFACT_VAULT_MAPPING=~/.config/bloodbank/artifact-vault-mapping.json ARTIFACT_VAULT_INPUTS=published ARTIFACT_VAULT_RESOLVE=off python3 services/artifact-vault-projector/main.py --once   # before the publish
+2026-12-05 02:50:46,227 [artifact-vault-projector] INFO connecting nats://127.0.0.1:4222 inputs=published created=bloodbank-artifact-vault-projector@bloodbank.evt.project.artifact.created published=bloodbank-artifact-vault-published@bloodbank.evt.project.artifact.published
+2026-12-05 02:50:46,229 [artifact-vault-projector] INFO subscribed; projecting
+rc=0
+```
+
+#### 02-publish
+
+```
+$ publish.py /tmp/proof41b --name vault-sink-proof-4-1b --project bb
+{
+  "project": "bb",
+  "project_source": "--project",
+  "date": "2026-12-05",
+  "name": "vault-sink-proof-4-1b",
+  "files": 3,
+  "entry_url": "https://s3.delo.sh/projects/bb/2026-12-05/vault-sink-proof-4-1b/index.html",
+  "verified": 3,
+  "ok": true,
+  "state": "published",
+  "command_id": "f3c14e29-003c-4a3d-b5b0-d6cee654e60d",
+  "idempotency_key": "72ec7805-7ecc-5aee-9694-dc5d90a2a8f4",
+  "event_ids": [
+    "72ec7805-7ecc-5aee-9694-dc5d90a2a8f4"
+  ],
+  "date_index_url": "https://s3.delo.sh/projects/bb/2026-12-05/index-<hub-token>.html",
+  "project_index_url": "https://s3.delo.sh/projects/bb/index-<hub-token>.html"
+}
+https://s3.delo.sh/projects/bb/2026-12-05/vault-sink-proof-4-1b/index.html
+rc=0
+```
+
+#### 03-once-drain
+
+```
+$ (same env) python3 services/artifact-vault-projector/main.py --once   # drain after the publish
+2026-12-05 02:50:57,456 [artifact-vault-projector] INFO connecting nats://127.0.0.1:4222 inputs=published created=bloodbank-artifact-vault-projector@bloodbank.evt.project.artifact.created published=bloodbank-artifact-vault-published@bloodbank.evt.project.artifact.published
+2026-12-05 02:50:57,458 [artifact-vault-projector] INFO subscribed; projecting
+2026-12-05 02:50:57,539 [artifact-vault-projector] INFO projection kind=projected :: written: 3 files at Projects/Bloodbank/2026-12-05/vault-sink-proof-4-1b (3 written)
+rc=0
+```
+
+#### 04-vault-listing-and-sha
+
+```
+$ find /home/delorenj/code/DeLoDocs/Projects/Bloodbank/2026-12-05/vault-sink-proof-4-1b -type f | sort
+./_static/app.css
+./assets/style.css
+./index.html
+
+$ sha256sum of the vault files
+6ab6960ba0ce4da2e08cb540c69f350ae08ca0234110cfa465a7cdf91076e0ef  index.html
+ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78  _static/app.css
+b706cde03a18b296dff21c6bdbb1464b81a750f46c0c9e9c3f2d91199e82b26a  assets/style.css
+
+--- anonymous https GET of the same objects
+index.html 6ab6960ba0ce4da2e08cb540c69f350ae08ca0234110cfa465a7cdf91076e0ef  -
+_static/app.css ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78  -
+assets/style.css b706cde03a18b296dff21c6bdbb1464b81a750f46c0c9e9c3f2d91199e82b26a  -
+```
+
+#### 05-fact-vs-vault
+
+```
+$ the fact read back from JetStream (BLOODBANK_EVENTS) and compared with the vault files
+fact id 72ec7805-7ecc-5aee-9694-dc5d90a2a8f4 host minio-projects url_date 2026-12-05 origin.basis artifact_service stream seq 14447961
+_static/app.css    fact sha256 ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78 bytes 29 | vault sha256 ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78 bytes 29 | match=True
+assets/style.css   fact sha256 b706cde03a18b296dff21c6bdbb1464b81a750f46c0c9e9c3f2d91199e82b26a bytes 15 | vault sha256 b706cde03a18b296dff21c6bdbb1464b81a750f46c0c9e9c3f2d91199e82b26a bytes 15 | match=True
+index.html         fact sha256 6ab6960ba0ce4da2e08cb540c69f350ae08ca0234110cfa465a7cdf91076e0ef bytes 128 | vault sha256 6ab6960ba0ce4da2e08cb540c69f350ae08ca0234110cfa465a7cdf91076e0ef bytes 128 | match=True
+```
+
+#### 06-status
+
+```
+$ (same env) python3 services/artifact-vault-projector/main.py --status   # full, unabridged
+{
+  "vault_root": "/home/delorenj/code/DeLoDocs",
+  "mapping": {
+    "bb": "Projects/Bloodbank",
+    "33god": "Projects/33GOD",
+    "greeninbetween": "Projects/green-in-between",
+    "holocene": "Projects/Holocene",
+    "flume": "Projects/Flume",
+    "james-brennan": "Projects/james-brennan",
+    "skillex": "Projects/skillex",
+    "navi": "Projects/Navi",
+    "transcription-queue": "Projects/HeyMa",
+    "client-portal": "Projects/Client Portal",
+    "deckard": "Projects/deckard",
+    "delodocs": "Projects/ObsOps",
+    "delonet": "Projects/DeLoNET",
+    "dresscode": "Projects/dresscode",
+    "earshot": "Projects/Earshot",
+    "genesis": "Projects/Genesis",
+    "gruvato": "Projects/gruvato",
+    "infra": "Projects/Infrastructure",
+    "milkshake": "Projects/Milkshake",
+    "sidepiece": "Projects/Sidepiece",
+    "slowburns": "Projects/SlowBurns",
+    "ssbnk": "Projects/Ssbnk",
+    "tiktoktrivia": "Projects/TikTokTrivia",
+    "tolt": "Projects/TowerOfLostThings",
+    "tonnybox": "Projects/tonnybox",
+    "voxxy": "Projects/Voxxy",
+    "wingman": "Projects/Wingman",
+    "zshyzsh": "Projects/zshyzsh",
+    "candybar": "Projects/Candybar",
+    "candystore": "Projects/33GOD",
+    "lost-things-forge": "Projects/TowerOfLostThings",
+    "tower-of-lost-things": "Projects/TowerOfLostThings",
+    "vinyl": "Projects/HeyMa",
+    "tower-of-dumb-things": "Projects/TowerOfLostThings",
+    "pjangler": "Projects/33GOD",
+    "px": "Projects/33GOD",
+    "intelliforia": "Projects/Intelliforia",
+    "mobile-deploy-hub": "Projects/Mobile Deploy Hub",
+    "monitoring": "Projects/33GOD",
+    "storefront": "Projects/Storefront"
+  },
+  "missing_targets": {},
+  "projections": {
+    "33god": 1232,
+    "bb": 105,
+    "candybar": 120,
+    "candystore": 38,
+    "client-portal": 152,
+    "deckard": 36,
+    "delodocs": 11,
+    "delonet": 10,
+    "dresscode": 20,
+    "earshot": 427,
+    "flume": 241,
+    "genesis": 26,
+    "greeninbetween": 1510,
+    "gruvato": 1227,
+    "holocene": 778,
+    "infra": 180,
+    "intelliforia": 2,
+    "james-brennan": 334,
+    "lost-things-forge": 608,
+    "milkshake": 45,
+    "mobile-deploy-hub": 167,
+    "monitoring": 4,
+    "navi": 356,
+    "pjangler": 221,
+    "px": 71,
+    "sidepiece": 4,
+    "skillex": 54,
+    "slowburns": 20,
+    "ssbnk": 23,
+    "storefront": 5,
+    "tiktoktrivia": 4,
+    "tolt": 1140,
+    "tonnybox": 4,
+    "tower-of-dumb-things": 110,
+    "tower-of-lost-things": 7,
+    "transcription-queue": 224,
+    "vinyl": 12,
+    "voxxy": 34,
+    "wingman": 5,
+    "zshyzsh": 2
+  },
+  "unresolved_holds": 63,
+  "unresolved_hold_kinds": [
+    "unmapped"
+  ]
+}
+rc=1
+```
+

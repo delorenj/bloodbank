@@ -1,0 +1,4 @@
+$ ARTIFACT_VAULT_ROOT=~/code/DeLoDocs ARTIFACT_VAULT_MAPPING=~/.config/bloodbank/artifact-vault-mapping.json ARTIFACT_VAULT_INPUTS=published ARTIFACT_VAULT_RESOLVE=off python3 services/artifact-vault-projector/main.py --once   # before the publish
+2026-12-05 02:50:46,227 [artifact-vault-projector] INFO connecting nats://127.0.0.1:4222 inputs=published created=bloodbank-artifact-vault-projector@bloodbank.evt.project.artifact.created published=bloodbank-artifact-vault-published@bloodbank.evt.project.artifact.published
+2026-12-05 02:50:46,229 [artifact-vault-projector] INFO subscribed; projecting
+rc=0
