@@ -18,6 +18,19 @@
 # this unit BEFORE the sidecar starts publishing artifact events, or accept
 # skipping pre-enable events; one-time backfill is the explicit
 # ARTIFACT_VAULT_BACKFILL=1 opt-in (uncomment, start once, remove).
+#
+# TWO INPUTS, one process, one state DB, one writer (story 4.1):
+#   created    bloodbank.evt.project.artifact.created   durable bloodbank-artifact-vault-projector
+#              (the sidecar's local store; retires in story 5.2)
+#   published  bloodbank.evt.project.artifact.published durable bloodbank-artifact-vault-published
+#              (the fact: minio-projects files are fetched by anonymous https GET,
+#              sha256-checked, and written under <project dir>/<url_date>/<name>/)
+# Rollback for the published input = ARTIFACT_VAULT_INPUTS=created (facts keep flowing).
+# Commented defaults for the published input:
+#   Environment=ARTIFACT_VAULT_INPUTS=created,published
+#   Environment=ARTIFACT_VAULT_PUBLISHED_DURABLE=bloodbank-artifact-vault-published
+#   Environment=ARTIFACT_VAULT_PROJECTS_BASE_URL=https://s3.delo.sh/projects
+#   Environment=ARTIFACT_VAULT_FETCH_TIMEOUT_S=30
 [Unit]
 Description=Bloodbank project artifact vault projector
 Documentation=file://%h/code/33GOD/bloodbank/docs/project-artifact-sidecar.md

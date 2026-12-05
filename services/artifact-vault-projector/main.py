@@ -1,8 +1,26 @@
 """artifact-vault-projector: copies published artifacts into the project vault.
 
 A SEPARATE bus consumer from the sidecar (no direct calls, no shared
-process): it subscribes to bloodbank.evt.project.artifact.created on a
-dedicated JetStream durable, validates the FULL canonical schema +
+process) with TWO inputs, one JetStream durable each, in one process sharing
+one state DB and one VaultWriter:
+
+  created    bloodbank.evt.project.artifact.created (the sidecar's local
+             store; retires in story 5.2)
+  published  bloodbank.evt.project.artifact.published (the fact, AD-16): for
+             host minio-projects every manifest file is read by anonymous
+             https GET, length+sha256 checked against the fact BEFORE anything
+             of it is written, and lands at
+             <mapped project dir>/<url_date>/<name>/<path>. The fetch runs in a
+             worker thread; every sqlite and vault touch stays on the loop
+             thread. Pointer-only facts (r2-video, minio-share, over 64 MiB, a
+             null sha256) are `deferred`: acked, nothing written (story 4.2).
+             A sha/length mismatch or a gone object is a durable
+             `fetch-mismatch` hold; a transient failure naks; an unsafe path
+             segment is an `unsafe-path` deadletter. When a file and a folder
+             of one name meet across the two inputs, the later writer takes
+             the deterministic `-<sha8>` sibling.
+
+Created input: it validates the FULL canonical schema +
 invariants before any write, reads the bytes from the sidecar's
 content-addressed store (read-only, digest-verified, size-bounded), and
 writes them under the operator's configured canonical vault project path:
@@ -60,7 +78,11 @@ Environment:
   ARTIFACT_VAULT_STORE        the sidecar's content store (read-only use)
   ARTIFACT_VAULT_TZ           default America/New_York
   ARTIFACT_VAULT_DURABLE      default bloodbank-artifact-vault-projector
-  ARTIFACT_VAULT_BACKFILL     "1" => new durable created with DeliverPolicy.ALL
+  ARTIFACT_VAULT_BACKFILL     "1" => new durables created with DeliverPolicy.ALL
+  ARTIFACT_VAULT_INPUTS       default created,published (comma list)
+  ARTIFACT_VAULT_PUBLISHED_DURABLE  default bloodbank-artifact-vault-published
+  ARTIFACT_VAULT_PROJECTS_BASE_URL  default https://s3.delo.sh/projects
+  ARTIFACT_VAULT_FETCH_TIMEOUT_S    default 30
 """
 from __future__ import annotations
 
@@ -75,10 +97,15 @@ import sqlite3
 import stat as stat_module
 import sys
 import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 _HERE = Path(__file__).resolve().parent
@@ -114,6 +141,16 @@ log = logging.getLogger("artifact-vault-projector")
 
 EVENTS_STREAM = "BLOODBANK_EVENTS"
 PROJECTOR_SUBJECT = "bloodbank.evt.project.artifact.created"
+PUBLISHED_SUBJECT = "bloodbank.evt.project.artifact.published"
+PUBLISHED_TYPE = "bloodbank.project.artifact.published"
+DEFAULT_PUBLISHED_DURABLE = "bloodbank-artifact-vault-published"
+DEFAULT_PROJECTS_BASE_URL = "https://s3.delo.sh/projects"
+DEFAULT_FETCH_TIMEOUT_S = 30.0
+ALL_INPUTS = ("created", "published")
+MAX_DELIVER = 10  # consumer max_deliver for both durables; the last published delivery records a retry-exhausted hold
+# Above this a fact is a pointer note only (story 4.2), never fetched.
+MAX_FETCH_BYTES_TOTAL = 64 * 1024 * 1024
+_MAX_SEGMENT_CHARS = 200  # room for a -<sha8> sibling inside a 255-byte name limit
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS projections (
@@ -164,6 +201,91 @@ def _env(name: str, default: str) -> str:
 
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+class FetchError(Exception):
+    """An object read failed. permanent: it will never match (gone / forbidden);
+    otherwise transient (timeout, connection error, 5xx) and worth a redelivery."""
+
+    def __init__(self, message: str, *, permanent: bool):
+        super().__init__(message)
+        self.permanent = permanent
+
+
+class Fetcher(Protocol):
+    def fetch(self, url: str, max_bytes: int) -> bytes: ...
+
+
+class UrllibFetcher:
+    """Anonymous bounded https GET (stdlib only): no credentials, no auth header.
+
+    Reads at most max_bytes and returns what it got; the caller compares the
+    length with the manifest (asking for declared+1 detects an overrun).
+    """
+
+    _GONE = (403, 404, 410)
+
+    def __init__(self, timeout: float = DEFAULT_FETCH_TIMEOUT_S):
+        self.timeout = timeout
+
+    def fetch(self, url: str, max_bytes: int) -> bytes:
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            raise FetchError("object url is not http(s)", permanent=True)
+        request = urllib.request.Request(url, headers={"Cache-Control": "no-cache"}, method="GET")
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
+                chunks: list[bytes] = []
+                total = 0
+                while total < max_bytes:
+                    chunk = response.read(min(65536, max_bytes - total))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                return b"".join(chunks)
+        except urllib.error.HTTPError as exc:
+            raise FetchError(f"GET answered HTTP {exc.code}", permanent=exc.code in self._GONE) from exc
+        except Exception as exc:  # noqa: BLE001 - timeout, reset, DNS, TLS, http.client.HTTPException: all transient
+            raise FetchError(f"GET failed: {type(exc).__name__}", permanent=False) from exc
+
+
+def object_url(base: str, slug: str, url_date: str, name: str, path: str) -> str:
+    """Public URL of one minio-projects object: <base>/<slug>/<url_date>/<name>/<path>,
+    each segment percent-encoded (the same shape as artifact-service's entry_url)."""
+    parts = [slug, url_date, name, *path.split("/")]
+    return base.rstrip("/") + "/" + "/".join(urllib.parse.quote(p) for p in parts)
+
+
+@dataclass
+class PublishedFile:
+    path: str
+    sha256: str
+    bytes: int
+    url: str
+
+
+@dataclass
+class PublishedPlan:
+    """Everything a published fact needs, decided before any byte moves."""
+
+    envelope: dict[str, Any]
+    event_id: str
+    artifact_id: str
+    slug: str
+    name: str
+    date_folder: str
+    manifest_sha256: str
+    files: list[PublishedFile]
+
+
+@dataclass
+class FetchOutcome:
+    """What the fetch phase learned. ok: blobs line up with plan.files, verified."""
+
+    ok: bool
+    blobs: list[bytes] = field(default_factory=list)
+    permanent: bool = False  # not ok: the object will never match (hold) vs transient (retry)
+    reason: str = ""
 
 
 class MappingError(ValueError):
@@ -329,11 +451,47 @@ class VaultWriter:
 
     def _ensure_dir_walk(self, components: list[str]) -> int:
         """Open the vault root then walk components (mkdir+O_NOFOLLOW each)."""
+        fd, _actual = self._walk(components)
+        return fd
+
+    @staticmethod
+    def _is_regular_entry(dir_fd: int, name: str) -> bool:
+        """True when `name` under dir_fd is a regular FILE (never follows a symlink)."""
+        try:
+            return stat_module.S_ISREG(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+        except OSError:
+            return False
+
+    @staticmethod
+    def _is_directory_entry(dir_fd: int, name: str) -> bool:
+        """True when `name` under dir_fd is a real DIRECTORY (a symlink to one is not)."""
+        try:
+            return stat_module.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+        except OSError:
+            return False
+
+    def _walk(
+        self,
+        components: list[str],
+        *,
+        subst_from: int | None = None,
+        subst_token: str | None = None,
+    ) -> tuple[int, list[str]]:
+        """Open the vault root then walk components (mkdir+O_NOFOLLOW each).
+
+        Returns (fd of the last directory, the components actually used). When
+        a component at index >= subst_from is an existing regular FILE (two
+        inputs meeting: another writer's file already holds the folder's
+        name) the deterministic sibling `<comp>-<subst_token[:8]>` is used
+        instead, the same way a conflicting file gets `-<sha8>`. A symlink
+        anywhere is still refused, never followed.
+        """
         try:
             fd = _open_dir_nofollow(str(self.root))
         except OSError as exc:
             raise MappingError(f"vault root {self.root} refused (symlink?): {exc}") from exc
-        for comp in components:
+        actual: list[str] = []
+        for index, comp in enumerate(components):
             try:
                 child = _open_dir_nofollow(comp, fd)
             except FileNotFoundError:
@@ -345,11 +503,32 @@ class VaultWriter:
                     os.close(fd)
                     raise MappingError(f"vault path component {comp!r} unusable: {exc}") from exc
             except OSError as exc:  # ELOOP (symlink), ENOTDIR, …
-                os.close(fd)
-                raise MappingError(f"vault path component {comp!r} refused (symlink?): {exc}") from exc
+                if (
+                    subst_token
+                    and subst_from is not None
+                    and index >= subst_from
+                    and self._is_regular_entry(fd, comp)
+                ):
+                    comp = f"{comp}-{subst_token[:8]}"
+                    try:
+                        try:
+                            child = _open_dir_nofollow(comp, fd)
+                        except FileNotFoundError:
+                            os.mkdir(comp, 0o755, dir_fd=fd)
+                            _fsync_dir_by_fd(fd)
+                            child = _open_dir_nofollow(comp, fd)
+                    except OSError as exc2:
+                        os.close(fd)
+                        raise MappingError(
+                            f"vault path component {comp!r} unusable (sibling of a file): {exc2}"
+                        ) from exc2
+                else:
+                    os.close(fd)
+                    raise MappingError(f"vault path component {comp!r} refused (symlink?): {exc}") from exc
             os.close(fd)
             fd = child
-        return fd
+            actual.append(comp)
+        return fd, actual
 
     def _link_no_clobber(self, dir_fd: int, tmp_name: str, final_name: str) -> bool:
         """Atomically link tmp -> final; False when final already exists."""
@@ -388,30 +567,49 @@ class VaultWriter:
         finally:
             os.close(fd)
 
-    def write(self, *, path: Path, data: bytes, sha: str) -> tuple[str, Path]:
+    def write(
+        self,
+        *,
+        path: Path,
+        data: bytes,
+        sha: str,
+        subst_from: int | None = None,
+        subst_token: str | None = None,
+    ) -> tuple[str, Path]:
         """Write data at path; never overwrite an existing file.
 
         Returns (outcome, actual_path): outcome is 'written' | 'identical' |
-        'kept-new'. A conflicting existing file (different bytes) keeps its
-        name; the new bytes go to a DETERMINISTIC content-addressed sibling
-        `<stem>-<sha8><suffix>` — same content always lands at the same
-        suffix, so a crash between file and DB record replays to the same
-        path instead of duplicating. Refuses symlinks anywhere on the path.
+        'kept-new'. A conflicting existing entry (a file with different bytes,
+        or a DIRECTORY at the file's name) keeps its name; the new bytes go to
+        a DETERMINISTIC content-addressed sibling `<stem>-<sha8><suffix>` —
+        same content always lands at the same suffix, so a crash between file
+        and DB record replays to the same path instead of duplicating. A
+        regular file sitting where a directory is needed (component index >=
+        subst_from) gets the deterministic sibling directory
+        `<comp>-<subst_token[:8]>`. Refuses symlinks anywhere on the path.
         """
         rel = path.relative_to(self.root)
         components = rel.parts[:-1]
         final_name = rel.parts[-1]
         stem = Path(final_name).stem
         suffix = Path(final_name).suffix
-        dir_fd = self._ensure_dir_walk(list(components))
+        dir_fd, actual_components = self._walk(
+            list(components), subst_from=subst_from, subst_token=subst_token
+        )
+        path = self.root.joinpath(*actual_components, final_name)
         try:
-            try:
-                existing = self._read_file_via_fd(dir_fd, final_name)
-            except MappingError:
-                raise
-            except OSError as exc:
-                raise MappingError(f"vault destination {final_name!r} refused: {exc}") from exc
-            if existing is not None and sha256_bytes(existing) == sha:
+            if self._is_directory_entry(dir_fd, final_name):
+                existing: bytes | None = b""  # placeholder: a folder holds the name
+                folder_in_the_way = True
+            else:
+                folder_in_the_way = False
+                try:
+                    existing = self._read_file_via_fd(dir_fd, final_name)
+                except MappingError:
+                    raise
+                except OSError as exc:
+                    raise MappingError(f"vault destination {final_name!r} refused: {exc}") from exc
+            if not folder_in_the_way and existing is not None and sha256_bytes(existing) == sha:
                 return "identical", path
             if existing is not None:
                 # Deterministic content-addressed sibling; verify an existing
@@ -454,8 +652,11 @@ class VaultWriter:
                 if self._link_no_clobber(dir_fd, tmp, final_name):
                     return "written", path
                 # Lost the race: identical bytes means done; different bytes
-                # means a competitor owns the name -> deterministic suffix.
-                raced = self._read_file_via_fd(dir_fd, final_name)
+                # (or a folder) means a competitor owns the name -> suffix.
+                if self._is_directory_entry(dir_fd, final_name):
+                    raced = None
+                else:
+                    raced = self._read_file_via_fd(dir_fd, final_name)
                 if raced is not None and sha256_bytes(raced) == sha:
                     return "identical", path
                 cand = f"{stem}-{sha[:8]}{suffix}"
@@ -522,6 +723,11 @@ class ProjectorState:
         cur = self._db.execute("SELECT envelope_json FROM holds WHERE hold_id = ?", (hold_id,))
         row = cur.fetchone()
         return json.loads(row["envelope_json"]) if row else None
+
+    def hold_kind(self, hold_id: str) -> str | None:
+        cur = self._db.execute("SELECT kind FROM holds WHERE hold_id = ?", (hold_id,))
+        row = cur.fetchone()
+        return row["kind"] if row else None
 
     def resolve_hold(self, hold_id: str, resolution: dict[str, Any]) -> bool:
         with self._db:
@@ -626,12 +832,22 @@ class Projector:
         store_root: Path,
         tz: str,
         mapping_path: Path | None = None,
+        fetcher: Fetcher | None = None,
+        projects_base_url: str | None = None,
     ):
         self.state = state
         self.writer = writer
         self.store_root = store_root
         self.tz = tz
         self.mapping_path = mapping_path
+        self.fetcher: Fetcher = fetcher if fetcher is not None else UrllibFetcher(
+            float(_env("ARTIFACT_VAULT_FETCH_TIMEOUT_S", str(DEFAULT_FETCH_TIMEOUT_S)))
+        )
+        self.projects_base_url = (
+            projects_base_url
+            if projects_base_url is not None
+            else _env("ARTIFACT_VAULT_PROJECTS_BASE_URL", DEFAULT_PROJECTS_BASE_URL)
+        )
         self._mapping_stamp = self._stamp()
 
     def _stamp(self) -> tuple[int, int] | None:
@@ -688,12 +904,242 @@ class Projector:
         return report
 
     def handle(self, envelope: dict[str, Any]) -> dict[str, Any]:
-        """Project one artifact.created event. Returns a status dict.
+        """Project one artifact event (created or published). Returns a status dict.
 
-        Outcomes: projected | duplicate | ignored | held (durable, needs
-        operator mapping) | deadletter (malformed envelope, durable) |
-        error (transient: missing blob, store failure — nak/retry).
+        Outcomes: projected | duplicate | ignored | deferred (pointer-only
+        fact, nothing written) | held (durable, needs operator mapping or a
+        fetch-mismatch look) | deadletter (malformed envelope or unsafe path,
+        durable) | error (transient: missing blob, fetch failure — nak/retry).
         """
+        if envelope.get("type") == PUBLISHED_TYPE:
+            result, plan = self.prepare_published(envelope)
+            if result is not None:
+                return result
+            return self.commit_published(plan, self.fetch_published(plan))
+        return self._handle_created(envelope)
+
+    async def handle_async(self, envelope: dict[str, Any]) -> dict[str, Any]:
+        """handle(), but the published fetch phase runs in a worker thread.
+
+        Every sqlite/vault touch (prepare, commit) stays on the calling
+        (loop) thread; only the network reads, which touch no state, leave it.
+        """
+        if envelope.get("type") != PUBLISHED_TYPE:
+            return self.handle(envelope)
+        result, plan = self.prepare_published(envelope)
+        if result is not None:
+            return result
+        outcome = await asyncio.to_thread(self.fetch_published, plan)
+        return self.commit_published(plan, outcome)
+
+    # ── published input: fact-only fetch, verify, write ────────────────────
+
+    def _published_hold(self, kind: str, reason: str, event_id: str, envelope: dict[str, Any]) -> str:
+        return self.state.add_hold(kind=kind, reason=reason, event_id=event_id, envelope=envelope)
+
+    @staticmethod
+    def _unsafe_segment(segment: str) -> bool:
+        """The published safe-segment rule (NOT _SAFE_NAME_RE, which is the created
+        input's title rule): unsafe is empty, `.`/`..`, hidden (leading `.`), too
+        long, containing `/`, a backslash, or any control/format/surrogate/
+        private/unassigned character (unicodedata category C*, so `\\n` and
+        `\\x00` never slip through). `_static`, `_next`, spaces and non-ASCII
+        letters are fine: artifact-service publishes them."""
+        return (
+            not segment
+            or segment in (".", "..")
+            or segment.startswith(".")
+            or len(segment) > _MAX_SEGMENT_CHARS
+            or "/" in segment
+            or "\\" in segment
+            or any(unicodedata.category(ch).startswith("C") for ch in segment)
+        )
+
+    def prepare_published(
+        self, envelope: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, PublishedPlan | None]:
+        """Quick synchronous phase: (result, None) when the fact is settled
+        without a fetch, else (None, plan). Touches state (dedupe, holds), never
+        the network and never a vault file."""
+        self.refresh_mapping()
+        event_id = str(envelope.get("id"))
+        if self.state.seen(event_id):
+            return {"kind": "duplicate", "detail": "event already projected"}, None
+
+        try:
+            validate_envelope(envelope)
+        except (ContractViolation, Exception) as exc:  # noqa: BLE001
+            hold_id = self._published_hold(
+                "malformed", f"schema/invariant violation: {exc}", event_id, envelope
+            )
+            return {
+                "kind": "deadletter",
+                "hold_kind": "malformed",
+                "detail": f"malformed envelope dead-lettered ({hold_id[:8]}…): {exc}",
+            }, None
+
+        data = envelope.get("data") or {}
+        artifact = data.get("artifact") or {}
+        files = artifact.get("files") or []
+        slug = (data.get("project") or {}).get("slug")
+        if not isinstance(slug, str):
+            return {"kind": "error", "detail": "event has no project slug"}, None
+
+        # Pointer-only facts (a note, story 4.2): nothing fetched, nothing written, no row.
+        reasons = []
+        if artifact.get("host") != "minio-projects":
+            reasons.append(f"host {artifact.get('host')!r} is pointer-only")
+        if int(artifact.get("bytes_total") or 0) > MAX_FETCH_BYTES_TOTAL:
+            reasons.append("bytes_total over 64 MiB")
+        if any(item.get("sha256") is None for item in files):
+            reasons.append("a file has no sha256")
+        if reasons:
+            return {"kind": "deferred", "detail": "pointer-only fact, not fetched: " + "; ".join(reasons)}, None
+
+        if slug not in self.writer.mapping:
+            hold_id = self._published_hold(
+                "unmapped", f"slug {slug!r} has no explicit vault mapping", event_id, envelope
+            )
+            return {
+                "kind": "held",
+                "slug": slug,
+                "hold_kind": "unmapped",
+                "detail": (
+                    f"slug {slug!r} has no explicit vault mapping; held ({hold_id[:8]}…), "
+                    "never a guessed directory"
+                ),
+            }, None
+        missing = self.writer.project_dir_missing(slug)
+        if missing:
+            hold_id = self._published_hold("missing-target", missing, event_id, envelope)
+            log.warning("slug %r held: %s", slug, missing)
+            return {
+                "kind": "held",
+                "slug": slug,
+                "hold_kind": "missing-target",
+                "detail": (
+                    f"{missing}; held ({hold_id[:8]}…), never a recreated shadow "
+                    "directory — restore the dir or remap, then --hold-retry"
+                ),
+            }, None
+
+        name = str(artifact.get("name"))
+        paths = [str(item.get("path")) for item in files]
+        bad = [name] if self._unsafe_segment(name) else []
+        bad += [p for p in paths if any(self._unsafe_segment(seg) for seg in p.split("/"))]
+        if bad or not files:
+            reason = "unsafe or empty path in the fact: " + ", ".join(repr(b) for b in bad[:3]) if bad else "fact has no files"
+            hold_id = self._published_hold("unsafe-path", reason, event_id, envelope)
+            return {
+                "kind": "deadletter",
+                "hold_kind": "unsafe-path",
+                "detail": f"unsafe-path dead-lettered ({hold_id[:8]}…): {reason}",
+            }, None
+
+        url_date = artifact.get("url_date")
+        if isinstance(url_date, str) and _DATE_RE.match(url_date):
+            date_folder = url_date
+        else:
+            date_folder = event_date_folder(
+                str((data.get("origin") or {}).get("published_at") or envelope.get("time") or ""), self.tz
+            )
+        plan = PublishedPlan(
+            envelope=envelope,
+            event_id=event_id,
+            artifact_id=str(artifact.get("artifact_id")),
+            slug=slug,
+            name=name,
+            date_folder=date_folder,
+            manifest_sha256=str(artifact.get("manifest_sha256")),
+            files=[
+                PublishedFile(
+                    path=str(item["path"]),
+                    sha256=str(item["sha256"]),
+                    bytes=int(item["bytes"]),
+                    url=object_url(self.projects_base_url, slug, str(url_date or date_folder), name, str(item["path"])),
+                )
+                for item in files
+            ],
+        )
+        return None, plan
+
+    def fetch_published(self, plan: PublishedPlan) -> FetchOutcome:
+        """Fetch + verify every file. Pure with respect to state and the vault
+        (safe in a worker thread): nothing of the fact is written until ALL of
+        it matched the manifest's length and sha256."""
+        blobs: list[bytes] = []
+        for item in plan.files:
+            try:
+                blob = self.fetcher.fetch(item.url, item.bytes + 1)
+            except FetchError as exc:
+                return FetchOutcome(ok=False, permanent=exc.permanent, reason=f"{item.path}: {exc}")
+            if len(blob) != item.bytes:
+                return FetchOutcome(
+                    ok=False, permanent=True,
+                    reason=f"{item.path}: length {len(blob)}{'+' if len(blob) > item.bytes else ''} != declared {item.bytes}",
+                )
+            if sha256_bytes(blob) != item.sha256:
+                return FetchOutcome(ok=False, permanent=True, reason=f"{item.path}: sha256 differs from the fact")
+            blobs.append(blob)
+        return FetchOutcome(ok=True, blobs=blobs)
+
+    def commit_published(self, plan: PublishedPlan, outcome: FetchOutcome) -> dict[str, Any]:
+        """Synchronous phase: record a permanent mismatch as a hold, or write
+        every file (idempotent per file) and then record the one row."""
+        if not outcome.ok:
+            if outcome.permanent:
+                hold_id = self._published_hold("fetch-mismatch", outcome.reason, plan.event_id, plan.envelope)
+                log.warning("published %s held fetch-mismatch: %s", plan.event_id, outcome.reason)
+                return {
+                    "kind": "held",
+                    "slug": plan.slug,
+                    "hold_kind": "fetch-mismatch",
+                    "detail": f"{outcome.reason}; nothing written, held ({hold_id[:8]}…)",
+                }
+            return {"kind": "error", "detail": f"fetch failed (retry): {outcome.reason}"}
+
+        project_parts = Path(self.writer.mapping[plan.slug]).parts
+        folder = self.writer.project_dir_for(plan.slug) / plan.date_folder / plan.name
+        subst_from = len(project_parts) + 1  # the artifact folder is the first sibling-able component
+        counts: dict[str, int] = {}
+        folder_path: Path | None = None
+        for item, blob in zip(plan.files, outcome.blobs):
+            try:
+                write, actual = self.writer.write(
+                    path=folder.joinpath(*item.path.split("/")),
+                    data=blob,
+                    sha=item.sha256,
+                    subst_from=subst_from,
+                    subst_token=plan.manifest_sha256,
+                )
+            except MappingError as exc:
+                return {"kind": "error", "detail": f"vault write refused: {exc}"}
+            counts[write] = counts.get(write, 0) + 1
+            if folder_path is None:
+                folder_path = actual
+                for _ in item.path.split("/"):
+                    folder_path = folder_path.parent
+        assert folder_path is not None
+        self.state.record(
+            {
+                "event_id": plan.event_id,
+                "artifact_id": plan.artifact_id,
+                "revision": 1,
+                "project_slug": plan.slug,
+                "vault_path": str(folder_path),
+                "projected_at": _now(),
+            }
+        )
+        summary = ", ".join(f"{n} {k}" for k, n in sorted(counts.items()))
+        kind = "written" if counts.get("written") else ("kept-new" if counts.get("kept-new") else "identical")
+        return {
+            "kind": "projected",
+            "detail": f"{kind}: {len(plan.files)} files at {folder_path.relative_to(self.writer.root)} ({summary})",
+            "write": kind,
+        }
+
+    def _handle_created(self, envelope: dict[str, Any]) -> dict[str, Any]:
+        """Project one artifact.created event (the original input; behavior unchanged)."""
         self.refresh_mapping()
         if envelope.get("type") != ARTIFACT_TYPE:
             return {"kind": "ignored", "detail": f"foreign type {envelope.get('type')!r}"}
@@ -936,13 +1382,35 @@ class Projector:
             return {"applied": False, "detail": f"mapping write refused: {exc}"}
         return {"applied": True, "target": target, "created": made}
 
+    def settle_hold(self, hold_id: str, result: dict[str, Any], meta: dict[str, Any]) -> None:
+        """After re-handling a held envelope: resolve the original hold when the
+        fact projected, or when it moved to a DIFFERENT durable terminal state
+        (another hold kind, or a deadletter), so one fact never keeps two
+        unresolved holds and a mapped slug stops being rescheduled. A result
+        that lands in the same hold (same kind, same id) leaves it unresolved."""
+        if result["kind"] in ("projected", "duplicate"):
+            self.state.resolve_hold(hold_id, meta)
+            return
+        if result["kind"] not in ("held", "deadletter"):
+            return
+        new_kind = result.get("hold_kind")
+        if new_kind and new_kind != self.state.hold_kind(hold_id):
+            self.state.resolve_hold(hold_id, {"superseded_by": new_kind})
+
     def reproject_iter(self, slug: str, meta: dict[str, Any]):
         """Re-handle every unresolved resolvable hold of slug; yields each result."""
         for hold_id in self.state.held_for_slug(slug):
             envelope = self.state.hold_envelope(hold_id) or {}
             result = self.handle(envelope)
-            if result["kind"] in ("projected", "duplicate"):
-                self.state.resolve_hold(hold_id, meta)
+            self.settle_hold(hold_id, result, meta)
+            yield result
+
+    async def reproject_aiter(self, slug: str, meta: dict[str, Any]):
+        """reproject_iter for the event loop: a published hold's fetch runs in a thread."""
+        for hold_id in self.state.held_for_slug(slug):
+            envelope = self.state.hold_envelope(hold_id) or {}
+            result = await self.handle_async(envelope)
+            self.settle_hold(hold_id, result, meta)
             yield result
 
     @staticmethod
@@ -1017,6 +1485,8 @@ class Runtime:
         self.projector = projector
         self._nc: Any = None
         self._js: Any = None
+        self._subs: dict[str, Any] = {}  # input name -> pull subscription
+        self.once_idle_s = 4.0  # --once: idle this long on an input means its backlog is drained
         self._stop = asyncio.Event()
         # auto: decide + apply; advise: decide + record only; off: nothing.
         self.resolve_mode = resolve_mode
@@ -1043,12 +1513,14 @@ class Runtime:
     async def _reproject(self, slug: str, meta: dict[str, Any]) -> dict[str, int]:
         """Re-projection that yields to the loop (NATS acks, SIGTERM) every 20 holds."""
         results = []
-        for i, result in enumerate(self.projector.reproject_iter(slug, meta)):
+        i = 0
+        async for result in self.projector.reproject_aiter(slug, meta):
             results.append(result)
             if i % 20 == 19:
                 await asyncio.sleep(0)
                 if self._stop.is_set():
                     break  # resumable: the slug maps live, so the next start re-projects
+            i += 1
         return Projector._tally(results)
 
     async def _resolve(self, slug: str) -> None:
@@ -1108,7 +1580,15 @@ class Runtime:
         for slug in resolver.order_slugs(list(held), registry):
             self.schedule_resolution(slug)
 
-    async def connect(self, nats_url: str, durable: str, *, backfill: bool = False) -> None:
+    async def connect(
+        self,
+        nats_url: str,
+        durable: str,
+        *,
+        backfill: bool = False,
+        inputs: tuple[str, ...] = ALL_INPUTS,
+        published_durable: str = DEFAULT_PUBLISHED_DURABLE,
+    ) -> None:
         self._nc = await nats.connect(
             nats_url,
             name=f"bloodbank-{durable}",
@@ -1117,6 +1597,21 @@ class Runtime:
             reconnect_time_wait=2,
         )
         self._js = self._nc.jetstream()
+        if "created" in inputs:
+            self._subs["created"] = await self._subscribe(
+                PROJECTOR_SUBJECT, durable, backfill=backfill, ack_wait=30,
+                description="Project artifact vault projector",
+            )
+        if "published" in inputs:
+            # A fetch can take a while (several files, 30 s timeout each): a long ack_wait.
+            self._subs["published"] = await self._subscribe(
+                PUBLISHED_SUBJECT, published_durable, backfill=backfill, ack_wait=300,
+                description="Project artifact vault projector (published fact)",
+            )
+        if not self._subs:
+            raise ValueError(f"no enabled input among {ALL_INPUTS}")
+
+    async def _subscribe(self, subject: str, durable: str, *, backfill: bool, ack_wait: int, description: str) -> Any:
         try:
             await self._js.consumer_info(EVENTS_STREAM, durable)
             existing = True
@@ -1126,18 +1621,16 @@ class Runtime:
         if not existing:
             config = ConsumerConfig(
                 durable_name=durable,
-                description="Project artifact vault projector",
+                description=description,
                 deliver_policy=DeliverPolicy.ALL if backfill else DeliverPolicy.NEW,
                 ack_policy=AckPolicy.EXPLICIT,
-                ack_wait=30,
-                max_deliver=10,
-                filter_subject=PROJECTOR_SUBJECT,
+                ack_wait=ack_wait,
+                max_deliver=MAX_DELIVER,
+                filter_subject=subject,
                 max_waiting=1,
                 max_ack_pending=32,
             )
-        self._sub = await self._js.pull_subscribe(
-            PROJECTOR_SUBJECT, durable=durable, stream=EVENTS_STREAM, config=config
-        )
+        return await self._js.pull_subscribe(subject, durable=durable, stream=EVENTS_STREAM, config=config)
 
     async def _handle(self, msg: Msg) -> None:
         try:
@@ -1149,31 +1642,63 @@ class Runtime:
         if not isinstance(envelope, dict):
             await msg.ack()
             return
-        if msg.subject != PROJECTOR_SUBJECT or envelope.get("type") != ARTIFACT_TYPE:
+        pair = (msg.subject, envelope.get("type"))
+        if pair not in ((PROJECTOR_SUBJECT, ARTIFACT_TYPE), (PUBLISHED_SUBJECT, PUBLISHED_TYPE)):
             log.warning("subject/type mismatch on %s: %r; acking foreign", msg.subject, envelope.get("type"))
             await msg.ack()
             return
         try:
-            result = self.projector.handle(envelope)
+            if pair[1] == PUBLISHED_TYPE:
+                result = await self.projector.handle_async(envelope)
+            else:
+                result = self.projector.handle(envelope)
         except Exception as exc:  # noqa: BLE001 - per-message containment
             log.exception("projection crashed for %s; nak", envelope.get("id"))
-            await msg.nak(delay=5)
+            if pair[1] == PUBLISHED_TYPE:
+                await self._retry_published(msg, envelope, f"projection crashed: {type(exc).__name__}")
+            else:
+                await msg.nak(delay=5)
             return
         log.info("projection kind=%s :: %s", result["kind"], result["detail"])
         if result["kind"] == "held" and result.get("hold_kind") in RESOLVABLE_HOLDS:
             self.schedule_resolution(result["slug"])
-        # held (unmapped) and deadletter (malformed) are durable terminal
+        # held (unmapped, fetch-mismatch), deadletter (malformed, unsafe-path)
+        # and deferred (pointer-only fact) are durable or lossless terminal
         # states -> ack (their outcome is durably recorded in the holds
         # table with an explicit CLI). errors (missing blob, digest
-        # mismatch, transient store failure) nak for redelivery — they
+        # mismatch, transient store or fetch failure) nak for redelivery — they
         # survive idle periods and restarts; JetStream max_deliver stops
         # the rotation, but unlike a DLQ fantasy it does NOT move the
         # message anywhere: after exhaustion the operator reads --status
         # (nonzero exit) and --holds, which is why both exist.
         if result["kind"] == "error":
-            await msg.nak(delay=5)
+            if pair[1] == PUBLISHED_TYPE:
+                await self._retry_published(msg, envelope, str(result.get("detail")))
+            else:
+                await msg.nak(delay=5)
             return
         await msg.ack()
+
+    async def _retry_published(self, msg: Msg, envelope: dict[str, Any], detail: str) -> None:
+        """A published fact failed transiently: nak with exponential backoff
+        (5 s, 10 s, ... capped at 300 s, ~25 min over max_deliver). JetStream
+        drops a message after max_deliver without moving it anywhere, so the
+        LAST delivery records a durable, retryable `retry-exhausted` hold and
+        acks: the fact is never lost silently (`--status` goes red,
+        `--hold-retry` re-projects it)."""
+        try:
+            delivered = int(msg.metadata.num_delivered)
+        except Exception:  # noqa: BLE001 - no metadata: treat as the first delivery
+            delivered = 1
+        if delivered >= MAX_DELIVER:
+            hold_id = self.projector.state.add_hold(
+                kind="retry-exhausted", reason=detail, event_id=str(envelope.get("id")), envelope=envelope
+            )
+            log.error("published %s retry-exhausted after %d deliveries (hold %s): %s",
+                      envelope.get("id"), delivered, hold_id[:8], detail)
+            await msg.ack()
+            return
+        await msg.nak(delay=min(5 * 2 ** (delivered - 1), 300))
 
     async def run(self, *, once: bool = False) -> None:
         loop = asyncio.get_running_loop()
@@ -1184,25 +1709,39 @@ class Runtime:
             log.info("resolver mode=%s jev=%s", self.resolve_mode,
                      "key ok" if has_key else "NO KEY (deterministic matches only)")
         self.schedule_all_held()  # startup sweep: every slug already waiting
+        # One pump per input: a slow published fetch never stalls the created input.
+        await asyncio.gather(*(self._pump(name, sub, once) for name, sub in self._subs.items()))
+
+    async def _pump(self, name: str, sub: Any, once: bool) -> None:
         idle_since: float | None = None
         while not self._stop.is_set():
             try:
-                msgs = await self._sub.fetch(batch=8, timeout=2)
+                msgs = await sub.fetch(batch=8, timeout=2)
             except TimeoutError:
-                if once and idle_since is not None and (time.monotonic() - idle_since) >= 4:
-                    # --once: one full idle pass over the pending backlog, then exit.
+                if once and idle_since is not None and (time.monotonic() - idle_since) >= self.once_idle_s:
+                    # --once: one full idle pass over this input's pending backlog;
+                    # run() returns when every input's pump is idle.
                     return
                 idle_since = idle_since if idle_since is not None else time.monotonic()
                 continue
             except Exception as exc:  # noqa: BLE001
                 if self._stop.is_set():
                     break
-                log.warning("fetch failed: %s: %s", type(exc).__name__, exc)
+                log.warning("%s fetch failed: %s: %s", name, type(exc).__name__, exc)
                 await asyncio.sleep(2)
                 continue
             idle_since = None
             for msg in msgs:
                 await self._handle(msg)
+
+
+def parse_inputs(value: str) -> tuple[str, ...]:
+    """ARTIFACT_VAULT_INPUTS: a comma list drawn from ALL_INPUTS (default: both)."""
+    names = tuple(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
+    unknown = [n for n in names if n not in ALL_INPUTS]
+    if unknown or not names:
+        raise ValueError(f"ARTIFACT_VAULT_INPUTS must be a non-empty list of {ALL_INPUTS}, got {value!r}")
+    return names
 
 
 def _default_state_dir() -> Path:
@@ -1283,11 +1822,13 @@ async def amain(args: argparse.Namespace) -> int:
             return 0
         if args.hold_retry:
             # Re-project every missing-target hold whose project dir is back
-            # (restored, or remapped in the mapping file). Still-missing ones
-            # stay held; nothing is ever created at the project level.
+            # (restored, or remapped in the mapping file), and every published
+            # fetch-mismatch or retry-exhausted hold (it re-fetches: the object
+            # may be republished with the manifest's bytes, or MinIO is back). Still-missing ones stay held; nothing
+            # is ever created at the project level.
             retried = []
             for hold in state.holds():
-                if hold["kind"] != "missing-target":
+                if hold["kind"] not in ("missing-target", "fetch-mismatch", "retry-exhausted"):
                     continue
                 envelope = state.hold_envelope(hold["hold_id"]) or {}
                 held_slug = ((envelope.get("data") or {}).get("project") or {}).get("slug")
@@ -1296,8 +1837,7 @@ async def amain(args: argparse.Namespace) -> int:
                 if writer.project_dir_missing(held_slug):
                     continue
                 result = projector.handle(envelope)
-                if result["kind"] in ("projected", "duplicate"):
-                    state.resolve_hold(hold["hold_id"], {"retried_to": writer.mapping[held_slug]})
+                projector.settle_hold(hold["hold_id"], result, {"retried_to": writer.mapping[held_slug]})
                 retried.append({"hold_id": hold["hold_id"], "slug": held_slug, **result})
             print(json.dumps({"retried": retried}, indent=2))
             return 0
@@ -1327,18 +1867,39 @@ async def amain(args: argparse.Namespace) -> int:
                     "existing files never overwritten; deterministic -<sha8> suffix; actual path recorded",
                     "source/render digests+lengths verified pre-write; render ext from its own media type",
                     "dirfd+O_NOFOLLOW traversal; O_EXCL tmp + no-clobber hard link; dir fsync",
+                    "inputs: created (sidecar store bytes) and published (project.artifact.published fact), "
+                    "one durable each; ARTIFACT_VAULT_INPUTS=" + ",".join(ALL_INPUTS) + " by default",
+                    "published/minio-projects: every manifest file fetched by anonymous https GET, length+sha256 "
+                    "checked against the fact BEFORE anything is written; layout <project dir>/<url_date>/<name>/<path>",
+                    "published date folder = data.artifact.url_date, else origin.published_at in " + tz,
+                    "published sha/length mismatch or gone object (403/404/410) -> durable fetch-mismatch hold; "
+                    "timeout/5xx -> nak; unsafe path segment -> durable unsafe-path deadletter",
+                    "published pointer-only facts (r2-video, minio-share, over 64 MiB, a null sha256) -> deferred "
+                    "(acked, nothing fetched or written; pointer notes are story 4.2)",
+                    "file/folder name clash between the two inputs -> deterministic -<sha8> sibling, never overwritten",
                 ],
             }, indent=2))
             return 0
 
         nats_url = _env("ARTIFACT_VAULT_NATS_URL", "nats://127.0.0.1:4222")
         durable = _env("ARTIFACT_VAULT_DURABLE", "bloodbank-artifact-vault-projector")
+        published_durable = _env("ARTIFACT_VAULT_PUBLISHED_DURABLE", DEFAULT_PUBLISHED_DURABLE)
         backfill = _env("ARTIFACT_VAULT_BACKFILL", "") == "1"
+        try:
+            inputs = parse_inputs(_env("ARTIFACT_VAULT_INPUTS", ",".join(ALL_INPUTS)))
+        except ValueError as exc:
+            print(f"inputs error: {exc}", file=sys.stderr)
+            return 2
         for slug, reason in writer.missing_targets().items():
             log.warning("mapping %r: %s — its artifacts will be held", slug, reason)
         runtime = Runtime(projector, resolve_mode=_env("ARTIFACT_VAULT_RESOLVE", "auto"))
-        log.info("connecting %s durable=%s subject=%s", nats_url, durable, PROJECTOR_SUBJECT)
-        await runtime.connect(nats_url, durable, backfill=backfill)
+        log.info(
+            "connecting %s inputs=%s created=%s@%s published=%s@%s",
+            nats_url, ",".join(inputs), durable, PROJECTOR_SUBJECT, published_durable, PUBLISHED_SUBJECT,
+        )
+        await runtime.connect(
+            nats_url, durable, backfill=backfill, inputs=inputs, published_durable=published_durable
+        )
         log.info("subscribed; projecting")
         await runtime.run(once=args.once)
         return 0
@@ -1348,7 +1909,7 @@ async def amain(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Project bloodbank.project.artifact.created into the vault"
+        description="Project bloodbank.project.artifact.created and .published into the vault"
     )
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--plan", action="store_true")
