@@ -336,5 +336,40 @@
       },
       "published_at": "2026-12-04T16:00:00Z"
     }
+  },
+  "bloodbank.project.device.enrolled": {
+    "device_id": "res-schema-probe",
+    "device_name": "schema-probe",
+    "model": "SM-S948U",
+    "serial": "SCHEMAPROBE0",
+    "host": "linux",
+    "timestamp": "2026-12-05T12:00:00.000Z"
+  },
+  "bloodbank.project.device.verified": {
+    "device_id": "res-schema-probe",
+    "device_name": "schema-probe",
+    "timestamp": "2026-12-05T12:00:05.000Z",
+    "result": "failure",
+    "details": {
+      "model": "SM-S948U",
+      "manufacturer": "samsung",
+      "serial": null
+    },
+    "errors": [
+      "serial mismatch: expected SCHEMAPROBE0, detected none"
+    ]
+  },
+  "bloodbank.project.device.collision": {
+    "device_name": "schema-probe",
+    "timestamp": "2026-12-05T12:00:10.000Z",
+    "collisions": [
+      {
+        "type": "serial",
+        "value": "SCHEMAPROBE0",
+        "existing_device_id": "res-s26",
+        "existing_device_name": "s26",
+        "severity": "conflict"
+      }
+    ]
   }
 }

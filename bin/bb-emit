@@ -48,7 +48,7 @@ Lineage and ordering: causationid is always emitted (null unless --causation
 is given -- a root event). ordering_key is --ordering-key when given, else the
 narrowest §11.1 bucket the payload names: transcription:<id> when the data
 carries a transcription_id/id, project:<data.project.slug> for the project
-domain, line:<data.line> for messaging carrier texts (sms/mms/rcs/imessage),
+domain (device:<data.device_name> for project.device.*), line:<data.line> for messaging carrier texts (sms/mms/rcs/imessage),
 messaging:<platform>:<thread_id|notification_id> for messaging chat platforms,
 watch:<data.watch_id> for the watch domain,
 multiplexer:<data.multiplexer>:<data.session> for system.multiplexer.*,
@@ -257,6 +257,9 @@ def _derive_ordering_key(domain, entity, data, tid):
     """§11.1 bucket when the caller gave none: the narrowest one the payload names."""
     if tid:
         return f"transcription:{tid}"
+    # project.device.*: a device belongs to the hub's Registry, not one project; every fact about it orders on its name
+    if domain == "project" and entity == "device" and isinstance(data.get("device_name"), str) and data["device_name"].strip():
+        return f"device:{data['device_name'].strip()}"
     if domain == "project" and isinstance(data.get("project"), dict) and data["project"].get("slug"):
         return f"project:{data['project']['slug']}"
     # watch.target.*: every fact about one watched target orders together

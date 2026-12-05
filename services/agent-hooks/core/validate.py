@@ -289,6 +289,10 @@ def assert_type_shape(ce_type: str) -> tuple[str, str, str]:
         raise ContractViolation("unregistered project.app_launch action (§11.5)")
     if entity == "feedback" and action != "send":
         raise ContractViolation("review.feedback registers only the send command")
+    if entity == "device" and action not in PROJECT_DEVICE_ACTIONS:
+        raise ContractViolation(
+            f"unregistered project.device action {action!r} (registered: {sorted(PROJECT_DEVICE_ACTIONS)})"
+        )
     return domain, entity, action
 
 
@@ -303,10 +307,10 @@ def assert_banned_tokens(ce_type: str) -> None:
         )
 
 
-def assert_action_tense(action: str, kind: str) -> None:
+def assert_action_tense(action: str, kind: str, entity: str | None = None) -> None:
     """Assert §5: past-tense for kind=event, imperative for kind=command, mirror for kind=reply."""
     if kind == "event":
-        if action not in EVENT_ACTIONS:
+        if action not in EVENT_ACTIONS and (entity, action) not in EVENT_NOUN_ACTIONS:
             raise ContractViolation(
                 f"event action {action!r} not in past-tense allowlist (§8.1); "
                 f"events use past tense / past participle"
@@ -381,6 +385,17 @@ PROJECT_DEVICE_ENROLL_TYPE = "bloodbank.project.device.enroll"
 # Lifecycle facts for device enrollment (all events are narrow, no project object).
 PROJECT_DEVICE_ENROLL_ENROLLED_TYPE = "bloodbank.project.device.enrolled"
 PROJECT_DEVICE_ENROLL_VERIFIED_TYPE = "bloodbank.project.device.verified"
+PROJECT_DEVICE_COLLISION_TYPE = "bloodbank.project.device.collision"
+PROJECT_DEVICE_EVENT_TYPES = frozenset({
+    PROJECT_DEVICE_ENROLL_ENROLLED_TYPE,
+    PROJECT_DEVICE_ENROLL_VERIFIED_TYPE,
+    PROJECT_DEVICE_COLLISION_TYPE,
+})
+# project.device registers exactly these actions: the enroll command (and its reply) and the three facts.
+PROJECT_DEVICE_ACTIONS = frozenset({"enroll", "enrolled", "verified", "collision"})
+# `collision` is a noun, the one event action the past-tense rule (§8.1) lets through, and only for this
+# (entity, action) pair: mobile-deploy-hub emitted it before the contract existed.
+EVENT_NOUN_ACTIONS = frozenset({("device", "collision")})
 # Fixed namespace for artifact.published ids (contract, not configuration): the
 # publisher and the validator derive artifact_id and the envelope id from it.
 PROJECT_ARTIFACT_PUBLISHED_NAMESPACE = uuid.UUID("6f1b0c4e-3d2a-5b8e-9c71-a0b1c2d3e4f5")
@@ -1767,6 +1782,27 @@ def assert_watch_invariants(envelope: dict) -> None:
         )
 
 
+def assert_project_device_invariants(envelope: dict) -> None:
+    """project.device.enrolled / .verified / .collision (mobile-deploy-hub device enrollment).
+
+    A device belongs to the hub's Registry, not to one project, so these facts carry no project object and
+    no schema_version (the revision is schemaref .v1). The bucket is the device: ordering_key is
+    device:<data.device_name> (§11.1), the one field all three facts hold. No workstation path anywhere.
+    """
+    data = envelope.get("data")
+    if not isinstance(data, dict):
+        raise ContractViolation("project device event data must be an object")
+    name = data.get("device_name")
+    if not isinstance(name, str) or not name.strip():
+        raise ContractViolation("project device data.device_name must be a non-empty string")
+    if envelope.get("ordering_key") != f"device:{name}":
+        raise ContractViolation(
+            f"project device envelope.ordering_key must be 'device:{name}' (§11.1), "
+            f"got {envelope.get('ordering_key')!r}"
+        )
+    _project_refuse_paths_anywhere(data, "data")
+
+
 def assert_project_invariants(envelope: dict) -> None:
     """Enforce cross-field invariants for the project domain (§11.4).
 
@@ -1780,6 +1816,10 @@ def assert_project_invariants(envelope: dict) -> None:
 
     if envelope.get("type") == APP_LAUNCH_TYPE:
         assert_app_launch_invariants(envelope)
+        return
+
+    if envelope.get("type") in PROJECT_DEVICE_EVENT_TYPES:
+        assert_project_device_invariants(envelope)
         return
 
     if envelope.get("type") == PROJECT_ARTIFACT_CREATE_TYPE:
@@ -2143,7 +2183,7 @@ def assert_contract(envelope: dict) -> None:
     # §2 + §6-§9
     domain, entity, action = assert_type_shape(ce_type)
     assert_banned_tokens(ce_type)
-    assert_action_tense(action, kind)
+    assert_action_tense(action, kind, entity)
 
     # §4 kind value
     if kind not in {"event", "command", "reply"}:
@@ -2374,6 +2414,9 @@ __all__ = [
     "COMMAND_ACTIONS",
     "ContractViolation",
     "EVENT_ACTIONS",
+    "EVENT_NOUN_ACTIONS",
+    "PROJECT_DEVICE_ACTIONS",
+    "PROJECT_DEVICE_EVENT_TYPES",
     "ENTITY_DOMAINS",
     "GAME_ENTITY_ACTIONS",
     "APP_LAUNCH_TYPE",

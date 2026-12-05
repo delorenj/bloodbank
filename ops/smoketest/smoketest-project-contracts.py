@@ -363,5 +363,80 @@ class ProjectDeploymentContractTests(unittest.TestCase):
             self.assertIn("schema      yes", proc.stdout)
 
 
+DEVICE_TYPES = ("bloodbank.project.device.enrolled", "bloodbank.project.device.verified", "bloodbank.project.device.collision")
+
+
+def device_envelope(ce_type: str, **overrides) -> dict:
+    payload = copy.deepcopy(FIXTURES[ce_type])
+    env = build_envelope("internal", type=ce_type, subject=subject_for(ce_type, "event"),
+                         dataschema=f"apicurio://holyfields/{ce_type}/versions/1", schemaref=f"{ce_type}.v1",
+                         source="urn:33god:service:mobile-deploy-hub", producer="mobile-deploy-hub",
+                         service="mobile-deploy-hub", correlationid=str(uuid.uuid4()),
+                         actor={"type": "service", "agent_id": "bloodbank.service.mobile-deploy-hub"},
+                         ordering_key=f"device:{payload['device_name']}", data=payload)
+    env.update(overrides)
+    return env
+
+
+class ProjectDeviceContractTests(unittest.TestCase):
+    """mobile-deploy-hub device enrollment facts: no project object, bucket device:<device_name>."""
+
+    def test_all_three_facts_validate(self):
+        for ce_type in DEVICE_TYPES:
+            validate_envelope(device_envelope(ce_type))
+
+    def test_ordering_key_is_bound_to_the_device_name(self):
+        for ce_type in DEVICE_TYPES:
+            with self.assertRaises(failure_types, msg=ce_type):
+                validate_envelope(device_envelope(ce_type, ordering_key="device:other"))
+            with self.assertRaises(failure_types, msg=ce_type):
+                validate_envelope(device_envelope(ce_type, ordering_key="project:schema-probe"))
+
+    def test_collision_is_the_one_noun_action_and_only_for_device(self):
+        assert_contract(device_envelope("bloodbank.project.device.collision"))
+        env = device_envelope("bloodbank.project.device.collision", type="bloodbank.project.app_launch.collision")
+        with self.assertRaises(ContractViolation):
+            assert_contract(env)
+        env = device_envelope("bloodbank.project.device.enrolled", type="bloodbank.project.device.destroyed")
+        with self.assertRaises(ContractViolation):
+            assert_contract(env)
+
+    def test_unknown_fields_bad_names_and_paths_are_rejected(self):
+        for ce_type in DEVICE_TYPES:
+            env = device_envelope(ce_type)
+            env["data"]["pairing_code"] = "123456"
+            with self.assertRaises(failure_types, msg=ce_type):
+                validate_envelope(env)
+            env = device_envelope(ce_type)
+            env["data"].pop("timestamp")
+            with self.assertRaises(failure_types, msg=ce_type):
+                validate_envelope(env)
+        env = device_envelope("bloodbank.project.device.enrolled")
+        env["data"]["host"] = "/home/someone/phones"
+        with self.assertRaises(failure_types):
+            validate_envelope(env)
+        env = device_envelope("bloodbank.project.device.verified")
+        env["data"]["result"] = "maybe"
+        with self.assertRaises(failure_types):
+            validate_envelope(env)
+        env = device_envelope("bloodbank.project.device.collision")
+        env["data"]["collisions"] = []
+        with self.assertRaises(failure_types):
+            validate_envelope(env)
+
+    def test_bb_emit_check_accepts_the_fixture_and_derives_the_device_bucket(self):
+        for ce_type in DEVICE_TYPES:
+            proc = subprocess.run(
+                [sys.executable, str(BB_EMIT), "--check", "--type", ce_type,
+                 "--source", "urn:33god:service:mobile-deploy-hub", "--producer", "mobile-deploy-hub",
+                 "--service", "mobile-deploy-hub"],
+                input=json.dumps(FIXTURES[ce_type]), capture_output=True, text=True, cwd=str(ROOT),
+                env={**os.environ, "BLOODBANK_SCHEMAS_DIR": str(ROOT / "schemas")},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("ordering_key  device:schema-probe", proc.stdout)
+            self.assertIn("schema      yes", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/project/device.verified.json",
+  "title": "Project Device Verified Event",
+  "description": "The identity of an enrolled device was read back over adb (read-only: ro.product.model, ro.product.manufacturer, ro.serialno) and compared with what was enrolled. result says how it went; errors name each mismatch in one short line. See bloodbank/docs/event-naming.md (project).",
+  "$comment": "Hygiene inherited from the project domain: no credentials, no stderr dumps, no absolute filesystem paths in data. Unlike the other project facts a device event names no project: the device belongs to the hub's Registry, not to one app, so data carries no project object and no schema_version; the bucket is the device (ordering_key device:<data.device_name>, \u00a711.1) and the schema revision rides schemaref (.v1).",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../../_common/cloudevent_base.v1.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "bloodbank.project.device.verified"
+    },
+    "kind": {
+      "const": "event"
+    },
+    "domain": {
+      "const": "project"
+    },
+    "ordering_key": {
+      "type": "string",
+      "pattern": "^device:[A-Za-z0-9_-]{1,64}$",
+      "description": "\u00a711.1 bucket device:<device_name>, the same value as 'device:' + data.device_name. Every fact about one device orders together."
+    },
+    "data": {
+      "type": "object",
+      "description": "Payload for bloodbank.project.device.verified.",
+      "additionalProperties": false,
+      "properties": {
+        "device_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "The device's Registry resource id (mobile-deploy-hub), e.g. res-pixel-lab."
+        },
+        "device_name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The Registry name of the device, as mobile-deploy-hub validates it (letters, digits, underscore, hyphen; at most 64). It is the bucket key: ordering_key is device:<device_name>."
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the hub built the fact (UTC)."
+        },
+        "result": {
+          "type": "string",
+          "enum": [
+            "success",
+            "failure",
+            "warning"
+          ],
+          "description": "success: identity matched; failure: a mismatch or the read failed; warning: matched with a caveat."
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "What the device itself reported; a property the device did not report is null. Empty when the read failed or no serial was given.",
+          "properties": {
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "manufacturer": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "serial": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            }
+          }
+        },
+        "errors": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "description": "One short line per failed check; empty on success. No stderr dumps."
+        }
+      },
+      "required": [
+        "device_id",
+        "device_name",
+        "timestamp",
+        "result"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "kind",
+    "domain",
+    "ordering_key",
+    "data"
+  ]
+}

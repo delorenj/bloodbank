@@ -443,7 +443,7 @@ Segment 4 of `type` MUST be one of:
 | `implementation`   | `game`                   | Candidate: `started` once per canonical new-game implementation, not per retry, reservation or revision. |
 | `pack`             | `game`                   | Candidate: `released`, one exact immutable pack/version/hash actually playable on verified channels, not upload/registration/deploy. |
 | `app_launch`     | `project`                | Candidate: `recorded`, first actual native app startup per persisted installation + native bundle/version/final iOS build (§11.5). |
-| `device`         | `project`                | Device enrollment and management: enrollment commands and lifecycle facts. |
+| `device`         | `project`                | One Android phone in mobile-deploy-hub's device Registry (test target): the `enroll` command, and the facts `enrolled` (the Registry accepted the add), `verified` (its identity was read back over adb and compared) and `collision` (its serial, udid or model clashed with a device already enrolled). `data.device_name` is the bucket key. |
 | `concept_pool`     | `game`                   | Candidate: `breached` projects an existing complete low-water episode; never a competing threshold evaluator. |
 | `item`             | `game`                   | Candidate: `created` once per new ready Thing landed in content main; registry status remains explicit and separate. |
 
@@ -486,6 +486,8 @@ covers every inbound human message, texts included.
 `closed`, `spawned`, `exited`, `checked_out`, `requested`, `invoked`,
 `recorded`, `triaged`, `updated`, `reached`, `resolved`, `detected`,
 `flagged`, `routed`, `breached`, `observed`, `clocked_in`, `clocked_out`, `enrolled`, `verified`,
+`collision` (the one noun here, registered for `project.device` alone: `project.device.collision`,
+an enrollment clashed with an enrolled device; the validator refuses it for any other entity),
 `delegated`, `raised`, `released`, `expired`, `skipped`, `notified`,
 `revoked` (`billing.rule.revoked`: a rule was revoked; the rule's recording stays), `issued` (`billing.invoice.issued`: a statement was frozen on the ledger), `delivered` (`billing.invoice.delivered`: an issued statement was raised on a delivery rail),
 `fired` (`cron.tick.fired`: the UTC minute heartbeat every candybar schedule keys off),
@@ -665,6 +667,7 @@ tick:<tick_id>                   # cron: the minute heartbeat itself (tick_id = 
 candybar:<candybar_id>           # cron: every lifecycle fact of one registered candybar, its steward tasks included
 watch:<watch_id>                 # watch: every detection and routing outcome of one watched target
 project:<project_slug>           # project: one bucket per pjangler project; activity audiences and deployments share it
+device:<device_name>             # project.device.*: every enrollment fact of one device in mobile-deploy-hub's Registry (a device belongs to the hub, not to one project)
 call:<call_id>                   # telephony: every event of one phone call, recording and transcript included
 line:<line>                      # messaging carrier texts (sms/mms/rcs/imessage) on one line ("cell", "imessage" or a Telnyx E.164)
 messaging:<platform>:<thread_id> # messaging: one platform-native thread; a threadless notified alert uses its notification_id
@@ -782,6 +785,19 @@ rule (`ordering_key == "project:" + data.project.slug`), `data.schema_version ==
 and the path hygiene above; `assert_project_invariants` skips the window,
 token and audience rules for them. `data.summary` is the one line a
 notification shows.
+
+`bloodbank.project.device.enrolled` / `.verified` / `.collision` (mobile-deploy-hub
+device enrollment, MOBI-8) name no project: a device belongs to the hub's Registry.
+They carry no `data.project` and no `data.schema_version` (the revision is `schemaref`
+`.v1`), and `assert_project_device_invariants` binds the bucket instead:
+`ordering_key == "device:" + data.device_name`, which `bb-emit` derives by itself, plus
+the path hygiene above. `data` is `additionalProperties: false`: `enrolled` carries
+`device_id`, `device_name`, `host`, `timestamp` and, when known, `model`, `serial`,
+`udid`; `verified` carries `device_id`, `device_name`, `timestamp`, `result`
+(`success|failure|warning`), `details` (what the phone reported) and `errors`;
+`collision` carries `device_name`, `timestamp` and `collisions[]` (`type`
+`serial|udid|model`, `value`, `existing_device_id`, `existing_device_name`,
+`severity`). Never a pairing code, credential or stderr dump.
 
 `bloodbank.project.artifact.created` (LEGACY since story 5.2: no producer emits it; the
 artifact-sidecar sends an `artifact.create` command, 11.4.1; the schema and validator

@@ -115,7 +115,9 @@ def minimal_envelope(ce_type: str, kind: str) -> dict:
         entry = fixtures[ce_type]
         payload = entry["internal"] if "internal" in entry else entry
         env["data"] = payload
-        env["ordering_key"] = f"project:{payload['project']['slug']}"
+        # A device fact belongs to the hub's Registry, not to a project: its bucket is the device.
+        env["ordering_key"] = (f"device:{payload['device_name']}" if ce_type.startswith("bloodbank.project.device.")
+                               else f"project:{payload['project']['slug']}")
         if "generator" in payload:
             env["correlationid"] = payload["generator"]["run_id"]
         if ce_type == "bloodbank.project.artifact.created":
