@@ -28,16 +28,9 @@ if ! git rebase origin/main >/dev/null 2>&1; then
   done
 fi
 
-verify_rc=0
-python3 - <<'PY' > /tmp/bmad-loop-verify-cmds.$$ || exit 5
-import tomllib; print("\n".join(tomllib.load(open(".bmad-loop/policy.toml","rb"))["verify"]["commands"]))
-PY
-while IFS= read -r c; do
-  (eval "$c") > /tmp/bmad-loop-verify.out 2>&1; r=$?
-  echo "verify rc=$r :: ${c:0:80} :: $(tail -1 /tmp/bmad-loop-verify.out)"
-  [ $r = 0 ] || verify_rc=1
-done < /tmp/bmad-loop-verify-cmds.$$
-rm -f /tmp/bmad-loop-verify-cmds.$$
+# The whole [verify] gate, each command on </dev/null; it prints "verify ran N of M" and fails a partial
+# gate (epic 5 reported verify_rc=0 after 8 of 12). Started by path, so the copy this landing pulled runs.
+"$DST/ops/bmad-loop-verify.sh" "$DST" </dev/null; verify_rc=$?
 
 # Always land it (solo shop: a red gate is fixed forward, never left on one disk).
 git push -q origin HEAD:main && echo "pushed $(git log --oneline -1)"
