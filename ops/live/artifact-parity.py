@@ -7,15 +7,19 @@ dedupe state and Prometheus textfile.
 
 Legs (each answers "is everything that exists also on the bus / downstream?"):
 
-  published  MinIO `projects` (<project>/<YYYY-MM-DD>/<name>/), MinIO `share`
-             (<token>/<name>/) and R2 videos, against Candystore
-             bloodbank.project.artifact.published events keyed
-             (host, project, url_date, name); share keyed (name, share_token_sha256);
-             R2 keyed by name. Window --window-days (default 30). Index hubs
-             (<project>/index-*.html) and the legacy <project>/<uuid>/ layout are
-             not artifacts and are ignored (other layouts are counted in the leg detail).
-             A key that has an event but whose objects are newer than that event by more
-             than --republish-slack-minutes is a missed republish (id suffix #republished).
+  published  cutover audit (story 5.6): since the 5.5 lock (--cutover-file, default
+             ops/live/artifact-lock-cutover.json) the service is the only writer, so every storage
+             location whose newest object is newer than the cutover must be known to the service
+             sqlite (--service-db, mode=ro: `location` + `ledger`). Listings: MinIO `projects`
+             (<project>/<date>/<name>/), `share` (<token>/<name>/), `artifact-private`
+             (<slug>/<name>/, listed with the vault projector's read-only item through an
+             ephemeral MC_HOST_ env, never a file or argv) and R2 videos. Classes: `direct_write`
+             (no location row, or no ledger row for its artifact), `write_after_ledger` (objects
+             newer than the artifact's last ledger update by more than --republish-slack-minutes;
+             id suffix #after-ledger), `present_after_delete` (tombstoned but objects remain;
+             #after-delete). Hubs, hidden and legacy <project>/<uuid>/ layouts are ignored;
+             pre-cutover locations and non-standard layouts are only counted in the detail.
+             Candystore is not consulted here: facts are the `command` leg's job.
   sidecar    artifact-sidecar captures against the artifact.create commands it sent (story 5.2):
              unresolved holds; commands awaiting a terminal reply (`sidecar-command:<id>`, pending
              or exhausted); commands the service rejected (`sidecar-rejected:<id>`); captures with
@@ -52,6 +56,17 @@ Outputs: human summary, --json (full report; the missing keys are capped at
 last-report.json, and a Prometheus textfile for node-exporter's textfile collector:
   artifact_parity_missing{leg}  artifact_parity_expected{leg}
   artifact_hold_oldest_age_seconds{stage}  (plus _count, _pending, leg_up, last_run)
+  artifact_parity_zero_streak_days  artifact_parity_leg_zero_streak_days{leg}
+  artifact_parity_zero_streak_resets_total  (the zero streak, see below)
+  artifact_parity_last_full_run_timestamp_seconds  (only once a full run has written the streak)
+
+Zero streak (<state-dir>/streak.json): updated only by a run that covers every leg and writes state.
+A leg's streak starts at its first clean run, resets on a miss, and is cleared when the leg stays
+unreadable longer than --streak-max-gap-hours (a blind leg is not a clean leg). A gap longer than that
+between two full runs clears every leg (reset reason "gap"), and a streak file that exists but cannot be
+read restarts the streak as a reset ("state-unreadable"). The overall streak is the latest leg start when
+every leg has one. ops/live/live-gate.py reads it to flip the Atlas
+record to `live` after 7 clean days. --alert also sends ONE ntfy per reset of a running streak.
 
 --alert sends ONE ntfy summary (via ntfy-alert) when NEW misses appear since the last
 alert (per-id dedupe in the state file; a first run is a single summary, never one
@@ -79,6 +94,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -90,6 +106,12 @@ METRICS_FILE = HOME / ".local/state/node-exporter-textfile/artifact-parity.prom"
 VIDEO_PY = HOME / ".agents/skills/artifacts/scripts/video.py"
 SERVICE_DB = HOME / ".local/state/artifact-service/state.sqlite3"
 NTFY_ALERT = HOME / ".local/bin/ntfy-alert"
+CUTOVER_FILE = Path(__file__).resolve().parent / "artifact-lock-cutover.json"
+# The vault projector's read-only item for artifact-private ("MinIO private reader"), by UUID; same item the
+# projector's env.op reads. Used only to list the bucket for the published audit.
+PRIVATE_OP_ITEM = "2azj69rbv4w5e46jk5vaz8e4s2"
+PRIVATE_ALIAS = "parityprivate"
+PRIVATE_ENDPOINT = "https://s3.delo.sh"
 # Non-final ledger rows nobody can resolve (a retryable `failed` whose blob is gone for good), by command_id,
 # each with the reason. Tracked in git so an acknowledgment is reviewed, never an invisible local file.
 ACKNOWLEDGED = Path(__file__).resolve().parent / "parity-acknowledged.json"
@@ -167,16 +189,48 @@ def fmt_age(seconds: int | None) -> str:
 class Sources:
     """Every read the reconciler does. Tests replace this class; nothing else shells out."""
 
+    def private_env(self) -> tuple[dict, list[str]]:
+        """Child env with an ephemeral MC_HOST_<alias> for the private host's read-only item (the vault
+        projector's), plus the secret strings to scrub from any message. Never written to a file or argv."""
+        item = os.environ.get("ARTIFACT_PARITY_PRIVATE_OP_ITEM", PRIVATE_OP_ITEM)
+        op = os.environ.get("ARTIFACT_PARITY_OP") or shutil.which("op") or str(HOME / ".local/bin/op")
+        values = []
+        for field in ("username", "credential"):
+            try:
+                proc = subprocess.run([op, "read", f"op://DeLoSecrets/{item}/{field}"],
+                                      capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                proc = None
+            value = proc.stdout.strip() if proc is not None and proc.returncode == 0 else ""
+            if not value:
+                raise SourceError(f"artifact-private listing credentials unavailable (vault item {item})")
+            values.append(value)
+        user, secret = values
+        quote = lambda v: urllib.parse.quote(v, safe="")  # noqa: E731
+        env = dict(os.environ)
+        scheme, host = PRIVATE_ENDPOINT.split("://", 1)
+        env[f"MC_HOST_{PRIVATE_ALIAS}"] = f"{scheme}://{quote(user)}:{quote(secret)}@{host}"
+        return env, [user, secret, quote(user), quote(secret)]
+
     def mc_list(self, bucket: str) -> list[dict]:
-        alias = os.environ.get("ARTIFACTS_MC_ALIAS", "artifacts")
         mc = os.environ.get("ARTIFACT_PARITY_MC") or shutil.which("mc") or "/usr/local/bin/mc"
+        env, scrub = None, []
+        if bucket == "artifact-private":  # not readable by the agent alias; list it with the read-only item
+            alias = PRIVATE_ALIAS
+            env, scrub = self.private_env()
+        else:
+            alias = os.environ.get("ARTIFACTS_MC_ALIAS", "artifacts")
         try:
             proc = subprocess.run([mc, "ls", "--json", "--recursive", f"{alias}/{bucket}/"],
-                                  capture_output=True, text=True, timeout=180)
+                                  capture_output=True, text=True, timeout=180, env=env)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise SourceError(f"mc ls {bucket}: {exc}") from exc
         if proc.returncode != 0:
-            raise SourceError(f"mc ls {bucket} exited {proc.returncode}: {proc.stderr.strip()[:200]}")
+            err = proc.stderr.strip()
+            for secret in scrub:  # scrub the whole text first: a secret straddling the cut must not leak its head
+                err = err.replace(secret, "***")
+            err = err[:200]
+            raise SourceError(f"mc ls {bucket} exited {proc.returncode}: {err}")
         rows = []
         for line in proc.stdout.splitlines():
             try:
@@ -321,8 +375,9 @@ def sql_str(value: str) -> str:
 
 # ----------------------------------------------------------------------------- leg: published
 
-def minio_artifacts(rows: list[dict]) -> dict:
-    """projects bucket rows -> {(project, date, name): {newest, oldest, files, bytes}}."""
+def minio_artifacts(rows: list[dict], bad: Counter | None = None) -> dict:
+    """projects bucket rows -> {(project, date, name): {newest, oldest, files, bytes}}.
+    `bad` counts the rows skipped for a missing or unparseable mtime."""
     out: dict = {}
     for row in rows:
         parts = row["key"].split("/")
@@ -332,6 +387,8 @@ def minio_artifacts(rows: list[dict]) -> dict:
             continue
         mtime = parse_ts(row.get("mtime"))
         if mtime is None:
+            if bad is not None:
+                bad["minio-projects"] += 1
             continue
         key = (parts[0], parts[1], parts[2])
         ent = out.setdefault(key, {"newest": mtime, "oldest": mtime, "files": 0, "bytes": 0})
@@ -341,7 +398,7 @@ def minio_artifacts(rows: list[dict]) -> dict:
     return out
 
 
-def nonstandard_recent(rows: list[dict], cutoff: dt.datetime) -> dict:
+def nonstandard_recent(rows: list[dict], cutoff: dt.datetime, bad: Counter | None = None) -> dict:
     """Recent objects in the projects bucket that sit outside <project>/<date>/<name>/ (and are not hubs).
 
     Another writer (pjangler evidence, pre-date layouts) bypasses publish.py, so no published event can
@@ -352,20 +409,40 @@ def nonstandard_recent(rows: list[dict], cutoff: dt.datetime) -> dict:
         if parts[-1].startswith("index-") or (len(parts) >= 4 and DATE_RE.match(parts[1])):
             continue
         mtime = parse_ts(row.get("mtime"))
-        if mtime is not None and mtime >= cutoff:
+        if mtime is None:
+            if bad is not None:
+                bad["minio-projects"] += 1
+        elif mtime >= cutoff:
             out["/".join(parts[:2])] += 1
     return dict(out)
 
 
-def share_artifacts(rows: list[dict]) -> dict:
-    """share bucket rows -> {(name, sha256(token)): {...}}; the token itself is never reported."""
+def _count_stray(row: dict, cutoff: dt.datetime | None, bad: Counter | None, stray: Counter | None, host: str,
+                 bucket: str) -> None:
+    """A key outside the bucket's layout: counted in `stray` when newer than the cutover, in `bad` when its
+    mtime cannot be read (then nobody can say whether it is newer)."""
+    mtime = parse_ts(row.get("mtime"))
+    if mtime is None:
+        if bad is not None:
+            bad[host] += 1
+    elif stray is not None and cutoff is not None and mtime > cutoff:
+        stray[bucket] += 1
+
+
+def share_artifacts(rows: list[dict], bad: Counter | None = None, cutoff: dt.datetime | None = None,
+                    stray: Counter | None = None) -> dict:
+    """share bucket rows -> {(name, sha256(token)): {...}}; the token itself is never reported.
+    Keys at another depth (or without a token) are counted in `stray` when newer than `cutoff`."""
     out: dict = {}
     for row in rows:
         parts = row["key"].split("/")
         if len(parts) < 3 or not TOKEN_RE.match(parts[0]):
+            _count_stray(row, cutoff, bad, stray, "minio-share", "share")
             continue
         mtime = parse_ts(row.get("mtime"))
         if mtime is None:
+            if bad is not None:
+                bad["minio-share"] += 1
             continue
         key = (parts[1], hashlib.sha256(parts[0].encode()).hexdigest())
         ent = out.setdefault(key, {"newest": mtime, "files": 0})
@@ -374,89 +451,129 @@ def share_artifacts(rows: list[dict]) -> dict:
     return out
 
 
-def leg_published(src: Sources, now: dt.datetime, a) -> dict:
-    leg = new_leg("published")
-    cutoff = now - dt.timedelta(days=a.window_days)
-    grace = now - dt.timedelta(minutes=a.grace_minutes)
+def private_artifacts(rows: list[dict], bad: Counter | None = None, cutoff: dt.datetime | None = None,
+                      stray: Counter | None = None) -> dict:
+    """artifact-private rows -> {(slug, name): {newest, files}} (layout `<slug>/<name>/...`, hidden names skipped).
+    Keys at a shallower depth are counted in `stray` when newer than `cutoff`."""
+    out: dict = {}
+    for row in rows:
+        parts = row["key"].split("/")
+        if parts[0].startswith(".") or (len(parts) > 1 and parts[1].startswith(".")):
+            continue
+        if len(parts) < 3:
+            _count_stray(row, cutoff, bad, stray, "minio-private", "private")
+            continue
+        mtime = parse_ts(row.get("mtime"))
+        if mtime is None:
+            if bad is not None:
+                bad["minio-private"] += 1
+            continue
+        ent = out.setdefault((parts[0], parts[1]), {"newest": mtime, "files": 0})
+        ent["newest"] = max(ent["newest"], mtime)
+        ent["files"] += 1
+    return out
+
+
+def load_cutover(path: Path) -> dt.datetime:
+    """`cutover_utc` of the lock record (ops/live/artifact-lock-cutover.json). Unreadable is an error, never a pass."""
     try:
+        doc = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise SourceError(f"cutover file {path} unreadable: {exc}") from exc
+    when = parse_ts(doc.get("cutover_utc")) if isinstance(doc, dict) else None
+    if when is None:
+        raise SourceError(f"cutover file {path}: no parseable cutover_utc")
+    return when
+
+
+def read_service_locations(src: Sources, path: Path) -> tuple[dict, dict]:
+    """({location: (artifact_id, deleted)}, {artifact_id: newest ledger updated_at or None}) from the service
+    sqlite (mode=ro). An artifact whose ledger times are all unparseable maps to None."""
+    with contextlib.closing(src.sqlite_ro(path)) as conn:
+        locations = {r[0]: (r[1], bool(r[2])) for r in conn.execute("select location, artifact_id, deleted from location")}
+        ledger: dict = {}
+        for artifact_id, updated_at in conn.execute("select artifact_id, updated_at from ledger where artifact_id is not null"):
+            when = parse_ts(updated_at)  # max in Python: SQL max() on text is only right for one timestamp format
+            prev = ledger.get(artifact_id)
+            ledger[artifact_id] = when if prev is None else (prev if when is None else max(prev, when))
+    return locations, ledger
+
+
+def leg_published(src: Sources, now: dt.datetime, a) -> dict:
+    """Cutover audit (story 5.6): since the 5.5 lock the service is the only writer, so a storage location
+    whose newest object is newer than the cutover must have a service `location` row backed by a ledger row
+    (written in the same transaction as the objects it describes). Candystore facts are the `command` leg's job."""
+    leg = new_leg("published")
+    grace = now - dt.timedelta(minutes=a.grace_minutes)
+    slack = dt.timedelta(minutes=a.republish_slack_minutes)
+    try:
+        cutover = load_cutover(a.cutover_file)
         project_rows = src.mc_list("projects")
-        projects = minio_artifacts(project_rows)
-        nonstandard = nonstandard_recent(project_rows, cutoff)
-        share = share_artifacts(src.mc_list("share"))
+        bad_mtime: Counter = Counter()
+        projects = minio_artifacts(project_rows, bad_mtime)
+        nonstandard = nonstandard_recent(project_rows, cutover, bad_mtime)
+        stray: Counter = Counter()
+        share = share_artifacts(src.mc_list("share"), bad_mtime, cutover, stray)
+        private = private_artifacts(src.mc_list("artifact-private"), bad_mtime, cutover, stray)
         videos = src.r2_videos()
-        since = (now - dt.timedelta(days=a.window_days * 2 + 7)).isoformat()
-        events = src.psql_rows(
-            "select row_to_json(t) from (select data->'artifact'->>'host' as host, "
-            "data->'project'->>'slug' as project, data->'artifact'->>'url_date' as url_date, "
-            "data->'artifact'->>'name' as name, data->'artifact'->>'share_token_sha256' as share_sha, "
-            f"time from events where type = {sql_str(PUBLISHED_TYPE)} and time > {sql_str(since)}) t")
-    except SourceError as exc:
+        locations, last_ledger = read_service_locations(src, a.service_db)
+    except (SourceError, sqlite3.Error) as exc:
         return errored("published", exc)
 
-    # key -> latest event time; presence in the dict is the "an event exists" test.
-    seen_projects, seen_share, seen_r2 = {}, {}, {}
-
-    def note(table: dict, key, ev) -> None:
-        t, old = parse_ts(ev.get("time")), table.get(key)
-        table[key] = t if old is None else (old if t is None else max(old, t))
-
-    for ev in events:
-        host = ev.get("host")
-        if host == "minio-share":
-            note(seen_share, (ev.get("name"), ev.get("share_sha")), ev)
-        elif host == "r2-video":
-            note(seen_r2, ev.get("name"), ev)
-        elif host == "minio-private":
-            continue  # story 5.1: no storage listing here sees artifact-private; story 5.6 audits it on commands
-        else:
-            note(seen_projects, (ev.get("project"), ev.get("url_date") or "", ev.get("name")), ev)
-    slack = dt.timedelta(minutes=a.republish_slack_minutes)
-
-    expected: list[tuple[str, str, dt.datetime, dict]] = []  # (host, id, newest, ctx)
+    found: list[tuple[str, str, str, dt.datetime, dict]] = []  # (host, service location key, id, newest, ctx)
     for (project, date, name), ent in projects.items():
-        if ent["newest"] >= cutoff:
-            expected.append(("minio-projects", f"minio-projects:{project}/{date}/{name}", ent["newest"],
-                             {"project": project, "url_date": date, "name": name, "files": ent["files"]}))
+        found.append(("minio-projects", f"minio-projects|{project}|{date}|{name}",
+                      f"minio-projects:{project}/{date}/{name}", ent["newest"],
+                      {"project": project, "url_date": date, "name": name, "files": ent["files"]}))
     for (name, sha), ent in share.items():
-        if ent["newest"] >= cutoff:
-            expected.append(("minio-share", f"minio-share:{name}@{sha[:12]}", ent["newest"],
-                             {"name": name, "share_token_sha256": sha[:12] + "..."}))
+        found.append(("minio-share", f"minio-share|{sha}|{name}", f"minio-share:{name}@{sha[:12]}", ent["newest"],
+                      {"name": name, "share_token_sha256": sha[:12] + "...", "files": ent["files"]}))
+    for (slug, name), ent in private.items():
+        found.append(("minio-private", f"minio-private|{slug}||{name}", f"minio-private:{slug}/{name}", ent["newest"],
+                      {"project": slug, "name": name, "files": ent["files"]}))
     for vid in videos:
         updated, name = parse_ts(vid.get("updated")), vid.get("name")
-        if name and updated and updated >= cutoff:
-            expected.append(("r2-video", f"r2-video:{name}", updated,
-                             {"name": name, "kind": vid.get("kind", "video")}))
+        if name and not updated:
+            bad_mtime["r2-video"] += 1
+        if name and updated:
+            found.append(("r2-video", f"r2-video|{name}", f"r2-video:{name}", updated,
+                          {"name": name, "kind": vid.get("kind", "video")}))
 
-    misses, pending, by_host, expected_by_host = [], 0, Counter(), Counter()
-    for host, mid, newest, ctx in expected:
+    misses, pending, pre_cutover = [], 0, 0
+    by_host, expected_by_host, by_class = Counter(), Counter(), Counter()
+    for host, loc_key, mid, newest, ctx in found:
+        if newest <= cutover:
+            pre_cutover += 1
+            continue
         expected_by_host[host] += 1
-        if host == "minio-projects":
-            ekey, table = (ctx["project"], ctx["url_date"], ctx["name"]), seen_projects
-        elif host == "minio-share":
-            sha = next(k[1] for k in share if k[0] == ctx["name"] and k[1].startswith(ctx["share_token_sha256"][:12]))
-            ekey, table = (ctx["name"], sha), seen_share
-        else:
-            ekey, table = ctx["name"], seen_r2
-        republished = False
-        if ekey in table:
-            last_event = table[ekey]
-            # An event exists. A republish keeps the (host, project, date, name) key, so only the clock can
-            # tell: objects written well after the newest event for that key mean a republish never reached
-            # the bus (the event is emitted after the upload, so it is never older than the objects).
-            if last_event is None or newest <= last_event + slack:
-                continue  # unknown event time: cannot tell a republish, trust the match
-            republished = True
         if newest > grace:
             pending += 1
             continue
+        row = locations.get(loc_key)
+        if row is None or row[0] not in last_ledger:
+            cls, suffix = "direct_write", ""
+        elif row[1]:
+            written = last_ledger[row[0]]
+            if written is not None and written > grace:
+                pending += 1  # the delete just landed: its objects may still be going away
+                continue
+            cls, suffix = "present_after_delete", "#after-delete"
+        else:
+            written = last_ledger[row[0]]
+            if written is not None and newest <= written + slack:
+                continue  # covered
+            cls, suffix = "write_after_ledger", "#after-ledger"  # also a ledger time nobody can read
         by_host[host] += 1
-        misses.append({"id": mid + ("#republished" if republished else ""), "age_s": age_s(newest, now),
-                       "host": host, **({"republished": True} if republished else {}), **ctx})
-    leg["expected"] = len(expected)
+        by_class[cls] += 1
+        misses.append({"id": mid + suffix, "age_s": age_s(newest, now), "host": host, "class": cls, **ctx})
+    leg["expected"] = sum(expected_by_host.values())
     leg["pending_in_grace"] = pending
-    leg["detail"] = {"window_days": a.window_days, "events_seen": len(events),
-                     "expected_by_host": dict(expected_by_host), "missing_by_host": dict(by_host),
-                     "nonstandard_layout_objects_in_window": nonstandard}
+    leg["detail"] = {"cutover_utc": cutover.isoformat(timespec="seconds"), "service_locations": len(locations),
+                     "pre_cutover_locations": pre_cutover, "expected_by_host": dict(expected_by_host),
+                     "missing_by_host": dict(by_host), "missing_by_class": dict(by_class),
+                     "nonstandard_layout_objects_after_cutover": {
+                         "projects": nonstandard, "share": stray["share"], "private": stray["private"]},
+                     "unparseable_mtime_objects": dict(bad_mtime)}
     return finish_leg(leg, misses, a.max_list)
 
 
@@ -909,7 +1026,7 @@ def build_report(src: Sources, now: dt.datetime, a) -> dict:
     }
 
 
-def render_metrics(report: dict, now: dt.datetime) -> str:
+def render_metrics(report: dict, now: dt.datetime, streak: dict | None = None) -> str:
     out = []
 
     def block(name: str, help_text: str, rows: list[tuple[str, float]], typ="gauge") -> None:
@@ -938,6 +1055,19 @@ def render_metrics(report: dict, now: dt.datetime) -> str:
           [(f'{{stage="{s}"}}', v["count"]) for s, v in sorted(stages.items())])
     block("artifact_parity_last_run_timestamp_seconds", "Unix time of the last reconciler run.",
           [("", int(now.timestamp()))])
+    streak = streak or empty_streak()
+    full_run_at = parse_ts(streak.get("last_full_run"))
+    if full_run_at is not None:  # absent until a full run completed, so ArtifactParityStale can see "never"
+        block("artifact_parity_last_full_run_timestamp_seconds",
+              "Unix time of the last run that covered every leg (the streak's own clock).",
+              [("", int(full_run_at.timestamp()))])
+    block("artifact_parity_zero_streak_days", "Days every parity leg has been clean (0 when the streak is not running).",
+          [("", round(streak_days(streak.get("zero_since"), now), 4))])
+    block("artifact_parity_leg_zero_streak_days", "Days this leg has been clean (0 when its streak is not running).",
+          [(f'{{leg="{n}"}}', round(streak_days(streak["legs"].get(n, {}).get("zero_since"), now), 4))
+           for n in ALL_LEGS])
+    block("artifact_parity_zero_streak_resets_total", "Times a running zero streak was reset by a miss or a blind leg.",
+          [("", safe_int(streak.get("resets")))], typ="counter")
     return "\n".join(out) + "\n"
 
 
@@ -952,6 +1082,127 @@ def atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+# ----------------------------------------------------------------------------- zero streak
+
+STREAK_FILE = "streak.json"
+
+
+def empty_streak() -> dict:
+    return {"version": 1, "zero_since": None, "last_full_run": None,
+            "legs": {n: {"zero_since": None, "last_ok": None} for n in ALL_LEGS},
+            "resets": 0, "reset_alerted": 0, "last_reset_at": None, "last_reset_streak_days": None,
+            "last_reset_legs": []}
+
+
+def safe_int(value) -> int:
+    """A counter read from disk: an int, or 0 for anything else (a corrupt or hand-edited field)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def unreadable_streak(now: dt.datetime) -> dict:
+    """The state file exists but cannot be trusted: the streak restarts and that is a reset, so the ntfy and
+    the Prometheus counter say so (a silent fresh start would hide that a running soak was lost)."""
+    out = empty_streak()
+    out.update(resets=1, reset_alerted=0, last_reset_at=now.isoformat(timespec="seconds"),
+               last_reset_legs=["state-unreadable"])
+    return out
+
+
+def load_streak(path: Path, now: dt.datetime | None = None) -> dict:
+    """Stored streak state. A missing file is an empty streak (0 days, 0 resets); one that exists but is
+    unreadable or not an object is an empty streak that counts as a reset (`unreadable_streak`)."""
+    now = now or now_utc()
+    try:
+        raw = Path(path).read_text()
+    except FileNotFoundError:
+        return empty_streak()
+    except OSError:
+        return unreadable_streak(now)
+    try:
+        doc = json.loads(raw)
+    except (ValueError, RecursionError):
+        return unreadable_streak(now)
+    if not isinstance(doc, dict):
+        return unreadable_streak(now)
+    out = empty_streak()
+    for key in out:
+        if key != "legs" and key in doc:
+            out[key] = doc[key]
+    out["resets"], out["reset_alerted"] = safe_int(out["resets"]), safe_int(out["reset_alerted"])
+    if not isinstance(out["last_reset_legs"], list):
+        out["last_reset_legs"] = []
+    for name, ent in (doc.get("legs") or {}).items() if isinstance(doc.get("legs"), dict) else []:
+        if isinstance(ent, dict):
+            out["legs"][name] = {"zero_since": ent.get("zero_since"), "last_ok": ent.get("last_ok")}
+    return out
+
+
+def streak_days(zero_since, now: dt.datetime) -> float:
+    start = parse_ts(zero_since)
+    return 0.0 if start is None else max(0.0, (now - start).total_seconds() / 86400)
+
+
+def update_streak(streak: dict, report: dict, now: dt.datetime, max_gap_hours: float) -> dict:
+    """Advance the per-leg and overall zero streak from one run that covered every leg (mutates, returns it)."""
+    stamp = now.isoformat(timespec="seconds")
+    was_running = parse_ts(streak.get("zero_since")) is not None
+    running_days = streak_days(streak.get("zero_since"), now)
+    had = {n for n in ALL_LEGS if parse_ts(streak["legs"].get(n, {}).get("zero_since")) is not None}
+    previous = parse_ts(streak.get("last_full_run"))
+    gap = previous is not None and (now - previous) > dt.timedelta(hours=max_gap_hours)
+    if gap:  # nobody watched for longer than the tolerance: a clean run now proves nothing about the hours between
+        for ent in streak["legs"].values():
+            if isinstance(ent, dict):
+                ent["zero_since"] = None
+        running_days = streak_days(streak.get("zero_since"), previous)  # the length that was actually observed
+    for name in ALL_LEGS:
+        ent = streak["legs"].setdefault(name, {"zero_since": None, "last_ok": None})
+        leg = report["legs"][name]
+        if leg["status"] == "ok":
+            ent["last_ok"] = stamp
+            ent["zero_since"] = None if leg["missing"] else (ent["zero_since"] if parse_ts(ent.get("zero_since")) else stamp)
+            continue
+        last_ok = parse_ts(ent.get("last_ok"))
+        if last_ok is None or (now - last_ok) > dt.timedelta(hours=max_gap_hours):
+            ent["zero_since"] = None
+    starts = [parse_ts(streak["legs"][n].get("zero_since")) for n in ALL_LEGS]
+    streak["zero_since"] = max(starts).isoformat(timespec="seconds") if all(starts) else None
+    streak["last_full_run"] = stamp
+    if was_running and (gap or streak["zero_since"] is None):
+        streak["resets"] = safe_int(streak.get("resets")) + 1
+        streak["last_reset_at"] = stamp
+        streak["last_reset_streak_days"] = round(running_days, 2)
+        streak["last_reset_legs"] = (["gap"] if gap else
+                                     [n for n in ALL_LEGS
+                                      if n in had and parse_ts(streak["legs"][n].get("zero_since")) is None])
+    return streak
+
+
+def apply_reset_alert(streak: dict, report: dict) -> dict:
+    """ONE ntfy per reset (resets > reset_alerted); a failed or silent ntfy retries next run."""
+    resets, alerted = safe_int(streak.get("resets")), safe_int(streak.get("reset_alerted"))
+    result = {"pending": resets > alerted, "sent": False}
+    if resets <= alerted:
+        return result
+    legs = streak.get("last_reset_legs") or []
+    examples = []
+    for name in legs:
+        examples += report["legs"].get(name, {}).get("all_miss_ids", [])[:2]
+    days = streak.get("last_reset_streak_days")
+    after = f"after {days} clean days" if days is not None else "(its length is unknown)"
+    msg = (f"The artifact parity zero streak was reset {after} (at {streak.get('last_reset_at')}).\n"
+           f"Legs that broke it: {', '.join(legs) or 'unknown'}"
+           + (" (a leg-less reset: the state file was unreadable, or no full run happened within the allowed gap)."
+              if legs in (["gap"], ["state-unreadable"]) else "."))
+    if examples:
+        msg += "\ne.g. " + "; ".join(examples[:5])
+    msg += "\nFull list: ~/.local/state/artifact-parity/last-report.json"
+    if send_ntfy("artifact-parity: zero streak reset", msg):
+        streak["reset_alerted"] = resets
+        result["sent"] = True
+    return result
 
 
 # ----------------------------------------------------------------------------- alerting
@@ -1043,6 +1294,10 @@ def apply_alert(report: dict, a, now: dt.datetime) -> dict:
 def human(report: dict) -> str:
     lines = [f"artifact parity @ {report['generated_at']} (grace {report['grace_minutes']}m, "
              f"window {report['window_days']}d): {'OK' if report['ok'] else 'MISSES'}"]
+    if report.get("streak"):
+        st = report["streak"]
+        lines.append(f"  zero streak {st['days']}d (resets {st['resets']}; legs "
+                     + ", ".join(f"{n} {d}d" for n, d in st["legs"].items()) + ")")
     for name, leg in report["legs"].items():
         if leg["status"] != "ok":
             lines.append(f"  {name:<10} ERROR  {leg.get('error')}")
@@ -1066,7 +1321,11 @@ def parse_args(argv=None):
     ap.add_argument("--grace-minutes", type=float, default=15)
     ap.add_argument("--hook-hours", type=float, default=24)
     ap.add_argument("--republish-slack-minutes", type=float, default=30,
-                    help="objects newer than the latest published event by more than this count as a missed republish")
+                    help="objects newer than the artifact's last ledger update by more than this count as a write after the ledger")
+    ap.add_argument("--cutover-file", type=Path, default=CUTOVER_FILE,
+                    help="the 5.5 lock record (field cutover_utc) the published audit measures from")
+    ap.add_argument("--streak-max-gap-hours", type=float, default=6,
+                    help="a leg unreadable longer than this loses its zero streak")
     ap.add_argument("--max-list", type=int, default=200, help="missing keys listed per leg; 0 = all")
     ap.add_argument("--alert", action="store_true", help="ntfy one summary on NEW misses")
     ap.add_argument("--alert-min-interval-hours", type=float, default=12)
@@ -1097,15 +1356,27 @@ def main(argv=None, src: Sources | None = None) -> int:
     a = parse_args(argv)
     now = now_utc()
     report = build_report(src or Sources(), now, a)
+    streak_path = a.state_dir / STREAK_FILE
+    streak = load_streak(streak_path, now)
+    full_run = set(ALL_LEGS) <= set(a.legs)
+    if full_run and not a.no_state:
+        update_streak(streak, report, now, a.streak_max_gap_hours)
+        atomic_write(streak_path, json.dumps(streak, indent=1), 0o600)
+    report["streak"] = {"days": round(streak_days(streak["zero_since"], now), 2), "resets": streak["resets"],
+                        "legs": {n: round(streak_days(streak["legs"][n]["zero_since"], now), 2) for n in ALL_LEGS},
+                        "updated": full_run and not a.no_state}
     if not a.no_state:
         full = json.loads(json.dumps(report))
         for leg in full["legs"].values():
             leg["misses"] = leg.get("all_miss_ids", [])  # uncapped worklist
         atomic_write(a.state_dir / "last-report.json", json.dumps(full, indent=1, default=str), 0o600)
     if not a.no_metrics:
-        atomic_write(a.metrics_file, render_metrics(report, now))
+        atomic_write(a.metrics_file, render_metrics(report, now, streak))
     if a.alert and not a.no_state:
         report["alert"] = apply_alert(report, a, now)
+        if full_run:  # a partial run never touches streak.json, alert bookkeeping included
+            report["alert"]["streak_reset"] = apply_reset_alert(streak, report)
+            atomic_write(streak_path, json.dumps(streak, indent=1), 0o600)
     for leg in report["legs"].values():
         leg.pop("all_miss_ids", None)
     print(json.dumps(report, indent=2, default=str) if a.json else human(report))

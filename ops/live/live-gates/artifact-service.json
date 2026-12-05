@@ -1,0 +1,27 @@
+{
+  "id": "artifact-service",
+  "initiative": "I-16",
+  "streak_state": "~/.local/state/artifact-parity/streak.json",
+  "min_days": 7,
+  "max_state_age_hours": 3,
+  "marker": "live-gate:I-16",
+  "atlas_record": "~/code/33GOD/33god-platform/components/artifact-service.yaml",
+  "initiatives": "~/code/33GOD/_bmad-output/planning-artifacts/initiatives.md",
+  "initiative_heading": "## I-16 Command-first artifacts",
+  "marker_files": [
+    "~/code/skillex/all-skills/artifact-service/SKILL.md",
+    "~/code/skillex/all-skills/artifacts/SKILL.md",
+    "~/code/33GOD/33god-platform/components/artifact-service.yaml",
+    "~/code/33GOD/_bmad-output/planning-artifacts/initiatives.md"
+  ],
+  "required_legs": [
+    "published",
+    "sidecar",
+    "vault",
+    "vault_created",
+    "hook",
+    "command"
+  ],
+  "complete_note": "removed the \"under construction\" notes from the skills",
+  "runner": "artifact-live-gate"
+}

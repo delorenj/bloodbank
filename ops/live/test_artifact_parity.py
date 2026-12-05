@@ -38,8 +38,9 @@ def iso(minutes_ago: float) -> str:
 class FakeSources(ap.Sources):
     def __init__(self, tmp: Path, mc=None, share=None, videos=None, events=None, created=0, vault_events=None,
                  hook_rows=None, holds=(), outbox=(), vault_holds=(), projections=(), created_events=None,
-                 artifacts=(), ledger=(), premigration=False):
+                 artifacts=(), ledger=(), premigration=False, private=None, locations=(), ledger_rows=()):
         self.mc, self.share, self.videos = mc or [], share or [], videos or []
+        self.private = private or []
         self.events, self.created = events or [], created
         self.vault_events, self.hook_rows = vault_events or [], hook_rows or []
         self.created_events = created_events or []
@@ -68,8 +69,15 @@ class FakeSources(ap.Sources):
         self.service = tmp / "service.sqlite3"
         self.service.unlink(missing_ok=True)
         sv = sqlite3.connect(self.service)
-        sv.execute("create table ledger(command_id text primary key)")
-        sv.executemany("insert into ledger values (?)", [(i,) for i in ledger])
+        sv.executescript(service_ledger._SCHEMA)  # the service's own tables (location + ledger for the audit)
+        sv.executemany("insert into ledger (command_id, idempotency_key, state, final, reply_json, updated_at) "
+                       "values (?,?,?,?,?,?)", [(i, i, "published", 1, "{}", iso(500)) for i in ledger])
+        # locations: (location, artifact_id, deleted); ledger_rows: (artifact_id, updated_at)
+        sv.executemany("insert into location (location, artifact_id, head_key, head_meta_sha256, watermark, deleted) "
+                       "values (?,?,'k','m','w',?)", locations)
+        sv.executemany("insert into ledger (command_id, idempotency_key, artifact_id, state, final, reply_json, updated_at) "
+                       "values (?,?,?,?,?,?,?)",
+                       [(f"cmd-{n}", f"key-{n}", aid, "published", 1, "{}", at) for n, (aid, at) in enumerate(ledger_rows)])
         sv.commit(); sv.close()
         v = sqlite3.connect(self.vault)
         v.executescript("""create table projections(event_id text primary key);
@@ -79,7 +87,7 @@ class FakeSources(ap.Sources):
         v.commit(); v.close()
 
     def mc_list(self, bucket):
-        return self.mc if bucket == "projects" else self.share
+        return {"projects": self.mc, "share": self.share, "artifact-private": self.private}[bucket]
 
     def r2_videos(self):
         return self.videos
@@ -98,22 +106,46 @@ class FakeSources(ap.Sources):
         return self.vault_events
 
 
+def write_cutover(tmp: Path, minutes_ago: float = 1440) -> Path:
+    path = tmp / "cutover.json"
+    path.write_text(json.dumps({"story": "t", "cutover_utc": (NOW - dt.timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")}))
+    return path
+
+
 def args(tmp: Path, **kw):
+    cutover = tmp / "cutover.json"
+    if not cutover.exists():
+        write_cutover(tmp)
     argv = ["--state-dir", str(tmp / "state"), "--metrics-file", str(tmp / "m.prom"),
             "--sidecar-db", str(tmp / "sidecar.sqlite3"), "--vault-db", str(tmp / "vault.sqlite3"),
-            "--service-db", str(tmp / "service.sqlite3")]
+            "--service-db", str(tmp / "service.sqlite3"), "--cutover-file", str(cutover)]
     a = ap.parse_args(argv)
     for k, v in kw.items():
         setattr(a, k, v)
     return a
 
 
-class PublishedLeg(unittest.TestCase):
+def sha(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+class PublishedHelpers(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.cutover = write_cutover(self.tmp, 1440)  # a day before NOW
 
     def row(self, key, minutes_ago=600):
         return {"key": key, "mtime": iso(minutes_ago), "size": 10}
+
+    def leg(self, src, **kw):
+        return ap.leg_published(src, NOW, args(self.tmp, **kw))
+
+    def ids(self, leg):
+        return {m["id"] for m in leg["misses"]}
+
+
+class PublishedLeg(PublishedHelpers):
+    """The cutover audit (story 5.6): storage newer than the lock must be in the service's own sqlite."""
 
     def test_listing_rules_ignore_hubs_legacy_and_shallow_keys(self):
         rows = [self.row("tolt/index-abc123.html"), self.row("tolt/0e583358-6ae5-450a/some/index.html"),
@@ -122,78 +154,368 @@ class PublishedLeg(unittest.TestCase):
         got = ap.minio_artifacts(rows)
         self.assertEqual(list(got), [("tolt", "2026-12-01", "page")])
         self.assertEqual(got[("tolt", "2026-12-01", "page")]["files"], 2)
+        self.assertEqual(list(ap.private_artifacts([self.row("s/n/index.html"), self.row("s/flat.html"),
+                                                    self.row("s/.hidden/x"), self.row(".h/n/x")])), [("s", "n")])
 
-    def test_missing_matched_pending_and_window(self):
-        share_token = "a" * 24
+    def test_direct_write_with_no_location_row_is_a_miss(self):
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-06/x/index.html")])
+        leg = self.leg(src)
+        self.assertEqual(self.ids(leg), {"minio-projects:p/2026-12-06/x"})
+        self.assertEqual(leg["misses"][0]["class"], "direct_write")
+        self.assertEqual((leg["expected"], leg["detail"]["missing_by_class"]), (1, {"direct_write": 1}))
+
+    def test_a_service_write_is_covered(self):
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/x/index.html", 600)],
+                          locations=[("minio-projects|p|2026-12-04|x", "A1", 0)],
+                          ledger_rows=[("A1", iso(599))])
+        leg = self.leg(src)
+        self.assertEqual((leg["status"], leg["missing"], leg["expected"]), ("ok", 0, 1))
+
+    def test_a_location_row_without_a_ledger_row_is_still_a_direct_write(self):
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/x/index.html")],
+                          locations=[("minio-projects|p|2026-12-04|x", "A1", 0)], ledger_rows=[("OTHER", iso(500))])
+        self.assertEqual(self.ids(self.leg(src)), {"minio-projects:p/2026-12-04/x"})
+
+    def test_rewrite_over_a_service_location_is_write_after_ledger_but_inside_slack_is_not(self):
         src = FakeSources(
             self.tmp,
-            mc=[self.row("p/2026-12-04/seen/index.html"), self.row("p/2026-12-04/lost/index.html"),
-                self.row("p/2026-12-04/fresh/index.html", minutes_ago=5),
-                self.row("p/2026-10-01/ancient/index.html", minutes_ago=60 * 24 * 60)],
-            share=[self.row(f"{share_token}/secret/index.html")],
-            videos=[{"name": "vid", "kind": "video", "updated": iso(900)}],
-            events=[{"host": "minio-projects", "project": "p", "url_date": "2026-12-04", "name": "seen"},
-                    {"host": "r2-video", "name": "vid"}])
-        leg = ap.leg_published(src, NOW, args(self.tmp))
-        ids = {m["id"] for m in leg["misses"]}
-        self.assertEqual(ids, {"minio-projects:p/2026-12-04/lost", f"minio-share:secret@{hashlib.sha256(share_token.encode()).hexdigest()[:12]}"})
-        self.assertEqual(leg["pending_in_grace"], 1)
-        self.assertEqual(leg["expected"], 5 - 0)  # seen, lost, fresh, share, video (ancient is out of window)
-        self.assertNotIn(share_token, json.dumps(leg))  # bearer token never reported
+            mc=[self.row("p/2026-12-04/stale/index.html", 120), self.row("p/2026-12-04/near/index.html", 120),
+                self.row("p/2026-12-04/young/index.html", 5)],
+            locations=[(f"minio-projects|p|2026-12-04|{n}", n, 0) for n in ("stale", "near", "young")],
+            ledger_rows=[("stale", iso(300)), ("near", iso(140)), ("young", iso(300))])
+        leg = self.leg(src)
+        self.assertEqual(self.ids(leg), {"minio-projects:p/2026-12-04/stale#after-ledger"})
+        self.assertEqual(leg["misses"][0]["class"], "write_after_ledger")
+        self.assertEqual(leg["pending_in_grace"], 1)  # the rewrite inside grace
 
-    def test_republish_after_event_is_a_miss_but_inside_slack_is_not(self):
-        ev = lambda name, mins_ago: {"host": "minio-projects", "project": "p", "url_date": "2026-12-04",
-                                      "name": name, "time": iso(mins_ago)}
+    def test_the_newest_ledger_row_of_the_artifact_counts(self):
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/x/index.html", 120)],
+                          locations=[("minio-projects|p|2026-12-04|x", "A", 0)],
+                          ledger_rows=[("A", iso(500)), ("A", iso(100))])
+        self.assertEqual(self.leg(src)["missing"], 0)
+
+    def test_objects_left_after_a_delete_are_a_miss(self):
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/gone/index.html")],
+                          locations=[("minio-projects|p|2026-12-04|gone", "A", 1)], ledger_rows=[("A", iso(500))])
+        leg = self.leg(src)
+        self.assertEqual(self.ids(leg), {"minio-projects:p/2026-12-04/gone#after-delete"})
+        self.assertEqual(leg["misses"][0]["class"], "present_after_delete")
+
+    def test_pre_cutover_locations_and_other_layouts_are_ignored_and_counted(self):
         src = FakeSources(
             self.tmp,
-            mc=[self.row("p/2026-12-04/stale/index.html", minutes_ago=120),    # re-uploaded 2h ago
-                self.row("p/2026-12-04/ok/index.html", minutes_ago=120),       # event 100 min ago, after upload
-                self.row("p/2026-12-04/near/index.html", minutes_ago=120),     # event 10 min before upload: slack
-                self.row("p/2026-12-04/young/index.html", minutes_ago=5)],     # republish inside grace: pending
-            events=[ev("stale", 600), ev("ok", 100), ev("near", 140), ev("young", 600)])
-        leg = ap.leg_published(src, NOW, args(self.tmp))
-        self.assertEqual({m["id"] for m in leg["misses"]}, {"minio-projects:p/2026-12-04/stale#republished"})
-        self.assertTrue(leg["misses"][0]["republished"])
-        self.assertEqual(leg["pending_in_grace"], 1)
+            mc=[self.row("p/2026-11-01/old/index.html", 60 * 24 * 40),                 # before the lock
+                self.row("tolt/index-abc.html", 60), self.row("tolt/0e583358-6ae5-450a/x/index.html", 60),
+                self.row("pjangler/pjan-200/6d56280/build.log", 60),                    # non-standard, post cutover
+                self.row("pjangler/pjan-1/old/x.log", 60 * 24 * 90)])
+        leg = self.leg(src)
+        self.assertEqual((leg["missing"], leg["expected"]), (0, 0))
+        self.assertEqual(leg["detail"]["pre_cutover_locations"], 1)
+        self.assertEqual(leg["detail"]["nonstandard_layout_objects_after_cutover"],
+                         {"projects": {"pjangler/pjan-200": 1, "tolt/0e583358-6ae5-450a": 1}, "share": 0, "private": 0})
 
-    def test_event_without_time_is_trusted(self):
-        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/n/index.html")],
-                          events=[{"host": "minio-projects", "project": "p", "url_date": "2026-12-04", "name": "n"}])
-        self.assertEqual(ap.leg_published(src, NOW, args(self.tmp))["missing"], 0)
+    def test_the_cutover_instant_is_exclusive(self):
+        write_cutover(self.tmp, 600)
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/a/index.html", 600), self.row("p/2026-12-04/b/index.html", 599)])
+        leg = self.leg(src)
+        self.assertEqual(self.ids(leg), {"minio-projects:p/2026-12-04/b"})
+        self.assertEqual(leg["detail"]["pre_cutover_locations"], 1)
 
-    def test_nonstandard_layout_is_counted_not_hidden(self):
-        src = FakeSources(self.tmp, mc=[self.row("pjangler/pjan-200/6d56280/build.log", minutes_ago=60),
-                                        self.row("pjangler/index-abc.html", minutes_ago=60),
-                                        self.row("pjangler/pjan-1/old/x.log", minutes_ago=60 * 24 * 90)])
-        leg = ap.leg_published(src, NOW, args(self.tmp))
-        self.assertEqual(leg["detail"]["nonstandard_layout_objects_in_window"], {"pjangler/pjan-200": 1})
+    def test_share_private_and_r2_keys(self):
+        tok = "b" * 24
+        covered = FakeSources(
+            self.tmp,
+            share=[self.row(f"{tok}/n/index.html")], private=[self.row("slug/pn/index.html")],
+            videos=[{"name": "vid", "kind": "video", "updated": iso(600)}],
+            locations=[(f"minio-share|{sha(tok)}|n", "S", 0), ("minio-private|slug||pn", "P", 0), ("r2-video|vid", "V", 0)],
+            ledger_rows=[("S", iso(599)), ("P", iso(599)), ("V", iso(599))])
+        leg = self.leg(covered)
+        self.assertEqual((leg["missing"], leg["expected"]), (0, 3))
+        self.assertEqual(leg["detail"]["expected_by_host"], {"minio-share": 1, "minio-private": 1, "r2-video": 1})
+        direct = FakeSources(self.tmp, share=[self.row(f"{tok}/n/index.html")], private=[self.row("slug/pn/index.html")],
+                             videos=[{"name": "vid", "kind": "video", "updated": iso(600)}])
+        leg = self.leg(direct)
+        self.assertEqual(self.ids(leg), {f"minio-share:n@{sha(tok)[:12]}", "minio-private:slug/pn", "r2-video:vid"})
+        self.assertEqual(leg["detail"]["missing_by_host"], {"minio-share": 1, "minio-private": 1, "r2-video": 1})
+        self.assertNotIn(tok, json.dumps(leg))  # the bearer token never reaches the report
+        self.assertIn(sha(tok)[:12], json.dumps(leg))
 
-    def test_share_matched_by_token_hash(self):
+    def test_a_wrong_share_token_hash_is_a_direct_write(self):
         tok = "b" * 24
         src = FakeSources(self.tmp, share=[self.row(f"{tok}/n/index.html")],
-                          events=[{"host": "minio-share", "name": "n", "share_sha": hashlib.sha256(tok.encode()).hexdigest()}])
-        self.assertEqual(ap.leg_published(src, NOW, args(self.tmp))["missing"], 0)
+                          locations=[(f"minio-share|{sha('c' * 24)}|n", "S", 0)], ledger_rows=[("S", iso(500))])
+        self.assertEqual(len(self.leg(src)["misses"]), 1)
 
-    def test_a_private_fact_is_skipped_not_filed_under_projects(self):
-        """Story 5.1: a minio-private fact has no url_date and no storage listing here; it must not
-        become a key in seen_projects (where a same-named projects page of the same slug would match it)."""
-        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/shared-name/index.html", minutes_ago=60)],
-                          events=[{"host": "minio-private", "project": "p", "url_date": None, "name": "shared-name"}])
-        leg = ap.leg_published(src, NOW, args(self.tmp))
-        self.assertEqual([m["id"] for m in leg["misses"]], ["minio-projects:p/2026-12-04/shared-name"])
+    def test_a_young_location_is_pending_never_a_miss(self):
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/fresh/index.html", 5)])
+        leg = self.leg(src)
+        self.assertEqual((leg["missing"], leg["pending_in_grace"], leg["expected"]), (0, 1, 1))
+
+    def test_candystore_is_not_consulted(self):
+        class NoCandystore(FakeSources):
+            def psql_rows(self, sql):
+                raise AssertionError("the published audit must not query Candystore")
+        self.assertEqual(self.leg(NoCandystore(self.tmp))["status"], "ok")
+
+    def test_cutover_file_problems_are_an_error_not_zero(self):
+        src = FakeSources(self.tmp)
+        self.assertEqual(self.leg(src, cutover_file=self.tmp / "nope.json")["status"], "error")
+        for bad in ("{not json", json.dumps({"story": "x"}), json.dumps({"cutover_utc": "yesterday"}), json.dumps([])):
+            path = self.tmp / "bad.json"
+            path.write_text(bad)
+            leg = self.leg(src, cutover_file=path)
+            self.assertEqual(leg["status"], "error", bad)
+            self.assertIn("cutover", leg["error"])
+
+    def test_the_tracked_cutover_file_parses(self):
+        self.assertIsNotNone(ap.load_cutover(ap.CUTOVER_FILE))
+
+    def test_source_failures_are_errors_not_zero(self):
+        class NoVideos(FakeSources):
+            def r2_videos(self):
+                raise ap.SourceError("no creds")
+
+        class NoPrivate(FakeSources):
+            def mc_list(self, bucket):
+                if bucket == "artifact-private":
+                    raise ap.SourceError("artifact-private listing credentials unavailable (vault item x)")
+                return super().mc_list(bucket)
+
+        self.assertEqual(self.leg(NoVideos(self.tmp))["status"], "error")
+        self.assertEqual(self.leg(NoPrivate(self.tmp))["status"], "error")
+        self.assertEqual(self.leg(FakeSources(self.tmp), service_db=self.tmp / "gone.sqlite3")["status"], "error")
+        # a service db without the audit's tables is also unreadable, never clean
+        bare = self.tmp / "bare.sqlite3"
+        sqlite3.connect(bare).close()
+        self.assertEqual(self.leg(FakeSources(self.tmp), service_db=bare)["status"], "error")
 
     def test_cap_reports_truncated_not_silent(self):
         src = FakeSources(self.tmp, mc=[self.row(f"p/2026-12-04/n{i}/index.html") for i in range(7)])
-        leg = ap.leg_published(src, NOW, args(self.tmp, max_list=3))
+        leg = self.leg(src, max_list=3)
         self.assertEqual((leg["missing"], len(leg["misses"]), leg["truncated"]), (7, 3, 4))
         self.assertEqual(len(leg["all_miss_ids"]), 7)
 
-    def test_source_failure_is_error_not_zero(self):
-        class Boom(FakeSources):
-            def r2_videos(self):
-                raise ap.SourceError("no creds")
-        leg = ap.leg_published(Boom(self.tmp), NOW, args(self.tmp))
-        self.assertEqual(leg["status"], "error")
+    def test_the_service_database_is_opened_read_only_for_the_audit(self):
+        src = FakeSources(self.tmp)
+        conn = src.sqlite_ro(self.tmp / "service.sqlite3")
+        with self.assertRaises(sqlite3.OperationalError):
+            conn.execute("delete from location")
+        conn.close()
+
+
+class PublishedLegFailOpen(PublishedHelpers):
+    """Items that used to read as covered or vanish silently: each is a miss or a counted gap now."""
+
+    def test_a_ledger_time_nobody_can_parse_is_write_after_ledger_not_covered(self):
+        for bad in ("not a time", "", None):
+            src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/x/index.html", 120)],
+                              locations=[("minio-projects|p|2026-12-04|x", "A", 0)])
+            con = sqlite3.connect(self.tmp / "service.sqlite3")
+            con.execute("pragma foreign_keys=off")
+            try:
+                con.execute("insert into ledger (command_id, idempotency_key, artifact_id, state, final, reply_json, updated_at) "
+                            "values ('c','k','A','published',1,'{}',?)", (bad,))
+            except sqlite3.IntegrityError:
+                con.close()  # the schema forbids a NULL time: only the unparseable forms are reachable
+                self.assertIsNone(bad)
+                continue
+            con.commit(); con.close()
+            leg = self.leg(src)
+            self.assertEqual(self.ids(leg), {"minio-projects:p/2026-12-04/x#after-ledger"}, repr(bad))
+
+    def test_the_ledger_maximum_is_taken_in_python_over_mixed_timestamp_formats(self):
+        # as text "2026-12-04T09:00:00+00:00" > "2026-12-04T09:00:00Z" only by accident of the suffix; and a plain
+        # string max would pick "2026-12-04 9" style rows wrongly. Mixed formats: the later instant must win.
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/x/index.html", 120)],
+                          locations=[("minio-projects|p|2026-12-04|x", "A", 0)],
+                          ledger_rows=[("A", (NOW - dt.timedelta(minutes=119)).strftime("%Y-%m-%dT%H:%M:%SZ")),
+                                       ("A", (NOW - dt.timedelta(minutes=300)).isoformat())])
+        locations, last = ap.read_service_locations(src, self.tmp / "service.sqlite3")
+        self.assertEqual(last["A"], (NOW - dt.timedelta(minutes=119)).replace(microsecond=0))
+        self.assertEqual(self.leg(src)["missing"], 0)  # the newer row (Z form) covers the write
+
+    def test_unparseable_listing_mtimes_are_counted_per_host(self):
+        tok = "b" * 24
+        src = FakeSources(
+            self.tmp,
+            mc=[{"key": "p/2026-12-04/x/index.html", "mtime": None, "size": 1},
+                {"key": "p/2026-12-04/y/index.html", "mtime": "garbage", "size": 1},
+                {"key": "odd/stuff/z.txt", "mtime": "", "size": 1}],
+            share=[{"key": f"{tok}/n/index.html", "mtime": None, "size": 1}],
+            private=[{"key": "slug/pn/index.html", "mtime": "garbage", "size": 1},
+                     {"key": "slug/flat.html", "mtime": None, "size": 1}],
+            videos=[{"name": "vid", "kind": "video", "updated": None}, {"name": "vid2", "kind": "video", "updated": "??"}])
+        leg = self.leg(src)
+        self.assertEqual(leg["detail"]["unparseable_mtime_objects"],
+                         {"minio-projects": 3, "minio-share": 1, "minio-private": 2, "r2-video": 2})
+        self.assertEqual(leg["status"], "ok")
+        self.assertEqual(self.leg(FakeSources(self.tmp))["detail"]["unparseable_mtime_objects"], {})
+
+    def test_share_and_private_keys_at_a_nonstandard_depth_after_the_cutover_are_counted(self):
+        tok = "b" * 24
+        src = FakeSources(
+            self.tmp,
+            share=[self.row(f"{tok}/flat.html", 60), self.row(f"{tok}/old.html", 60 * 24 * 9), self.row("nottoken/n/x.html", 60),
+                   self.row(f"{tok}/n/index.html", 60)],
+            private=[self.row("slug/flat.html", 60), self.row("slug/old.html", 60 * 24 * 9), self.row("slug/pn/index.html", 60)])
+        detail = self.leg(src)["detail"]["nonstandard_layout_objects_after_cutover"]
+        self.assertEqual((detail["share"], detail["private"], detail["projects"]), (2, 1, {}))
+
+    def test_the_stray_counters_are_per_bucket_helpers_too(self):
+        cutoff = NOW - dt.timedelta(minutes=1440)
+        stray, bad = ap.Counter(), ap.Counter()
+        ap.share_artifacts([self.row("xx", 5)], bad, cutoff, stray)
+        ap.private_artifacts([self.row("a/b", 5), self.row(".h/b", 5)], bad, cutoff, stray)
+        self.assertEqual((dict(stray), dict(bad)), ({"share": 1, "private": 1}, {}))
+
+    def test_a_fresh_delete_is_pending_and_a_stale_one_is_a_miss(self):
+        src = FakeSources(
+            self.tmp,
+            mc=[self.row("p/2026-12-04/fresh/index.html", 100), self.row("p/2026-12-04/stale/index.html", 100)],
+            locations=[("minio-projects|p|2026-12-04|fresh", "F", 1), ("minio-projects|p|2026-12-04|stale", "S", 1)],
+            ledger_rows=[("F", iso(3)), ("S", iso(60))])  # grace is 15 minutes by default
+        leg = self.leg(src)
+        self.assertEqual(self.ids(leg), {"minio-projects:p/2026-12-04/stale#after-delete"})
+        self.assertEqual(leg["pending_in_grace"], 1)
+        # a deleted location whose ledger time cannot be read is not given the benefit of the doubt
+        bad = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/x/index.html", 100)],
+                          locations=[("minio-projects|p|2026-12-04|x", "X", 1)], ledger_rows=[("X", "garbage")])
+        self.assertEqual(self.leg(bad)["missing"], 1)
+
+
+class ServiceConstructedKeys(PublishedHelpers):
+    """The audit's location keys must be the ones the service itself writes, for all four hosts."""
+
+    @classmethod
+    def load_service(cls):
+        root = Path(__file__).resolve().parents[2] / "services/artifact-service"
+        import sys
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        spec = importlib.util.spec_from_file_location("svc_conftest", root / "tests/conftest.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def setUp(self):
+        super().setUp()
+        try:
+            self.svc = self.load_service()
+        except Exception as exc:  # pytest or the service tree missing: not this suite's failure
+            self.skipTest(f"service test helpers unavailable: {exc}")
+        from artifact_service import contract
+        self.contract = contract
+        self.token = "0123456789abcdef0123456789abcdef"
+
+    def views(self):
+        c, svc = self.contract, self.svc
+        return {
+            "minio-projects": c.CommandView.from_envelope(svc.make_command(name="pg", slug="proj")),
+            "minio-share": c.CommandView.from_envelope(svc.make_command(name="sh", slug="proj", share=True, token=self.token)),
+            "minio-private": c.CommandView.from_envelope(svc.make_command(name="pv", slug="proj", private=True)),
+            "r2-video": c.CommandView.from_envelope(svc.make_video_command(name="vd", slug="proj")),
+        }
+
+    def deletes(self):
+        c, svc = self.contract, self.svc
+        return {h: c.DeleteView.from_envelope(svc.make_delete_command(host=h, name=n, slug="proj", token=self.token))
+                for h, n in (("minio-projects", "pg"), ("minio-share", "sh"), ("minio-private", "pv"), ("r2-video", "vd"))}
+
+    def storage(self, views):
+        v = views
+        return dict(
+            mc=[self.row(v["minio-projects"].prefix + "index.html")],
+            share=[self.row(v["minio-share"].prefix + "index.html")],
+            private=[self.row(v["minio-private"].prefix + "index.html")],
+            videos=[{"name": v["r2-video"].name, "kind": "video", "updated": iso(600)}])
+
+    def test_the_audit_finds_zero_misses_for_every_host_keyed_by_the_services_own_locations(self):
+        views = self.views()
+        self.assertEqual(views["minio-projects"].location,
+                         self.contract.project_artifact_location("minio-projects", "proj", views["minio-projects"].url_date, "pg"))
+        locations = [(v.location, v.artifact_id, 0) for v in views.values()]
+        src = FakeSources(self.tmp, **self.storage(views), locations=locations,
+                          ledger_rows=[(v.artifact_id, iso(599)) for v in views.values()])
+        leg = self.leg(src)
+        self.assertEqual((leg["missing"], leg["expected"], leg["status"]), (0, 4, "ok"), leg["misses"])
+        self.assertEqual(leg["detail"]["expected_by_host"], {h: 1 for h in views})
+        # the same storage with no service rows is four direct writes: the keys are genuinely compared
+        bare = FakeSources(self.tmp, **self.storage(views))
+        self.assertEqual({m["host"] for m in self.leg(bare)["misses"]}, set(views))
+
+    def test_the_services_delete_locations_match_the_audit_for_every_host(self):
+        views, deletes = self.views(), self.deletes()
+        self.assertEqual({h: d.location for h, d in deletes.items()}, {h: v.location for h, v in views.items()})
+        src = FakeSources(self.tmp, **self.storage(views), locations=[(d.location, d.artifact_id, 1) for d in deletes.values()],
+                          ledger_rows=[(d.artifact_id, iso(300)) for d in deletes.values()])
+        leg = self.leg(src)
+        self.assertEqual({m["class"] for m in leg["misses"]}, {"present_after_delete"})
+        self.assertEqual({m["host"] for m in leg["misses"]}, set(views))
+
+
+class PrivateListing(unittest.TestCase):
+    """Sources.mc_list('artifact-private'): an ephemeral MC_HOST_ in a child env, never a file or argv."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.log = self.tmp / "mc.log"
+        op = self.tmp / "op"
+        op.write_text('#!/bin/sh\ncase "$2" in\n*/username) echo reader-user ;;\n*/credential) echo s3cr3t/pw+x ;;\n'
+                      '*) exit 1 ;; esac\n')
+        mc = self.tmp / "mc"
+        mc.write_text(f'#!/bin/sh\necho "$@" >> {self.log}\nenv | grep ^MC_HOST_ >> {self.log}\n'
+                      '[ -n "$MC_FAIL" ] && { echo "denied for $MC_HOST_parityprivate" >&2; exit 1; }\n'
+                      'echo \'{"type":"file","key":"slug/n/index.html","lastModified":"2026-12-05T16:00:00Z","size":3}\'\n')
+        for f in (op, mc):
+            f.chmod(0o755)
+        self.env = {"ARTIFACT_PARITY_OP": str(op), "ARTIFACT_PARITY_MC": str(mc)}
+
+    def test_lists_with_the_item_credential_in_the_child_env_only(self):
+        with mock.patch.dict("os.environ", self.env):
+            rows = ap.Sources().mc_list("artifact-private")
+            self.assertNotIn("MC_HOST_parityprivate", __import__("os").environ)  # not leaked into this process
+        self.assertEqual([r["key"] for r in rows], ["slug/n/index.html"])
+        log = self.log.read_text()
+        self.assertIn("ls --json --recursive parityprivate/artifact-private/", log)
+        self.assertIn("MC_HOST_parityprivate=https://reader-user:s3cr3t%2Fpw%2Bx@s3.delo.sh", log)
+        argv_line = log.splitlines()[0]
+        self.assertNotIn("s3cr3t", argv_line)
+        self.assertNotIn("reader-user", argv_line)
+
+    def test_a_vault_failure_names_the_item_id_only(self):
+        with mock.patch.dict("os.environ", {**self.env, "ARTIFACT_PARITY_PRIVATE_OP_ITEM": "item123",
+                                            "ARTIFACT_PARITY_OP": "/bin/false"}):
+            with self.assertRaises(ap.SourceError) as cm:
+                ap.Sources().mc_list("artifact-private")
+        self.assertIn("item123", str(cm.exception))
+        self.assertNotIn("s3cr3t", str(cm.exception))
+
+    def test_a_failed_listing_scrubs_the_secret_from_the_error(self):
+        with mock.patch.dict("os.environ", {**self.env, "MC_FAIL": "1"}):
+            with self.assertRaises(ap.SourceError) as cm:
+                ap.Sources().mc_list("artifact-private")
+        self.assertNotIn("s3cr3t", str(cm.exception))
+        self.assertNotIn("pw%2Bx", str(cm.exception))
+
+    def test_a_secret_straddling_the_200_char_cut_is_scrubbed_before_truncation(self):
+        mc = self.tmp / "mc-long"
+        mc.write_text('#!/bin/sh\npad=$(printf "x%.0s" $(seq 1 175))\n'
+                      'echo "$pad $MC_HOST_parityprivate" >&2\nexit 1\n')
+        mc.chmod(0o755)
+        with mock.patch.dict("os.environ", {**self.env, "ARTIFACT_PARITY_MC": str(mc)}):
+            with self.assertRaises(ap.SourceError) as cm:
+                ap.Sources().mc_list("artifact-private")
+        msg = str(cm.exception)
+        self.assertIn("***", msg)
+        for fragment in ("s3cr", "reader-"):  # the head of either secret, which a scrub-after-cut would leave
+            self.assertNotIn(fragment, msg)
+        self.assertLessEqual(len(msg.split(": ", 1)[1]), 200)
+
+    def test_the_other_buckets_use_the_agent_alias_without_a_vault_read(self):
+        with mock.patch.dict("os.environ", {**self.env, "ARTIFACT_PARITY_OP": "/bin/false", "ARTIFACTS_MC_ALIAS": "artifacts"}):
+            ap.Sources().mc_list("projects")
+        self.assertIn("artifacts/projects/", self.log.read_text())
+        self.assertNotIn("MC_HOST_parityprivate", self.log.read_text())
 
 
 class SidecarVaultHook(unittest.TestCase):
@@ -874,12 +1196,299 @@ class OutputsAndAlerts(unittest.TestCase):
 
     def test_exit_codes(self):
         src = FakeSources(self.tmp, mc=[{"key": "p/2026-12-04/n/i.html", "mtime": iso(900), "size": 1}])
-        common = ["--legs", "published", "--no-metrics", "--no-state", "--sidecar-db", str(self.tmp / "sidecar.sqlite3")]
+        common = ["--legs", "published", "--no-metrics", "--no-state", "--sidecar-db", str(self.tmp / "sidecar.sqlite3"),
+                  "--service-db", str(self.tmp / "service.sqlite3"), "--cutover-file", str(write_cutover(self.tmp))]
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(ap.main(common, src), 1)
+            self.assertEqual(ap.main(common, src), 1)  # a direct write after the cutover
             self.assertEqual(ap.main(common + ["--soft-exit"], src), 0)
-            self.assertEqual(ap.main(common + ["--window-days", "0"], src), 0)  # nothing in window -> clean
+            future = ["--cutover-file", str(write_cutover(self.tmp, -60))]
+            self.assertEqual(ap.main(common + future, src), 0)  # lock not yet in force -> clean
+
+
+class StreakUpdate(unittest.TestCase):
+    """update_streak on hand-built reports: start, advance, reset, blind legs."""
+
+    T0 = NOW
+    GAP = 100000  # the run-to-run gap tolerance; the blind-leg tests pass gap=6
+
+    def rep(self, **per_leg):
+        legs = {}
+        for name in ap.ALL_LEGS:
+            state = per_leg.get(name, "clean")
+            legs[name] = {"status": "error" if state == "error" else "ok", "missing": 3 if state == "miss" else 0,
+                          "all_miss_ids": ["x:1", "x:2", "x:3"] if state == "miss" else []}
+        return {"legs": legs}
+
+    def at(self, hours):
+        return self.T0 + dt.timedelta(hours=hours)
+
+    def step(self, streak, hours, gap=None, **per_leg):
+        return ap.update_streak(streak, self.rep(**per_leg), self.at(hours), self.GAP if gap is None else gap)
+
+    def test_a_clean_run_starts_every_leg_and_the_overall_streak(self):
+        st = self.step(ap.empty_streak(), 0)
+        self.assertTrue(all(st["legs"][n]["zero_since"] for n in ap.ALL_LEGS))
+        self.assertEqual(ap.parse_ts(st["zero_since"]), self.T0)
+        self.assertEqual(st["resets"], 0)
+
+    def test_it_advances_without_moving_the_start(self):
+        st = self.step(ap.empty_streak(), 0)
+        st = self.step(st, 30)
+        self.assertEqual(ap.parse_ts(st["zero_since"]), self.T0)
+        self.assertAlmostEqual(ap.streak_days(st["zero_since"], self.at(30)), 1.25)
+        self.assertEqual(ap.parse_ts(st["last_full_run"]), self.at(30))
+
+    def test_a_miss_resets_the_running_streak_once_and_records_it(self):
+        st = self.step(ap.empty_streak(), 0)
+        st = self.step(st, 77, hook="miss", command="miss")  # 3.2 days in
+        self.assertIsNone(st["zero_since"])
+        self.assertEqual((st["resets"], st["last_reset_streak_days"], st["last_reset_legs"]), (1, 3.21, ["hook", "command"]))
+        self.assertEqual(ap.parse_ts(st["last_reset_at"]), self.at(77))
+        self.assertEqual(ap.parse_ts(st["legs"]["published"]["zero_since"]), self.T0)  # clean legs keep their own streak
+        st = self.step(st, 78, hook="miss")  # still broken: no second reset
+        self.assertEqual(st["resets"], 1)
+
+    def test_the_overall_streak_restarts_at_the_latest_leg_start(self):
+        st = self.step(ap.empty_streak(), 0)
+        st = self.step(st, 10, hook="miss")
+        st = self.step(st, 20)  # hook is clean again from hour 20
+        self.assertEqual(ap.parse_ts(st["zero_since"]), self.at(20))
+        self.assertEqual(ap.parse_ts(st["legs"]["published"]["zero_since"]), self.T0)
+
+    def test_a_miss_before_any_streak_is_not_a_reset(self):
+        st = self.step(ap.empty_streak(), 0, hook="miss")
+        self.assertEqual((st["zero_since"], st["resets"]), (None, 0))
+        self.assertIsNone(st["legs"]["hook"]["zero_since"])
+        self.assertIsNotNone(st["legs"]["command"]["zero_since"])
+
+    def test_an_unreadable_leg_is_unchanged_inside_the_gap_and_cleared_beyond_it(self):
+        st = self.step(ap.empty_streak(), 0)
+        st = self.step(st, 5, gap=6, hook="error")  # last_ok was hour 0: 5h < 6h
+        self.assertIsNotNone(st["legs"]["hook"]["zero_since"])
+        self.assertIsNotNone(st["zero_since"])
+        st = self.step(st, 7, gap=6, hook="error")  # 7h blind
+        self.assertIsNone(st["legs"]["hook"]["zero_since"])
+        self.assertEqual((st["resets"], st["last_reset_legs"]), (1, ["hook"]))
+
+    def test_an_error_leg_with_no_last_ok_never_starts(self):
+        st = self.step(ap.empty_streak(), 0, hook="error")
+        self.assertIsNone(st["legs"]["hook"]["zero_since"])
+        self.assertIsNone(st["zero_since"])
+
+    def test_an_unparseable_leg_start_is_replaced_by_a_clean_run(self):
+        st = self.step(ap.empty_streak(), 0)
+        st["legs"]["hook"]["zero_since"] = "not-a-time"  # hand-edited or corrupt field
+        st = self.step(st, 2)
+        self.assertEqual(ap.parse_ts(st["legs"]["hook"]["zero_since"]), self.at(2))
+        self.assertEqual(ap.parse_ts(st["zero_since"]), self.at(2))
+
+    def test_error_then_recovery_inside_the_gap_keeps_the_streak(self):
+        st = self.step(ap.empty_streak(), 0)
+        st = self.step(st, 3, gap=6, hook="error")
+        st = self.step(st, 6, gap=6)
+        self.assertEqual(ap.parse_ts(st["zero_since"]), self.T0)
+        self.assertEqual(st["resets"], 0)
+
+    def test_load_streak_tolerates_a_missing_or_bad_file(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.assertEqual(ap.load_streak(tmp / "none.json"), ap.empty_streak())
+
+    def test_an_unreadable_state_file_is_an_empty_streak_that_counts_as_a_reset(self):
+        tmp = Path(tempfile.mkdtemp())
+        missing = ap.load_streak(tmp / "none.json", NOW)
+        self.assertEqual((missing["resets"], missing["last_reset_legs"]), (0, []))  # first ever run: not a reset
+        for name, body in (("bad.json", "{nope"), ("list.json", "[]"), ("empty.json", ""), ("str.json", '"x"')):
+            (tmp / name).write_text(body)
+            got = ap.load_streak(tmp / name, NOW)
+            self.assertEqual((got["resets"], got["reset_alerted"], got["last_reset_legs"]), (1, 0, ["state-unreadable"]), name)
+            self.assertEqual(ap.parse_ts(got["last_reset_at"]), NOW)
+            self.assertIsNone(got["zero_since"])
+        (tmp / "dir.json").mkdir()  # exists, cannot be read as a file
+        self.assertEqual(ap.load_streak(tmp / "dir.json", NOW)["last_reset_legs"], ["state-unreadable"])
+        # hand-edited counters are coerced, not trusted
+        (tmp / "odd.json").write_text(json.dumps({"resets": "7", "reset_alerted": None, "legs": {"hook": 5}}))
+        odd = ap.load_streak(tmp / "odd.json", NOW)
+        self.assertEqual((odd["resets"], odd["reset_alerted"]), (0, 0))
+        self.assertIsNone(odd["legs"]["hook"]["zero_since"])
+        self.assertEqual(ap.safe_int(True), 0)
+        self.assertEqual(ap.safe_int(-3), 0)
+        self.assertEqual(ap.safe_int(4), 4)
+
+    def test_a_gap_between_full_runs_clears_every_leg_and_counts_as_a_reset(self):
+        st = self.step(ap.empty_streak(), 0)
+        st = self.step(st, 10)  # inside a 12h tolerance: kept
+        self.assertEqual((ap.parse_ts(st["zero_since"]), st["resets"]), (self.T0, 0))
+        st = self.step(st, 40, gap=12)  # nothing ran for 30h, then every leg reads clean
+        self.assertEqual(st["resets"], 1)
+        self.assertEqual(st["last_reset_legs"], ["gap"])
+        self.assertEqual(st["last_reset_streak_days"], round(10 / 24, 2))
+        self.assertEqual(ap.parse_ts(st["zero_since"]), self.at(40))  # a new streak starts now, not at hour 0
+        self.assertTrue(all(ap.parse_ts(st["legs"][n]["zero_since"]) == self.at(40) for n in ap.ALL_LEGS))
+        again = self.step(st, 41, gap=12)
+        self.assertEqual(again["resets"], 1)  # the new streak runs on
+
+    def test_a_gap_with_no_running_streak_is_not_a_reset_and_the_gap_ends_a_blind_leg_too(self):
+        st = self.step(ap.empty_streak(), 0, hook="miss")
+        st = self.step(st, 50, gap=12, hook="miss")
+        self.assertEqual(st["resets"], 0)
+        st = self.step(ap.empty_streak(), 0)
+        st = self.step(st, 50, gap=12, hook="error")  # gap AND blind: still one reset, still "gap"
+        self.assertEqual((st["resets"], st["last_reset_legs"], st["zero_since"]), (1, ["gap"], None))
+
+    def test_a_gap_reset_is_alerted_with_its_own_wording(self):
+        sent = []
+        with mock.patch.object(ap, "send_ntfy", lambda t, m: sent.append((t, m)) or True):
+            st = self.step(ap.empty_streak(), 0)
+            st = self.step(st, 40, gap=12)
+            ap.apply_reset_alert(st, {"legs": {}})
+            unreadable = ap.unreadable_streak(NOW)
+            ap.apply_reset_alert(unreadable, {"legs": {}})
+        self.assertIn("gap", sent[0][1])
+        self.assertIn("unknown", sent[1][1])
+        self.assertIn("unreadable", sent[1][1])
+
+    def test_the_last_full_run_timestamp_is_exported_only_when_set(self):
+        self.assertNotIn("artifact_parity_last_full_run_timestamp_seconds", ap.render_metrics({"legs": {}}, NOW))
+        st = self.step(ap.empty_streak(), 0)
+        text = ap.render_metrics({"legs": {}}, NOW, st)
+        self.assertIn(f"artifact_parity_last_full_run_timestamp_seconds {int(self.T0.timestamp())}\n", text)
+
+    def test_metrics_export_the_streak_and_default_to_zero(self):
+        rep = {"legs": {}}
+        zero = ap.render_metrics(rep, NOW)
+        self.assertIn("artifact_parity_zero_streak_days 0.0", zero)
+        self.assertIn('artifact_parity_leg_zero_streak_days{leg="command"} 0.0', zero)
+        self.assertIn("# TYPE artifact_parity_zero_streak_resets_total counter", zero)
+        self.assertIn("artifact_parity_zero_streak_resets_total 0", zero)
+        st = self.step(ap.empty_streak(), 0)
+        st = self.step(st, 6, hook="miss")
+        st = self.step(st, 8)
+        text = ap.render_metrics(rep, self.at(32), st)
+        self.assertIn("artifact_parity_zero_streak_days 1.0", text)  # restarted at hour 8, now hour 32
+        self.assertIn('artifact_parity_leg_zero_streak_days{leg="published"} 1.3333', text)
+        self.assertIn("artifact_parity_zero_streak_resets_total 1", text)
+        for line in text.splitlines():  # labels are leg names only
+            if line.startswith("artifact_parity_leg_zero_streak_days{"):
+                self.assertRegex(line, r'^artifact_parity_leg_zero_streak_days\{leg="[a-z_]+"\} ')
+
+
+class StreakMain(unittest.TestCase):
+    """main(): the streak is written by full runs only, exported, and a reset pages exactly once."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.cutover = write_cutover(self.tmp)
+        self.spool = self.tmp / "spool"
+        self.sent = []
+        self.ok = True
+        ntfy = mock.patch.object(ap, "send_ntfy", lambda title, msg: self.sent.append((title, msg)) or self.ok)
+        ntfy.start()
+        self.addCleanup(ntfy.stop)
+        self.clock = NOW
+        clock = mock.patch.object(ap, "now_utc", lambda: self.clock)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def run_main(self, extra=(), mc=None, legs=None):
+        src = FakeSources(self.tmp, mc=mc)
+        argv = ["--state-dir", str(self.tmp / "state"), "--metrics-file", str(self.tmp / "m.prom"),
+                "--sidecar-db", str(self.tmp / "sidecar.sqlite3"), "--vault-db", str(self.tmp / "vault.sqlite3"),
+                "--service-db", str(self.tmp / "service.sqlite3"), "--cutover-file", str(self.cutover),
+                "--command-spool", str(self.spool), "--soft-exit", "--streak-max-gap-hours", "1000000", *extra]
+        if legs:
+            argv += ["--legs", legs]
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            return ap.main(argv, src)
+
+    def streak(self):
+        return json.loads((self.tmp / "state" / "streak.json").read_text())
+
+    DIRECT = [{"key": "p/2026-12-04/x/index.html", "mtime": iso(900), "size": 1}]
+
+    def test_a_full_run_writes_the_streak_and_the_metrics(self):
+        self.assertEqual(self.run_main(), 0)
+        self.assertEqual(ap.parse_ts(self.streak()["zero_since"]), NOW)
+        self.clock = NOW + dt.timedelta(days=2)
+        self.run_main()
+        text = (self.tmp / "m.prom").read_text()
+        self.assertIn("artifact_parity_zero_streak_days 2.0", text)
+        for name in ap.ALL_LEGS:
+            self.assertIn(f'artifact_parity_leg_zero_streak_days{{leg="{name}"}} 2.0', text)
+        self.assertIn("artifact_parity_zero_streak_resets_total 0", text)
+
+    def test_a_partial_run_leaves_the_state_alone_and_exports_it(self):
+        self.run_main()
+        before = (self.tmp / "state" / "streak.json").read_text()
+        self.clock = NOW + dt.timedelta(days=1)
+        self.run_main(legs="published", mc=self.DIRECT)  # would reset a full run
+        self.assertEqual((self.tmp / "state" / "streak.json").read_text(), before)
+        self.assertIn("artifact_parity_zero_streak_days 1.0", (self.tmp / "m.prom").read_text())
+
+    def test_a_partial_alert_run_leaves_the_state_alone_even_when_it_is_corrupt(self):
+        self.run_main(extra=["--alert"])
+        path = self.tmp / "state" / "streak.json"
+        path.write_text("{truncated")
+        self.clock = NOW + dt.timedelta(hours=1)
+        self.run_main(extra=["--alert"], legs="published")
+        self.assertEqual(path.read_text(), "{truncated")
+        self.assertEqual([t for t, _ in self.sent if "reset" in t], [])  # the next full run owns the reset
+
+    def test_no_state_means_no_streak_file_and_zero_metrics(self):
+        self.run_main(extra=["--no-state"])
+        self.assertFalse((self.tmp / "state" / "streak.json").exists())
+        self.assertIn("artifact_parity_zero_streak_days 0.0", (self.tmp / "m.prom").read_text())
+
+    def test_a_reset_sends_one_ntfy_and_a_failed_one_retries(self):
+        self.run_main(extra=["--alert"])
+        self.assertEqual(self.sent, [])
+        self.clock = NOW + dt.timedelta(days=3, hours=5)
+        self.ok = False
+        self.run_main(extra=["--alert"], mc=self.DIRECT)  # a direct write resets the streak; ntfy fails
+        self.assertEqual(self.streak()["resets"], 1)
+        self.assertEqual(self.streak()["reset_alerted"], 0)
+        self.assertTrue(any(t == "artifact-parity: zero streak reset" for t, _ in self.sent))
+        self.ok = True
+        self.sent.clear()
+        self.clock += dt.timedelta(hours=1)
+        self.run_main(extra=["--alert"], mc=self.DIRECT)  # retried
+        reset = [(t, m) for t, m in self.sent if t == "artifact-parity: zero streak reset"]
+        self.assertEqual(len(reset), 1)
+        self.assertIn("3.21 clean days", reset[0][1])
+        self.assertIn("published", reset[0][1])
+        self.assertEqual(self.streak()["reset_alerted"], 1)
+        self.sent.clear()
+        self.clock += dt.timedelta(hours=1)
+        self.run_main(extra=["--alert"], mc=self.DIRECT)  # nothing new
+        self.assertFalse([1 for t, _ in self.sent if t == "artifact-parity: zero streak reset"])
+
+    def test_a_corrupt_streak_file_fires_the_reset_ntfy_and_the_counter_once(self):
+        self.run_main(extra=["--alert"])
+        (self.tmp / "state" / "streak.json").write_text("{truncated")
+        self.clock += dt.timedelta(hours=1)
+        self.run_main(extra=["--alert"])
+        resets = [m for t, m in self.sent if t == "artifact-parity: zero streak reset"]
+        self.assertEqual(len(resets), 1)
+        self.assertIn("state-unreadable", resets[0])
+        self.assertEqual((self.streak()["resets"], self.streak()["reset_alerted"]), (1, 1))
+        self.assertIn("artifact_parity_zero_streak_resets_total 1", (self.tmp / "m.prom").read_text())
+        self.assertIn("artifact_parity_last_full_run_timestamp_seconds", (self.tmp / "m.prom").read_text())
+        self.sent.clear()
+        self.clock += dt.timedelta(hours=1)
+        self.run_main(extra=["--alert"])
+        self.assertEqual([t for t, _ in self.sent if "reset" in t], [])  # not again
+
+    def test_a_missing_streak_file_is_a_first_run_not_a_reset(self):
+        self.run_main(extra=["--alert"])
+        self.assertEqual((self.streak()["resets"], self.sent), (0, []))
+
+    def test_without_alert_no_reset_ntfy_is_sent(self):
+        self.run_main()
+        self.clock += dt.timedelta(days=1)
+        self.run_main(mc=self.DIRECT)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.streak()["resets"], 1)
 
 
 if __name__ == "__main__":

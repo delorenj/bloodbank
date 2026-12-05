@@ -358,3 +358,19 @@ source_spec: `spec-5-5-lock-writes-retire-legacy.md`
 severity: low
 reason: Rerun at review: 113/114, "FAIL S: exactly the three committed policies are attached" with attached = private-rw, projects-rw, share-rw, staging-ro. private-rw was already attached in the before state, so this predates 5.5. Fix by adding the private policy to POLICIES (and its committed-file comparison) or by checking a superset.
 status: open
+
+### DW-46: Unreadable `deferred:` items in spec-5-6-parity-and-live-status.md
+origin: spec-deferred-malformed 7a9de2b1700f
+location: n/a
+source_spec: `spec-5-6-parity-and-live-status.md`
+severity: low
+reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str); item 2: not a mapping (got str); item 3: not a mapping (got str); item 4: not a mapping (got str). Read `spec-5-6-parity-and-live-status.md`'s frontmatter and re-file them by hand.
+status: open
+
+### DW-47: The ops/live test suites (artifact-parity, live-gate) and the promtool rule test run in no mise task or CI step.
+origin: spec-deferred fa77a150dde6
+location: mise.toml, .github/workflows/ci.yml, ops/live/
+source_spec: `spec-5-6-parity-and-live-status.md`
+severity: medium
+reason: mise.toml unittest discover entries cover only agent-hooks and cli/tests; .github/workflows/ci.yml has no ops/live step; spec-2-4 already records the same gap for ops/live. The unattended live gate (flip plus push) and the streak it reads are therefore guarded only by hand-run tests. Pre-existing for the whole ops/live tree; the fix is repo-wide wiring (a smoketest:live-ops task chained into smoketest:ops or CI, plus an automated promtool run).
+status: open
