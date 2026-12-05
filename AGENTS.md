@@ -134,6 +134,17 @@ alongside each service, using publishers generated from the local
 - Hermes PM runtime state under `agents/hermes/pm/runtime/` is operator-local. It is no longer a submodule: `agents/hermes/pm/.gitignore` ignores `runtime/` wholesale, `.gitmodules` is empty, and nothing under it is tracked. That directory holds `auth.json` and other credentials, so it must stay fully ignored — do not re-add it as a submodule.
 - Keep BMAD artifacts concise and ticket-scoped; avoid process bloat.
 
+## Inside a bmad-loop session (`BMAD_LOOP_MODE=1`)
+
+The loop runs in the dedicated clone `~/code/bloodbank-loop` and records each story's baseline
+SHA. **Never `git pull`, `git rebase`, `git reset` or `git push` this repo from a loop session.**
+A mid-run rebase rewrites the previous story's commit, the baseline no longer matches, and the
+run pauses with a false "manual recovery needed" (story 3-3, 2026-12-05). Commit locally and
+stop: the clone's post-commit hook pushes each story's final commit and
+`ops/bmad-loop-epic.sh` rebases and lands the rest. This overrides the global "always pull and
+push" rule for this one repo in loop mode only. Other repos a story touches (skills, 33GOD)
+still commit and push as usual.
+
 ## Conventions
 
 - **Event naming contract is `docs/event-naming.md`.** It is the single source
