@@ -442,7 +442,8 @@ Segment 4 of `type` MUST be one of:
 | `target`           | `watch`                  | One watched target (a person or organisation the operator keeps watch on): `detected` (an inbound message of any provider was matched to it) and `routed` (the sink filed or updated a ticket, only notified, skipped a duplicate, or failed). `data.watch_id` is the target's slug; `ordering_key = watch:<watch_id>`. |
 | `implementation`   | `game`                   | Candidate: `started` once per canonical new-game implementation, not per retry, reservation or revision. |
 | `pack`             | `game`                   | Candidate: `released`, one exact immutable pack/version/hash actually playable on verified channels, not upload/registration/deploy. |
-| `app_launch`       | `project`                | Candidate: `recorded`, first actual native app startup per persisted installation + native bundle/version/final iOS build (§11.5). |
+|| `app_launch`     | `project`                | Candidate: `recorded`, first actual native app startup per persisted installation + native bundle/version/final iOS build (§11.5). ||
+|| `device`         | `project`                | Device enrollment and management: enrollment commands and lifecycle facts. ||
 | `concept_pool`     | `game`                   | Candidate: `breached` projects an existing complete low-water episode; never a competing threshold evaluator. |
 | `item`             | `game`                   | Candidate: `created` once per new ready Thing landed in content main; registry status remains explicit and separate. |
 
@@ -484,7 +485,7 @@ covers every inbound human message, texts included.
 `generated`, `appended`, `received`, `sent`, `granted`, `denied`, `opened`,
 `closed`, `spawned`, `exited`, `checked_out`, `requested`, `invoked`,
 `recorded`, `triaged`, `updated`, `reached`, `resolved`, `detected`,
-`flagged`, `routed`, `breached`, `observed`, `clocked_in`, `clocked_out`.
+`flagged`, `routed`, `breached`, `observed`, `clocked_in`, `clocked_out`, `enrolled`, `verified`,
 `delegated`, `raised`, `released`, `expired`, `skipped`, `notified`,
 `revoked` (`billing.rule.revoked`: a rule was revoked; the rule's recording stays), `issued` (`billing.invoice.issued`: a statement was frozen on the ledger), `delivered` (`billing.invoice.delivered`: an issued statement was raised on a delivery rail),
 `fired` (`cron.tick.fired`: the UTC minute heartbeat every candybar schedule keys off),
@@ -504,8 +505,9 @@ file publishes one, chunk 1 of 1, when that file is up), `mirrored`
 ### 8.2 Command actions (imperative present)
 
 `create`, `resume`, `start`, `end`, `complete`, `fail`, `cancel`, `generate`,
-`append`, `receive`, `send`, `grant`, `deny`, `open`, `close`, `spawn`,
-`kill`, `checkout`, `invoke`, `request`, `toggle`, `clock_in`, `clock_out`,
+`append`, `receive`, `send`, `grant`, `deny`, `open`, `close`, `spawn`, `kill`,
+`checkout`, `invoke`, `request`, `toggle`, `clock_in`, `clock_out`,
+`enroll`,
 `steward` (`cron.candybar.steward`: run one steward task for a candybar),
 `publish` (`audio.harvest.publish`: publish a reviewed transcript harvest as tickets; event pair `published`).
 

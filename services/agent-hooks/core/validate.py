@@ -83,7 +83,7 @@ ALLOWED_ENTITIES = frozenset({
     "decision", "intake", "task", "board", "maintenance", "skill",
     "approval_request",
     "worktree", "branch", "diff",
-    "file", "transcription", "memo",
+    "file", "transcription", "memo", "device",
     # audio: one dropped sound file as the phone hears it (earshot channel player); phases detected/started/ended/failed/skipped
     "earshot",
     "mission", "checkpoint", "gate", "roadmap", "status",
@@ -140,6 +140,7 @@ GAME_ENTITY_ACTIONS = {
 ENTITY_DOMAINS = {entity: frozenset({"game"}) for entity in GAME_ENTITY_ACTIONS}
 ENTITY_DOMAINS["app_launch"] = frozenset({"project"})
 ENTITY_DOMAINS["feedback"] = frozenset({"review"})
+ENTITY_DOMAINS["device"] = frozenset({"project"})
 APP_LAUNCH_TYPE = "bloodbank.project.app_launch.recorded"
 GAME_EVENT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://33god.dev/bloodbank/game")
 
@@ -149,7 +150,7 @@ EVENT_ACTIONS = frozenset({
     "opened", "closed", "spawned", "exited", "checked_out",
     "requested", "invoked", "recorded", "triaged",
     "updated", "reached", "resolved",
-    "detected", "flagged", "routed", "breached", "observed", "clocked_in", "clocked_out",
+    "detected", "flagged", "routed", "breached", "observed", "clocked_in", "clocked_out", "enrolled", "verified",
     "delegated", "raised", "released", "expired", "exhausted",
     "skipped", "annotated", "notified",
     # audio.memo journey stages (voice memo -> transcript -> agent command -> spoken reply)
@@ -179,7 +180,7 @@ COMMAND_ACTIONS = frozenset({
     "create", "resume", "start", "end", "complete", "fail", "cancel",
     "generate", "append", "receive", "send", "grant", "deny",
     "open", "close", "spawn", "kill", "checkout", "invoke",
-    "request", "toggle", "clock_in", "clock_out",
+    "request", "toggle", "clock_in", "clock_out", "enroll",
     # cron.candybar.steward: run one steward task (enrich, fix, evaluate) for a candybar
     "steward",
     # audio.harvest.publish: publish a reviewed harvest as tickets (event pair: published)
@@ -375,6 +376,11 @@ PROJECT_ARTIFACT_TYPE = "bloodbank.project.artifact.created"
 PROJECT_ARTIFACT_PUBLISHED_TYPE = "bloodbank.project.artifact.published"
 # I-16: the one door for creating an artifact (command + reply share one type and one schema).
 PROJECT_ARTIFACT_CREATE_TYPE = "bloodbank.project.artifact.create"
+# PROJECT_DEVICE_ENROLL_TYPE is the command+reply type for device enrollment; the reply retains it.
+PROJECT_DEVICE_ENROLL_TYPE = "bloodbank.project.device.enroll"
+# Lifecycle facts for device enrollment (all events are narrow, no project object).
+PROJECT_DEVICE_ENROLL_ENROLLED_TYPE = "bloodbank.project.device.enrolled"
+PROJECT_DEVICE_ENROLL_VERIFIED_TYPE = "bloodbank.project.device.verified"
 # Fixed namespace for artifact.published ids (contract, not configuration): the
 # publisher and the validator derive artifact_id and the envelope id from it.
 PROJECT_ARTIFACT_PUBLISHED_NAMESPACE = uuid.UUID("6f1b0c4e-3d2a-5b8e-9c71-a0b1c2d3e4f5")
