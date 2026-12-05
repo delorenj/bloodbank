@@ -22,7 +22,9 @@ from concerns import context_output, normalized, result
 HOME = Path.home()
 STATE_ROOT = HOME / ".local/state/automaticai/session-proof"
 PROOF_CLI = HOME / "docker/stacks/ai/newapi/ops/gateway-proof.py"
-SKILL = HOME / "code/skillex/all-skills/automaticai-provider-gateway-lazy-migration-strategy/SKILL.md"
+# The client-portal hub's consumer-migration sub-skill (skillex ADR-0002); the old
+# automaticai-provider-gateway-lazy-migration-strategy skill is a redirect stub.
+SKILL = HOME / "code/client-portal/skills/client-portal/subskills/consumer-migration/SUBSKILL.md"
 OWNER = HOME / ".agents/providers/automaticai"
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
 MARKER = re.compile(r"AAI_ROUTE_PROOF_[0-9a-f]{32}\Z")
@@ -180,7 +182,7 @@ def audit(data: dict) -> dict:
 def migration_context(snapshot: dict) -> str:
     return (
         f"AutomaticAI routing: {snapshot['authority']} selects {snapshot['provider']} / {snapshot['model'] or 'unknown model'} outside the gateway. "
-        "Apply $automaticai-provider-gateway-lazy-migration-strategy now. "
+        "Apply the `client-portal` hub's consumer-migration sub-skill now. "
         f"Read {SKILL}. Immediately fork a remediation agent for the canonical Codex owner {OWNER}; "
         "give explicit file ownership, preserve unrelated edits, and join an existing worker for that owner instead of duplicating it. "
         "If you are already assigned this migration, resolve it inline without recursively forking. "
