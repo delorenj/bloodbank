@@ -2,7 +2,7 @@
 title: 'Story 4.3: Backfill and live proof'
 type: 'feature'
 created: '2026-12-05'
-status: 'awaiting-operator'
+status: done
 operator_actions:
   - >-
     Pick the DeLoDocs folder for slug `unassigned` (59 held published facts) and run `cd ~/code/bloodbank-loop && ARTIFACT_VAULT_ROOT=~/code/DeLoDocs ARTIFACT_VAULT_MAPPING=~/.config/bloodbank/artifact-vault-mapping.json python3 services/artifact-vault-projector/main.py --hold-resolve-map unassigned <Projects/Folder>`; it writes the mapping and projects the held facts.
@@ -250,3 +250,18 @@ Rejected:
 **Residual risks:**
 - Until the epic lands and `bloodbank-artifact-vault-projector` restarts on the new code, nothing drains the published durable. The hand-started projector used for the proof has stopped. New facts wait on the durable (7-day `max_age`) and stay in Candystore, where `--backfill` picks them up.
 - The parity vault leg stays red (114) until the operator mappings are done.
+
+## Operator Confirmation
+
+Confirmed 2026-12-05: the external actions this story owed were carried out.
+
+- Pick the DeLoDocs folder for slug `unassigned` (59 held published facts) and run `cd ~/code/bloodbank-loop && ARTIFACT_VAULT_ROOT=~/code/DeLoDocs ARTIFACT_VAULT_MAPPING=~/.config/bloodbank/artifact-vault-mapping.json python3 services/artifact-vault-projector/main.py --hold-resolve-map unassigned <Projects/Folder>`; it writes the mapping and projects the held facts.
+- Pick the DeLoDocs folder for slug `green-in-between` (19 held published facts) and run `cd ~/code/bloodbank-loop && ARTIFACT_VAULT_ROOT=~/code/DeLoDocs ARTIFACT_VAULT_MAPPING=~/.config/bloodbank/artifact-vault-mapping.json python3 services/artifact-vault-projector/main.py --hold-resolve-map green-in-between <Projects/Folder>`; it writes the mapping and projects the held facts.
+- Pick the DeLoDocs folder for slug `bluey-avatar-studio` (12 held published facts) and run `cd ~/code/bloodbank-loop && ARTIFACT_VAULT_ROOT=~/code/DeLoDocs ARTIFACT_VAULT_MAPPING=~/.config/bloodbank/artifact-vault-mapping.json python3 services/artifact-vault-projector/main.py --hold-resolve-map bluey-avatar-studio <Projects/Folder>`; it writes the mapping and projects the held facts.
+- Pick the DeLoDocs folder for slug `heyma` (3 held published facts) and run `cd ~/code/bloodbank-loop && ARTIFACT_VAULT_ROOT=~/code/DeLoDocs ARTIFACT_VAULT_MAPPING=~/.config/bloodbank/artifact-vault-mapping.json python3 services/artifact-vault-projector/main.py --hold-resolve-map heyma <Projects/Folder>`; it writes the mapping and projects the held facts.
+- Pick the DeLoDocs folder for slug `trinote` (2 held published facts) and run `cd ~/code/bloodbank-loop && ARTIFACT_VAULT_ROOT=~/code/DeLoDocs ARTIFACT_VAULT_MAPPING=~/.config/bloodbank/artifact-vault-mapping.json python3 services/artifact-vault-projector/main.py --hold-resolve-map trinote <Projects/Folder>`; it writes the mapping and projects the held facts.
+- Pick the DeLoDocs folder for slug `pilot` (2 held published facts) and run `cd ~/code/bloodbank-loop && ARTIFACT_VAULT_ROOT=~/code/DeLoDocs ARTIFACT_VAULT_MAPPING=~/.config/bloodbank/artifact-vault-mapping.json python3 services/artifact-vault-projector/main.py --hold-resolve-map pilot <Projects/Folder>`; it writes the mapping and projects the held facts.
+- Pick a DeLoDocs folder for each one-fact slug (tolt-311-proof, tmp, tagline, page, mf-sample, holoc89, holoc81, gruvato-kit-chart, gibss, gibkit, gallery, ev, ears7r5, ears7-r4, ears7, delosip, cack-device) and run `cd ~/code/bloodbank-loop && ARTIFACT_VAULT_ROOT=~/code/DeLoDocs ARTIFACT_VAULT_MAPPING=~/.config/bloodbank/artifact-vault-mapping.json python3 services/artifact-vault-projector/main.py --hold-resolve-map <slug> <Projects/Folder>` once per slug; for a fact that must never land in the vault, add its id with a reason under `vault_facts` in ops/live/parity-acknowledged.json instead.
+- Run `python3 ops/live/artifact-parity.py --legs vault --json --no-metrics --no-state` from ~/code/bloodbank-loop and confirm the vault leg reports `missing: 0`.
+
+_Appended by the bmad-loop orchestrator (`bmad-loop confirm`, #335): a human confirmed these external actions out of band, and the story was advanced from `awaiting-operator` to `done`._
