@@ -463,6 +463,17 @@ updates the durable in place (`add_consumer` with the lane's config; JetStream
 other mismatch is still refused. Switching detach off lowers it again the same
 way.
 
+## Sessions: one per batch turn
+
+A batch command (`bloodbank.agent.invocation.start`: Krebs dispatch, review and
+triage turns, the n8n Fleet node) that carries no `data.thread_id` runs in its
+own Hermes session, `bloodbank:<correlationid>:<command_id>`. A ticket keeps one
+correlation id for life, and Hermes no longer rotates gateway conversations on a
+timer, so the old per-correlation thread grew without end until no model route
+could take it. A redelivery of the same command still resumes its own
+transcript. Interactive and feedback commands keep `bloodbank:<correlationid>`;
+send `data.thread_id` to choose a thread.
+
 ## Per-turn model: `data.model`
 
 A command may carry `data.model`, a model route for that turn only

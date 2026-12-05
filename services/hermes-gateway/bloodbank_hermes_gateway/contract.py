@@ -503,6 +503,27 @@ def registry_bloodbank_enabled(agent_id: str, bloodbank: Mapping[str, Any]) -> b
     )
     return False
 
+def default_thread_id(lane: str, correlation_id: str, command_id: str) -> str:
+    """The Hermes session a command lands in when it names no ``data.thread_id``.
+
+    A batch command (Krebs dispatch, review and triage turns, the n8n Fleet node)
+    is a self-contained turn: its prompt carries every fact it needs, and one
+    ticket reuses one correlation id for its whole life. Keyed on the correlation
+    id, every turn and every retry for a ticket appended to one Hermes session
+    that nothing ever ends, and Hermes' gateway no longer rotates conversations
+    on a timer. Sessions grew past 100K tokens, then no model route could take
+    them (429 ``free_pool_context_too_small``) and the ticket stayed failed
+    forever. So a batch turn without a thread gets a session of its own, keyed
+    on its command id (a redelivery of the same command still resumes its own
+    partial transcript). Interactive and feedback commands are conversations,
+    so they keep the per-correlation thread. A producer that wants continuity
+    sends ``data.thread_id``."""
+
+    if lane == BATCH.name:
+        return f"bloodbank:{correlation_id}:{command_id}"
+    return f"bloodbank:{correlation_id}"
+
+
 @dataclass(frozen=True)
 class Invocation:
     envelope: dict[str, Any]
@@ -531,7 +552,8 @@ class Invocation:
             profile=profile,
             target_agent_id=data["target_agent_id"].strip(),
             prompt=data["prompt"].strip(),
-            thread_id=data.get("thread_id") or f"bloodbank:{correlation_id}",
+            thread_id=data.get("thread_id")
+            or default_thread_id(lane, correlation_id, command_id),
             turn_id=data.get("turn_id") or command_id,
             invocation_id=command_id,
             lane=lane,

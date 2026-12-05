@@ -792,3 +792,32 @@ def test_rejected_pre_start_event_closes_a_queued_fact(valid_command, repo_root)
         invocation, reason="route_gone", message="route gone",
         occurred_at="2026-11-18T12:00:00Z",
     )
+
+
+def test_batch_turn_without_a_thread_gets_its_own_session(valid_command):
+    """One ticket, one correlation id: each Krebs turn must not share a Hermes session."""
+    valid_command["data"].pop("thread_id")
+    first = Invocation.from_envelope(valid_command, "bloodbank-pm", "batch")
+    again = Invocation.from_envelope(valid_command, "bloodbank-pm", "batch")
+    later = {**valid_command, "command_id": "11111111-1111-4111-8111-111111111111"}
+    second = Invocation.from_envelope(later, "bloodbank-pm", "batch")
+    correlation = valid_command["correlationid"]
+    assert first.thread_id == f"bloodbank:{correlation}:{valid_command['command_id']}"
+    assert again.thread_id == first.thread_id  # a redelivery resumes its own transcript
+    assert second.thread_id != first.thread_id  # the next turn starts clean
+
+
+def test_interactive_turn_without_a_thread_keeps_the_correlation_thread(valid_command):
+    valid_command["data"].pop("thread_id")
+    one = Invocation.from_envelope(valid_command, "bloodbank-pm", "interactive")
+    two = Invocation.from_envelope(
+        {**valid_command, "command_id": "22222222-2222-4222-8222-222222222222"},
+        "bloodbank-pm",
+        "interactive",
+    )
+    assert one.thread_id == two.thread_id == f"bloodbank:{valid_command['correlationid']}"
+
+
+def test_an_explicit_thread_id_always_wins(valid_command):
+    valid_command["data"]["thread_id"] = "pinned"
+    assert Invocation.from_envelope(valid_command, "bloodbank-pm", "batch").thread_id == "pinned"
