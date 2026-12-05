@@ -430,6 +430,44 @@ class HookHubWatch(unittest.TestCase):
         self.assertEqual(unwatched, [], "hook-hub imports these once and would keep running stale copies")
 
 
+class TargetWatchWatch(unittest.TestCase):
+    """target-watch-match and -sink run services/target-watch/.venv/bin/target-watch from the checkout and
+    import the validator (services/agent-hooks/core) once, and read the schemas tree, from the same checkout."""
+
+    UNITS = ("target-watch-match.service", "target-watch-sink.service")
+
+    def test_every_module_target_watch_loads_from_outside_its_tree_is_watched(self):
+        repo = HERE.parents[1]
+        tw_dir = repo / "services" / "target-watch"
+        probe = (
+            "import json, sys\n"
+            f"sys.path.insert(0, {str(tw_dir)!r})\n"
+            "from target_watch import envelope\n"
+            "envelope._validator()\n"  # what match_service.py and sink.py call on every envelope
+            "print(json.dumps([getattr(m, '__file__', None) for m in list(sys.modules.values())]))\n")
+        out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,
+                             stdin=subprocess.DEVNULL, timeout=60)
+        import json as _json
+        loaded = {str(Path(f).resolve()) for f in _json.loads(out.stdout) if f}
+        outside = sorted(f for f in loaded if rl._under(f, str(repo)) and not rl._under(f, str(tw_dir)))
+        self.assertTrue(outside, "the probe should load agent-hooks modules")
+        for name in self.UNITS:
+            rows = [str(repo / rel) for rel in rl.WATCH[name]]
+            unwatched = [f for f in outside if not any(f == r or rl._under(f, r) for r in rows)]
+            self.assertEqual(unwatched, [], f"{name} imports these once and would keep running stale copies")
+
+    def test_both_units_watch_the_schema_tree_they_index_and_validate_against(self):
+        for name in self.UNITS:
+            self.assertIn("schemas", rl.WATCH[name], name)  # xsender.py scans it; core.validate loads its JSON
+
+    def test_a_landing_that_touches_only_the_validator_restarts_both_units(self):
+        repo = HERE.parents[1]
+        for name in self.UNITS:
+            watched = rl.WATCH[name]
+            self.assertTrue(any(rl._under("services/agent-hooks/core/validate.py", rel) for rel in watched), name)
+            self.assertTrue(any(rl._under("schemas/bloodbank/project/x.json", rel) for rel in watched), name)
+
+
 class Restart(unittest.TestCase):
     def system(self, states):
         sysm = rl.System(SHARED, CLONE)

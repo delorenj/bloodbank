@@ -147,12 +147,40 @@ class SessionState:
     def current_turn_id(self) -> str:
         return self._data.get("current_turn_id") or f"{self.session_id}:turn:{max(self.conversation_turn_number, 1)}"
 
-    def begin_turn(self, native_turn_id: str | None = None) -> str:
-        """Persist one prompt/response identity independently of tool counts."""
+    def begin_turn(self, native_turn_id: str | None = None, *, event_id: str | None = None) -> str:
+        """Persist one prompt/response identity independently of tool counts.
+
+        With `event_id` (the hub's pinned id) the turn is recorded in the replay ledger in the SAME save, so
+        a replay of this publication finds it already counted."""
         self._data["conversation_turn_number"] = self.conversation_turn_number + 1
         self._data["current_turn_id"] = native_turn_id or f"{self.session_id}:turn:{self.conversation_turn_number}"
+        self._note_step(event_id, "turn")
         self._save()
         return self.current_turn_id
+
+    # Replay ledger (DW-55): which steps of ONE publication (its pinned event id) already ran. A session's hooks
+    # are serialized by the hub, so only the latest id matters; a new id starts a new ledger.
+    def replay_steps(self, event_id: str | None) -> set[str]:
+        ledger = self._data.get("replay_ledger")
+        if not event_id or not isinstance(ledger, dict) or ledger.get("event_id") != event_id:
+            return set()
+        return {s for s in ledger.get("steps", []) if isinstance(s, str)}
+
+    def _note_step(self, event_id: str | None, step: str) -> None:
+        if not event_id:
+            return
+        ledger = self._data.get("replay_ledger")
+        if not isinstance(ledger, dict) or ledger.get("event_id") != event_id:
+            ledger = {"event_id": event_id, "steps": []}
+        if step not in ledger["steps"]:
+            ledger["steps"].append(step)
+        self._data["replay_ledger"] = ledger
+
+    def mark_step(self, event_id: str | None, step: str) -> None:
+        """Record that `step` of the publication `event_id` ran. A no-op without an id."""
+        if event_id:
+            self._note_step(event_id, step)
+            self._save()
 
     @property
     def tools_used(self) -> dict[str, int]:

@@ -11,8 +11,12 @@ memory again, so a second restart spools whatever is still unfinished.
 
 A publisher that was running when the grace ended may already have reached the broker. Its replay
 reuses the same envelope id (publish_event_id: uuid5 of the invocation id, handed to the publisher as
-BB_HOOK_EVENT_ID), and Candystore stores an event id once (ON CONFLICT (id) DO NOTHING): the event is
-published exactly once by id.
+BB_HOOK_EVENT_ID), and every layer keys on it: Candystore stores an event id once (ON CONFLICT (id) DO NOTHING),
+the wire carries it as Nats-Msg-Id (JetStream drops a duplicate), and the publisher keeps a per-session ledger
+of the steps that id already applied (turn counted, before/post-publish bookkeeping, published) so a replay of a
+publisher that had started neither recounts the turn nor sends the event again (core/session.py replay_steps,
+core/publisher.py run). An attention alert carries the pinned id and a marker file records it was sent.
+What is left is at-least-once for a core-NATS subscriber when the kill lands between the PUB and the ledger write.
 
 Files are 0600 in a 0700 directory beside the receipt journal: they hold hook payloads, which the
 journal never does. Stdlib only.

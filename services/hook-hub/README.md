@@ -286,10 +286,16 @@ day's log.
   A row marked `spooled` whose file is gone fails as `spool_lost`; an unreadable file is renamed
   `*.corrupt` and logged, and the rest still replays. Behavioral handlers (non-publishers) are still
   `interrupted`, never replayed: their side effects are not idempotent.
-  **Exactly once by event id.** A publisher that was running at the stop may already have put its
-  event on the broker. Every publisher run gets `BB_HOOK_EVENT_ID=uuid5(invocation_id)`
-  (`publish_event_id`) and uses it as the envelope id unless its adapter roots the event itself, so a
-  replay re-sends the same id and Candystore (`ON CONFLICT (id) DO NOTHING`) keeps one row. If the
+  **Idempotent by event id, at every layer.** A publisher that was running at the stop may already
+  have counted its turn and put its event on the broker. Every publisher run gets
+  `BB_HOOK_EVENT_ID=uuid5(invocation_id)` (`publish_event_id`) and uses it as the envelope id unless its
+  adapter roots the event itself. Candystore (`ON CONFLICT (id) DO NOTHING`) keeps one row; the wire
+  carries the id as `Nats-Msg-Id`, so JetStream drops a duplicate; and the publisher keeps a ledger of
+  the steps that id already applied in the session state (`replay_ledger`: turn counted, before-publish,
+  published, post-publish), so a replay neither recounts the turn nor sends the event again. An
+  attention alert carries the pinned id too and a marker file (`alert-sent/<id>`) records it went out.
+  The residue is at-least-once for a core-NATS subscriber when the kill lands between the PUB and the
+  ledger write. If the
   spool cannot be written (disk full) the old behavior applies and the log says `publish spool write
   failed`. `hub.publish_spool` in `/v1/hooks/status` reports `spooled_at_stop`, `replayed_at_start`,
   `queued_now` and `files`. `TimeoutStopSec` stays 5 s on purpose (see the unit file): the spool

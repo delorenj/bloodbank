@@ -70,6 +70,13 @@ WATCH = {
     "hook-hub.service": ("services/agent-hooks/core", "services/agent-hooks/codex_native.py",
                          "services/agent-hooks/cli_paths.py"),
 }
+# target-watch (both units, WorkingDirectory services/target-watch): envelope.py puts services/agent-hooks on
+# sys.path and imports core.validate once, then match_service.py / sink.py call it on every envelope;
+# xsender.py and core.validate read the schemas tree. Without these rows a landing that touched only
+# core/validate.py or a schema left both units on the stale validator for days (measured 2026-12-05).
+_TARGET_WATCH = ("services/agent-hooks/core", "schemas")
+WATCH["target-watch-match.service"] = _TARGET_WATCH
+WATCH["target-watch-sink.service"] = _TARGET_WATCH
 # Daemons that re-exec themselves (same PID, so systemd's start time never moves) when their script or
 # services/agent-hooks/core changes: services/agent-hooks/core/hotreload.py. A restart would only repeat it.
 SELF_RELOADING = frozenset({"asm-orcapaint.service", "asm-tabpaint.service"})

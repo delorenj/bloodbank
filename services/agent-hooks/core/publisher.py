@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from typing import Any
 
 from core.envelope import build_envelope, now_iso
@@ -136,7 +137,7 @@ def zellij_origin() -> dict[str, Any]:
 
 
 def build_attention_envelope(
-    adapter: ClientAdapter, hook_name: str, payload: Any
+    adapter: ClientAdapter, hook_name: str, payload: Any, *, event_id: str | None = None
 ) -> dict[str, Any]:
     pane = os.environ.get("ZELLIJ_PANE_ID", "")
     session = os.environ.get("ZELLIJ_SESSION_NAME", "")
@@ -150,7 +151,7 @@ def build_attention_envelope(
         raise ValueError("missing/oversized session or pane outside u32")
     envelope = {
         "specversion": "1.0",
-        "id": adapter.attention_event_id(payload),
+        "id": event_id or adapter.attention_event_id(payload),
         "source": adapter.source,
         "type": DECKARD_ATTENTION_TYPE,
         "subject": DECKARD_ATTENTION_SUBJECT,
@@ -250,7 +251,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
 
     alert_kind = resolve_alert_map(adapter.agent_dir).get(hook_name)
     if alert_kind is not None:
-        return _fanout_alert(adapter, hook_name, alert_kind, payload, report=report)
+        return _fanout_alert(adapter, hook_name, alert_kind, payload, report=report, pinned=pinned)
 
     event_map = resolve_map(adapter.agent_dir, adapter.default_map)
     mapping = event_map.get(hook_name)
@@ -266,8 +267,11 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     resume = isinstance(payload, dict) and payload.get("source") == "resume"
     if adapter.should_reset_session(ce_type, hook_name) and not (resume and native_id == session.session_id):
         session.reset(native_id)
-    if ce_type == "bloodbank.conversation.turn.started":
-        session.begin_turn(adapter.native_turn_id(payload))
+    # What this publication (the hub's pinned event id) already did, when the hub replays it after a restart
+    # (DW-55): empty for a first run and for a publisher run outside the hub.
+    done = session.replay_steps(pinned)
+    if ce_type == "bloodbank.conversation.turn.started" and "turn" not in done:
+        session.begin_turn(adapter.native_turn_id(payload), event_id=pinned)
 
     correlation_id = adapter.get_correlation_id(session, payload)
     causation_id = adapter.get_causation_id(
@@ -309,7 +313,9 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
         adapter.log(f"handler failed hook={hook_name} type={ce_type} err={exc!r}")
         return 1 if os.environ.get("BLOODBANK_HOOK_STRICT") == "1" else 0
 
-    adapter.before_publish(session, ce_type, payload, argv)
+    if "before" not in done:
+        adapter.before_publish(session, ce_type, payload, argv)
+        session.mark_step(pinned, "before")
 
     if os.environ.get("BLOODBANK_ENABLED", "true") != "true":
         _report(report, "skipped", "publisher_disabled", envelope)
@@ -319,7 +325,13 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     subject = envelope["subject"]
     body = json.dumps(envelope).encode("utf-8")
     try:
-        nats_publish(subject, body, client_name=adapter.nats_client_name)
+        if "published" in done:
+            adapter.log(f"replay: {subject} id={envelope['id']} already published, not sent again")
+        elif pinned:
+            # The event id as Nats-Msg-Id: JetStream drops a duplicate of a publication a kill left unrecorded.
+            nats_publish(subject, body, client_name=adapter.nats_client_name, msg_id=envelope["id"])
+        else:
+            nats_publish(subject, body, client_name=adapter.nats_client_name)
     except (OSError, RuntimeError, ValueError) as exc:
         _report(report, "failed", "transport_failed", envelope)
         adapter.log(f"publish failed ({subject}): {exc}")
@@ -329,8 +341,11 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     # The transport result is already known even if a local post-publish
     # projection subsequently fails. Never misreport a sent event as unsent.
     _report(report, "succeeded", envelope=envelope)
+    session.mark_step(pinned, "published")
     session.record_event(envelope["id"])
-    adapter.post_publish(session, ce_type, payload, argv)
+    if "post" not in done:
+        adapter.post_publish(session, ce_type, payload, argv)
+        session.mark_step(pinned, "post")
     adapter.after_publish_attempt(session, ce_type, payload, argv, published=True)
     adapter.log(f"published {subject}")
     return 0
@@ -374,11 +389,43 @@ def _forward_legacy_hook(adapter: ClientAdapter, argv: list[str]) -> int | None:
         return 0 if owned else None
 
 
+ALERT_MARKER_TTL_S = 24 * 3600
+
+
+def _alert_marker(adapter: ClientAdapter, payload: Any, pinned: str | None) -> Path | None:
+    """The file whose existence means "the alert of this pinned id went out"; None when not applicable."""
+    if not pinned:
+        return None
+    try:
+        return adapter.get_session_path(payload).parent / "alert-sent" / pinned
+    except Exception:
+        return None
+
+
+def _alert_sent(marker: Path | None) -> None:
+    """Record a sent alert and drop markers older than a day. Fail-open: a marker is an optimization of a replay."""
+    if marker is None:
+        return
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        cutoff = time.time() - ALERT_MARKER_TTL_S
+        for old in marker.parent.iterdir():
+            if old != marker and old.stat().st_mtime < cutoff:
+                old.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _fanout_alert(
     adapter: ClientAdapter, hook_name: str, alert_kind: str, payload: Any,
-    *, report: dict | None = None,
+    *, report: dict | None = None, pinned: str | None = None,
 ) -> int:
-    """Publish one normalized Deckard alert, always bounded and fail-open."""
+    """Publish one normalized Deckard alert, always bounded and fail-open.
+
+    With the hub's pinned id the alert carries it (a replay then sends the SAME id, which JetStream and any
+    id-keyed consumer drop) and a marker file beside the sessions records that it was sent, so a replay of an
+    alert that already went out does not ring twice."""
     if alert_kind != "attention":
         _report(report, "skipped", "unsupported_alert")
         adapter.log(f"unsupported alert kind (ignored): {alert_kind}")
@@ -393,14 +440,21 @@ def _fanout_alert(
 
     envelope = None
     try:
-        envelope = build_attention_envelope(adapter, hook_name, payload)
+        envelope = build_attention_envelope(adapter, hook_name, payload, event_id=pinned)
         body = serialize_attention_envelope(envelope)
-        nats_publish(
-            DECKARD_ATTENTION_SUBJECT,
-            body,
-            client_name=f"{adapter.nats_client_name}-deckard",
-            timeout=DECKARD_PUBLISH_TIMEOUT,
-        )
+        marker = _alert_marker(adapter, payload, pinned)
+        if marker is not None and marker.exists():
+            adapter.log(f"replay: attention alert id={pinned} already sent, not sent again")
+        else:
+            extra = {"msg_id": envelope["id"]} if pinned else {}
+            nats_publish(
+                DECKARD_ATTENTION_SUBJECT,
+                body,
+                client_name=f"{adapter.nats_client_name}-deckard",
+                timeout=DECKARD_PUBLISH_TIMEOUT,
+                **extra,
+            )
+            _alert_sent(marker)
     except Exception as exc:  # Hooks must never block or fail the agent.
         _report(report, "failed", "transport_failed" if envelope else "envelope_invalid", envelope)
         adapter.log(f"attention alert refused/failed hook={hook_name}: {exc}")

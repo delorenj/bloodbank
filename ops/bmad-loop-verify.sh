@@ -16,13 +16,29 @@ LIST="$(mktemp)"
 OUT="$(mktemp)"
 trap 'rm -f "$LIST" "$OUT"' EXIT
 # NUL-separated: the policy's command count, its per-command timeout in minutes, then each command.
-python3 - "$LIST" <<'PY' || { echo "verify: cannot read .bmad-loop/policy.toml"; exit 3; }
+python3 - "$LIST" <<'PY'
 import sys, tomllib
-verify = tomllib.load(open(".bmad-loop/policy.toml", "rb")).get("verify", {})
-cmds = [c for c in verify.get("commands", []) if isinstance(c, str)]
+try:
+    verify = tomllib.load(open(".bmad-loop/policy.toml", "rb")).get("verify", {})
+except Exception as exc:
+    print(f"verify: cannot read .bmad-loop/policy.toml ({exc})")
+    sys.exit(3)
+raw = verify.get("commands", [])
+if not isinstance(raw, list):
+    print(f"verify: malformed [verify] commands: expected a list, got {type(raw).__name__}")
+    sys.exit(3)
+# M is the policy's own count, taken BEFORE any filtering: a non-string or blank entry is a malformed policy
+# (it would otherwise be dropped or run as `bash -c ""` and pass), never a smaller gate.
+bad = [i for i, c in enumerate(raw, 1) if not isinstance(c, str) or not c.strip()]
+if bad:
+    for i in bad:
+        print(f"verify: malformed [verify] command #{i}: {raw[i - 1]!r} (must be a non-blank string)")
+    sys.exit(3)
 with open(sys.argv[1], "w") as fh:
-    fh.write("\0".join([str(len(cmds)), str(verify.get("command_timeout_min", 30))] + cmds) + "\0")
+    fh.write("\0".join([str(len(raw)), str(verify.get("command_timeout_min", 30))] + raw) + "\0")
 PY
+rc=$?
+[ "$rc" = 0 ] || exit "$rc"
 mapfile -d '' -t ROWS < "$LIST"
 WANT="${ROWS[0]:-0}"
 TIMEOUT_MIN="${ROWS[1]:-30}"

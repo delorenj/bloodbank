@@ -81,6 +81,30 @@ class Verify(unittest.TestCase):
         self.assertEqual(out.returncode, 3)
         self.assertIn("no [verify] commands", out.stdout + out.stderr)
 
+    def test_a_non_string_or_blank_entry_is_a_malformed_policy_not_a_smaller_gate(self):
+        # Reviewer repro: ["true", "", "   ", 42, ["false"], "exit 5"] printed "ran 4 of 4, 1 failed": 42 and
+        # ["false"] were dropped before M was counted and the blank commands passed as `bash -c ""`.
+        for bad in ("", "   ", 42, ["false"]):
+            (self.dir / "ran").unlink(missing_ok=True)
+            out = self.run_gate(["touch ran", bad])
+            self.assertEqual(out.returncode, 3, f"{bad!r}: {out.stdout}")
+            self.assertIn("malformed", out.stdout, repr(bad))
+            self.assertIn("command #2", out.stdout, repr(bad))
+            self.assertFalse((self.dir / "ran").exists(), "a malformed policy must run nothing")
+
+    def test_the_reviewer_repro_reports_every_bad_entry_and_never_a_green_count(self):
+        out = self.run_gate(["true", "", "   ", 42, ["false"], "exit 5"])
+        self.assertEqual(out.returncode, 3, out.stdout)
+        for n in (2, 3, 4, 5):
+            self.assertIn(f"command #{n}", out.stdout)
+        self.assertNotIn("verify ran", out.stdout)
+
+    def test_a_commands_value_that_is_not_a_list_is_malformed(self):
+        (self.dir / ".bmad-loop" / "policy.toml").write_text('[verify]\ncommands = "true"\n')
+        out = subprocess.run(["bash", str(SCRIPT), str(self.dir)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 3, out.stdout)
+        self.assertIn("malformed", out.stdout)
+
     def test_the_last_line_of_each_command_is_reported(self):
         out = self.run_gate(["echo first; echo LAST-LINE"])
         self.assertIn(":: LAST-LINE", out.stdout)

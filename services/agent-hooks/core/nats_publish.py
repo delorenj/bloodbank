@@ -134,8 +134,12 @@ def publish(
     *,
     client_name: str = "bloodbank-agent-hook",
     timeout: float | None = None,
+    msg_id: str | None = None,
 ) -> None:
-    """Publish with one DNS-through-PONG deadline; raise unless PONG arrives."""
+    """Publish with one DNS-through-PONG deadline; raise unless PONG arrives.
+
+    `msg_id` (the event id) rides as the `Nats-Msg-Id` header when the server advertises headers, so JetStream
+    drops a second publication of the same event (a hook-hub replay). A server without headers gets a plain PUB."""
     host, port, configured_timeout = _config()
     timeout = configured_timeout if timeout is None else timeout
     if timeout <= 0:
@@ -145,6 +149,11 @@ def publish(
         line, buffered = _read_line(sock, bytearray(), deadline)
         if not line.startswith(b"INFO"):
             raise RuntimeError(f"NATS greeting was not INFO: {line!r}")
+        try:
+            headers_ok = bool(json.loads(line[4:].decode("utf-8", "replace") or "{}").get("headers"))
+        except (ValueError, AttributeError):
+            headers_ok = False
+        use_headers = bool(msg_id) and headers_ok and all(c.isascii() and (c.isalnum() or c in "-_.") for c in str(msg_id))
         connect_opts = {
             "verbose": False,
             "pedantic": False,
@@ -154,18 +163,21 @@ def publish(
             "version": "1.0",
             "protocol": 1,
         }
+        if use_headers:
+            connect_opts["headers"] = True
         _send(
             sock,
             b"CONNECT " + json.dumps(connect_opts).encode("utf-8") + b"\r\n",
             deadline,
         )
-        _send(
-            sock,
-            b"PUB " + subject.encode("ascii") + b" "
-            + str(len(body)).encode("ascii") + b"\r\n" + body + b"\r\n"
-            + b"PING\r\n",
-            deadline,
-        )
+        if use_headers:
+            header = b"NATS/1.0\r\nNats-Msg-Id: " + str(msg_id).encode("ascii") + b"\r\n\r\n"
+            frame = (b"HPUB " + subject.encode("ascii") + b" " + str(len(header)).encode("ascii") + b" "
+                     + str(len(header) + len(body)).encode("ascii") + b"\r\n" + header + body + b"\r\n")
+        else:
+            frame = (b"PUB " + subject.encode("ascii") + b" "
+                     + str(len(body)).encode("ascii") + b"\r\n" + body + b"\r\n")
+        _send(sock, frame + b"PING\r\n", deadline)
         while True:
             line, buffered = _read_line(sock, buffered, deadline)
             if line.startswith(b"PONG"):

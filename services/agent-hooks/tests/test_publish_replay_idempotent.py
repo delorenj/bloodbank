@@ -1,0 +1,192 @@
+"""A publisher the hub replays after a restart repeats none of its side effects (DW-55 review defect 2).
+
+hook-hub hands every publisher BB_HOOK_EVENT_ID (uuid5 of the invocation id). A stopping hub spools a
+publisher that was running and the next hub runs it AGAIN with the same id. Candystore stores an id once, but
+JetStream and every other consumer, the session turn counter and the post-publish bookkeeping did not: the
+replay of a publisher that had already begun its turn counted the turn twice and sent the event twice.
+
+The session state now keeps a ledger of the steps one event id has applied (turn begun, before-publish,
+published, post-publish), and a replay skips what is recorded. The wire carries Nats-Msg-Id so JetStream
+drops what a kill between PUB and the ledger write sent twice.
+
+Each test runs the real claude publisher as a subprocess against a fake NATS server that records frames.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1]
+PUBLISH = HERE / "claude" / "publish.py"
+EVENT_ID = "11111111-2222-5333-8444-555555555555"
+
+
+class FakeNats:
+    def __init__(self, headers: bool = True):
+        self.frames: list[bytes] = []
+        self.headers = headers
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            info = {"server_id": "x", "max_payload": 1048576, "headers": self.headers}
+            conn.sendall(b"INFO " + json.dumps(info).encode() + b"\r\n")
+            buf = b""
+            while b"PING\r\n" not in buf:
+                data = conn.recv(65536)
+                if not data:
+                    break
+                buf += data
+            else:
+                self.frames.append(buf)
+                conn.sendall(b"PONG\r\n")
+            conn.close()
+
+    def published(self) -> list[bytes]:
+        return [f for f in self.frames if b"\r\nPUB " in b"\r\n" + f or b"\r\nHPUB " in b"\r\n" + f]
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+def dead_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class ReplayIdempotent(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = self.tmp.name
+        self.nats = FakeNats()
+        self.addCleanup(self.nats.close)
+
+    def run_publisher(self, hook="UserPromptSubmit", *, event_id=EVENT_ID, port=None, payload=None, env=None):
+        payload = payload or {"session_id": "s1", "prompt": "hi", "hook_event_name": hook, "cwd": self.home}
+        full = {**os.environ, "HOME": self.home, "XDG_STATE_HOME": self.home + "/st",
+                "BLOODBANK_NATS_HOST": "127.0.0.1", "BLOODBANK_NATS_PORT": str(port or self.nats.port),
+                "BB_HOOK_HUB": "off", "BB_HOOK_OWNERSHIP": self.home + "/none", "REDIS_URL": "redis://127.0.0.1:1",
+                "BLOODBANK_ENABLED": "true", "BLOODBANK_ASM": "false", **(env or {})}
+        full.pop("BB_HOOK_EVENT_ID", None)
+        if event_id:
+            full["BB_HOOK_EVENT_ID"] = event_id
+        r = subprocess.run([sys.executable, str(PUBLISH), hook], input=json.dumps(payload).encode(), env=full,
+                           capture_output=True, timeout=60, stdin=None)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        return r
+
+    def session(self) -> dict:
+        files = list(Path(self.home, "st/33god/agent-hooks/claude/sessions").glob("*.json"))
+        self.assertEqual(len(files), 1, files)
+        return json.loads(files[0].read_text())
+
+    def ids(self) -> list[bytes]:
+        import re
+        return [m.group(1) for f in self.nats.published() for m in [re.search(rb'"id": ?"([0-9a-f-]{36})"', f)] if m]
+
+    def test_replay_of_a_completed_publisher_neither_recounts_the_turn_nor_resends(self):
+        self.run_publisher()
+        self.run_publisher()  # the replay of a publisher the stop interrupted just after it finished
+        state = self.session()
+        self.assertEqual(state["conversation_turn_number"], 1)
+        self.assertEqual(state["current_turn_id"], "s1:turn:1")
+        self.assertEqual(self.ids(), [EVENT_ID.encode()], "the replay must not send the event again")
+
+    def test_replay_of_a_publisher_killed_after_its_turn_began_counts_once_and_publishes_once(self):
+        self.run_publisher(port=dead_port())  # begin_turn ran, the transport failed: the kill window
+        self.assertEqual(self.session()["conversation_turn_number"], 1)
+        self.assertEqual(self.ids(), [])
+        self.run_publisher()  # the replay reaches the broker
+        self.assertEqual(self.session()["conversation_turn_number"], 1)
+        self.assertEqual(self.ids(), [EVENT_ID.encode()])
+
+    def test_a_next_event_with_its_own_id_still_counts_its_own_turn(self):
+        self.run_publisher()
+        self.run_publisher(event_id="22222222-2222-5333-8444-555555555555")
+        self.assertEqual(self.session()["conversation_turn_number"], 2)
+        self.assertEqual(len(self.ids()), 2)
+
+    def test_without_a_pinned_id_every_run_is_a_new_event(self):
+        self.run_publisher(event_id=None)
+        self.run_publisher(event_id=None)
+        self.assertEqual(self.session()["conversation_turn_number"], 2)
+        self.assertEqual(len(self.ids()), 2)
+
+    def test_post_publish_bookkeeping_runs_once_on_a_replay(self):
+        payload = {"session_id": "s1", "tool_name": "Bash", "tool_input": {}, "hook_event_name": "PostToolUse",
+                   "cwd": self.home}
+        self.run_publisher("PostToolUse", payload=payload)
+        first = self.session()
+        self.run_publisher("PostToolUse", payload=payload)
+        second = self.session()
+        self.assertEqual(second["tools_used"], first["tools_used"])
+        self.assertEqual(second["turn_number"], first["turn_number"])
+        self.assertEqual(len(self.ids()), 1)
+
+    def test_the_wire_carries_the_event_id_as_nats_msg_id_when_the_server_has_headers(self):
+        self.run_publisher()
+        (frame,) = self.nats.published()
+        self.assertIn(b"HPUB ", frame)
+        self.assertIn(f"Nats-Msg-Id: {EVENT_ID}\r\n".encode(), frame)
+        # the declared header and total sizes match what is on the wire
+        line = next(l for l in frame.split(b"\r\n") if l.startswith(b"HPUB "))
+        _, _, hdr_len, total = line.split()
+        body = frame.split(line + b"\r\n", 1)[1]
+        raw = body.split(b"\r\nPING")[0]
+        self.assertEqual(len(raw), int(total))
+        self.assertTrue(raw[:int(hdr_len)].endswith(b"\r\n\r\n"))
+        self.assertTrue(raw[int(hdr_len):].startswith(b"{"))
+
+    def test_a_server_without_headers_gets_a_plain_pub(self):
+        self.nats.close()
+        self.nats = FakeNats(headers=False)
+        self.addCleanup(self.nats.close)
+        self.run_publisher()
+        (frame,) = self.nats.published()
+        self.assertNotIn(b"HPUB", frame)
+        self.assertNotIn(b"Nats-Msg-Id", frame)
+
+    def test_a_publisher_with_no_pinned_id_sends_a_plain_pub(self):
+        self.run_publisher(event_id=None)
+        (frame,) = self.nats.published()
+        self.assertNotIn(b"HPUB", frame)
+
+    def alert(self, **kw):
+        payload = {"session_id": "s1", "hook_event_name": "Notification", "message": "needs you", "cwd": self.home}
+        return self.run_publisher("Notification", payload=payload,
+                                  env={"ZELLIJ_PANE_ID": "3", "ZELLIJ_SESSION_NAME": "z"}, **kw)
+
+    def test_an_attention_alert_carries_the_pinned_id_and_a_replay_does_not_ring_twice(self):
+        self.alert()
+        self.alert()
+        self.assertEqual(self.ids(), [EVENT_ID.encode()], "one alert, under the hub's id")
+
+    def test_an_alert_without_a_pinned_id_keeps_a_fresh_id(self):
+        self.alert(event_id=None)
+        self.alert(event_id=None)
+        ids = self.ids()
+        self.assertEqual(len(ids), 2)
+        self.assertNotEqual(ids[0], ids[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

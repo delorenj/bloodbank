@@ -125,15 +125,25 @@ def _published_envelope(tmp_path, monkeypatch, pinned, adapter=None, hook="After
 
 
 def test_the_hub_pins_the_envelope_id_so_a_replay_is_the_same_event(tmp_path, monkeypatch):
-    """hook-hub gives the publisher uuid5(invocation) as BB_HOOK_EVENT_ID; a publisher replayed after a
-    hub restart (it may already have reached the broker) then publishes the SAME id, and Candystore keeps
-    one row per id."""
+    """hook-hub gives the publisher uuid5(invocation) as BB_HOOK_EVENT_ID. A publisher the stop killed before
+    its event reached the broker publishes under that id on replay; one that had already published sends
+    nothing again (the session ledger; tests/test_publish_replay_idempotent.py in agent-hooks)."""
     import os
     pinned = str(uuid.uuid4())
-    first = _published_envelope(tmp_path, monkeypatch, pinned)
+    monkeypatch.setenv("BLOODBANK_ENABLED", "true")
+    monkeypatch.delenv("BLOODBANK_HOOK_STRICT", raising=False)
+    monkeypatch.setenv("BB_HOOK_EVENT_ID", pinned)
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.nats_publish", side_effect=OSError("down")):
+        run(Adapter(tmp_path), ["publish.py", "AfterTool"], report={})  # killed before the broker took it
     assert "BB_HOOK_EVENT_ID" not in os.environ  # consumed; nothing the publisher spawns inherits it
     again = _published_envelope(tmp_path, monkeypatch, pinned)
-    assert first["id"] == again["id"] == pinned
+    assert again["id"] == pinned
+    monkeypatch.setenv("BB_HOOK_EVENT_ID", pinned)
+    report = {}
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.nats_publish") as publish:
+        assert run(Adapter(tmp_path), ["publish.py", "AfterTool"], report=report) == 0
+    publish.assert_not_called()  # a second replay: already published
+    assert report["status"] == "succeeded" and report["event_id"] == pinned
 
 
 @pytest.mark.parametrize("pinned", [None, "", "not-a-uuid", "../../etc", "123"])
