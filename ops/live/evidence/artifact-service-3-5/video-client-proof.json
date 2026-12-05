@@ -1,0 +1,81 @@
+{
+  "checks": [
+    {
+      "label": "the client exits 0",
+      "ok": true
+    },
+    {
+      "label": "receipt ok with state published (new bytes: a real encode and upload)",
+      "ok": true
+    },
+    {
+      "label": "the last stdout line is the receipt's entry_url",
+      "ok": true
+    },
+    {
+      "label": "the URL has the v.delo.sh shape",
+      "ok": true
+    },
+    {
+      "label": "stderr showed the URL before the wait",
+      "ok": true
+    },
+    {
+      "label": "the command carried one staged source",
+      "ok": true
+    },
+    {
+      "label": "the page is 200 text/html",
+      "ok": true
+    },
+    {
+      "label": "the page has a <video> element with an mp4 source",
+      "ok": true
+    },
+    {
+      "label": "the mp4 is served",
+      "ok": true
+    },
+    {
+      "label": "the mp4 decodes end to end with ffmpeg",
+      "ok": true
+    },
+    {
+      "label": "the player plays in Chromium (currentTime moves)",
+      "ok": true
+    }
+  ],
+  "client_exit": 0,
+  "client_seconds": 3.4,
+  "clip_tag": "a7683b4bcfd54a5f8d675139d2f70768",
+  "entry_url": "https://v.delo.sh/0a0024fe9ba720b2/artifact-service-3-5-proof",
+  "media_bytes": 64213,
+  "media_sha256": "24d564fafe8d1d9122f411bd2b95879863ca1f4e9d76ca8fe17f5a10c44a6229",
+  "media_url": "https://v.delo.sh/0a0024fe9ba720b2/artifact-service-3-5-proof-24d564fafe.mp4",
+  "name": "artifact-service-3-5-proof",
+  "ok": true,
+  "playback": {
+    "currentTime": 1.13946,
+    "duration": 2.012,
+    "error": null
+  },
+  "ran_at": "2026-12-05T06:25:12Z",
+  "receipt": {
+    "command_id": "9a782018-9f91-4500-8e24-230d36087e9b",
+    "entry_url": "https://v.delo.sh/0a0024fe9ba720b2/artifact-service-3-5-proof",
+    "event_ids": [
+      "9863ddb9-d859-50a3-b2d9-472ac349657d"
+    ],
+    "idempotency_key": "64d19caa-3371-5ef3-b0d2-1ce64f0d59bc",
+    "name": "artifact-service-3-5-proof",
+    "ok": true,
+    "requested_url": null,
+    "share_token": "0a0024fe9ba720b2",
+    "staged": 1,
+    "state": "published",
+    "token_source": "existing",
+    "url_changed": false
+  },
+  "source_sha256": "1c840a5516d170c88c97232bbe5403ac4406ed1216f73c5378741c914eeafdb6",
+  "story": "3.5"
+}

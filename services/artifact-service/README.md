@@ -270,6 +270,8 @@ title, expects `url_changed` and one URL, decodes the video from `https://v.delo
 `op run --env-file=ops/systemd/artifact-service/artifact-service.env.op -- ~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-r2-publish-proof.py`
 (`--keep` leaves the objects), evidence `ops/live/evidence/artifact-service-3-3/`.
 
+The producer side (story 3.5): with `ARTIFACTS_VIA_SERVICE=1`, skillex `video.py` (and `publish.py <video>` / `--gallery`) is a thin client that resolves the token read-only, prints the URL, sends one `kind: video|gallery` command with staged refs and waits up to 30 minutes for the terminal reply; live proof `python3 ops/live/artifact-service-video-client-proof.py`, evidence `ops/live/evidence/artifact-service-3-5/`.
+
 ## Galleries (story 3.4)
 
 A `kind: gallery` command (2..26 `artifact.items`, each a staged video ref) takes the video path unchanged: same

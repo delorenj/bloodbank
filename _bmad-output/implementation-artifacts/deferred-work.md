@@ -205,3 +205,11 @@ source_spec: `spec-3-2-service-video-encode.md`
 severity: medium
 reason: _check_token only refuses a page under the prefix for another NAME; the same name from another location passes, and the location lock is per location, not per token. Token ownership is token resolution, which the intent assigns to 3.3 (it also carries 3.1's slug-scoped r2-video ordering-location deferral). Unreachable in 3.2: the live unit is unwired.
 status: open
+
+### DW-27: The thin client's --gallery path is not served by the live artifact-service yet, so no live gallery publish through video.py has run.
+origin: spec-deferred 149c33a75e57
+location: skillex all-skills/artifacts/scripts/video.py service_gallery; bloodbank-artifact-service.service deployment
+source_spec: `spec-3-5-video-py-thin-client.md`
+severity: medium
+reason: 2026-12-05 follow-up review: ARTIFACTS_VIA_SERVICE=1 video.py --gallery artifact-service-3-5-gallery-proof a.mp4::A::warm b.mp4::B passed the live service's contract validation but was answered rejected kind_not_served ("kind 'gallery' is not served yet"). bloodbank-artifact-service.service runs from ~/code/33GOD/bloodbank at aefd5c6 (story 3-3); story 3-4 (galleries) is only in the loop clone until the epic lands. Settle by rerunning the same command after epic 3 lands and the unit redeploys, then fetching receipt.manifest_url (2 items) and entry_url.
+status: open
