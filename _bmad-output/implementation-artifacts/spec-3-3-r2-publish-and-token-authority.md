@@ -2,7 +2,7 @@
 title: 'Story 3.3: R2 publish and token authority'
 type: 'feature'
 created: '2026-12-04'
-status: 'in-review'
+status: 'done'
 baseline_revision: '214341856c6704647fbcaab09923defc26108c41'
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -77,14 +77,14 @@ deferred: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `artifact_service/adapters/r2_store.py` -- R2 sink, purge, env factories -- the one R2 writer.
-- [ ] `artifact_service/adapters/https_verify.py` -- `HttpsVideoCheck` -- AD-10 anonymous verify for video.
-- [ ] `artifact_service/pipeline.py`, `contract.py`, `ledger.py`, `video.py` -- token authority, `url_changed`, name-keyed location, publish order, sink protocol -- AC1-4.
-- [ ] `artifact_service/runtime.py`, `adapters/nats_bus.py`, `__main__.py` -- settings and live wiring -- the unit serves video.
-- [ ] `ops/systemd/artifact-service/artifact-service.env.op` -- op refs -- AD-19.
-- [ ] `tests/conftest.py`, `tests/test_r2_store.py` (new), `tests/test_token_authority.py` (new), `tests/test_video.py`, `tests/test_main.py`, `tests/test_runtime.py` -- one test per I/O-matrix row, FakeR2 adapter tests (metadata, multipart config passed, sha from head, find_token newest, list pagination, env gating without importing boto3), purge batching/success/empty, https check, a slow-put heartbeat test (3.2 #19), settings/env wiring; update 3.2 tests only for the `put_file` signature and the new location key.
-- [ ] `ops/live/artifact-service-r2-publish-proof.py` (new) + `ops/live/evidence/artifact-service-3-3/` -- with real R2/purge/https check/encoder, a temp ledger and a recording bus, publish a 2 s lavfi clip as `artifact-service-3-3-proof` twice with two different minted tokens (second has a changed title): assert published both times, the second `url_changed` with the same URL as the first, R2 keys under the token == the second's outputs, the public page at `https://v.delo.sh/<token>/<name>` is text/html and its `<video src>` decodes end to end with `ffmpeg -f null`; write evidence JSON (no secrets).
-- [ ] `services/artifact-service/README.md` -- R2 sink, token authority, purge, settings/env, live proof.
+- [x] `artifact_service/adapters/r2_store.py` -- R2 sink, purge, env factories -- the one R2 writer.
+- [x] `artifact_service/adapters/https_verify.py` -- `HttpsVideoCheck` -- AD-10 anonymous verify for video.
+- [x] `artifact_service/pipeline.py`, `contract.py`, `ledger.py`, `video.py` -- token authority, `url_changed`, name-keyed location, publish order, sink protocol -- AC1-4.
+- [x] `artifact_service/runtime.py`, `adapters/nats_bus.py`, `__main__.py` -- settings and live wiring -- the unit serves video.
+- [x] `ops/systemd/artifact-service/artifact-service.env.op` -- op refs -- AD-19.
+- [x] `tests/conftest.py`, `tests/test_r2_store.py` (new), `tests/test_token_authority.py` (new), `tests/test_video.py`, `tests/test_main.py`, `tests/test_runtime.py` -- one test per I/O-matrix row, FakeR2 adapter tests (metadata, multipart config passed, sha from head, find_token newest, list pagination, env gating without importing boto3), purge batching/success/empty, https check, a slow-put heartbeat test (3.2 #19), settings/env wiring; update 3.2 tests only for the `put_file` signature and the new location key.
+- [x] `ops/live/artifact-service-r2-publish-proof.py` (new) + `ops/live/evidence/artifact-service-3-3/` -- with real R2/purge/https check/encoder, a temp ledger and a recording bus, publish a 2 s lavfi clip as `artifact-service-3-3-proof` twice with two different minted tokens (second has a changed title): assert published both times, the second `url_changed` with the same URL as the first, R2 keys under the token == the second's outputs, the public page at `https://v.delo.sh/<token>/<name>` is text/html and its `<video src>` decodes end to end with `ffmpeg -f null`; write evidence JSON (no secrets).
+- [x] `services/artifact-service/README.md` -- R2 sink, token authority, purge, settings/env, live proof.
 
 **Acceptance Criteria:**
 - Given a served video command, when it publishes, then R2 holds `<token>/<name>` and the hashed media with `x-amz-meta-sha256`, purge was called with the page URL, and the fact has host `r2-video` with `files` equal to the outputs.
@@ -95,6 +95,18 @@ deferred: []
 ## Spec Change Log
 
 ## Review Triage Log
+
+### 2026-12-05 — Epic 3 gate review (the story never had its own review pass)
+- verdicts: findings against this story's code — high 0, medium 4, low 4
+- findings:
+  - `[medium]` `[patch]` A permanent `video_token` binding revived a URL after the name was deleted outside the service, and ignored `--new`. — Fixed: a binding whose prefix holds nothing is released under the location lock (`Ledger.release_stale_video_token`), the name is rebuilt under the token sent, and a finished encode for another token is never reused (commit 6ea1e70).
+  - `[medium]` `[patch]` The token was part of the video idempotency key, so a rerun with a freshly minted token never answered `duplicate`. — Fixed without a wire change: the service judges duplicates by `CommandView.dedupe_key` (the key minus `video.token`), stored as the head key (6ea1e70).
+  - `[medium]` `[patch]` `fact_by_key` joined the outbox on the command, so a second key landing on an existing fact id never found its fact. — Fixed: the head stores `head_fact_id` and `fact_by_key` follows the reply's `data.event_ids`; an index backs the lookup (DW-25 #8).
+  - `[medium]` `[patch]` Stopping or restarting the unit orphaned ffmpeg running under `heavy` (a `systemd-run` scope outside the cgroup). — Fixed: `SubprocessRunner.kill_running` after a 90 s stop grace, and `recover()` sweeps encoder children left in the work dir.
+  - `[low]` `[patch]` `logscrub` missed the R2 key pair and the Cloudflare purge token. — Fixed, with a test that fails when an adapter-read secret is not scrubbed.
+  - `[low]` `[patch]` `artifact-service.env.op` named the R2 item "R2 video (artifact-service)"; the refs point at the shared item "Cloudflare R2 - video bucket (v.delo.sh)". — Comment fixed; the dedicated service credentials are story 5.4's (DW-32).
+  - `[low]` `[patch]` The parity `command` leg fell back to the idempotency key for a published row with no outbox row, a false miss for a video. — Fixed: the leg reads the reply's `event_ids`.
+  - `[low]` `[defer]` Two different names sending one explicit token at once. — DW-31.
 
 ## Design Notes
 
@@ -110,3 +122,13 @@ deferred: []
 - `cd services/agent-hooks && python3 -m pytest tests -q -p no:cacheprovider` -- expected: all pass except the known `test_hub_migration` copilot-path failure.
 - `mise run smoketest:schemas` -- expected: exit 0.
 - `op run --env-file=ops/systemd/artifact-service/artifact-service.env.op -- ~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-r2-publish-proof.py` -- expected: exit 0, `PASS all checks`.
+
+## Auto Run Result
+
+Status: done
+
+**Summary.** The service writes video to R2 (`adapters/r2_store.py`, sha256 in `x-amz-meta-sha256`), purges the Cloudflare edge (page first, then the prune), checks every mutable output over https and decides one URL per name (token authority, `url_changed`). The ordering location is `r2-video|<name>`. The unit serves video only when the five R2/Cloudflare refs resolve. Landed in 281e9ad; this story had no review of its own, so the epic 3 gate reviewed it and fixed the findings above (6ea1e70).
+
+**Live.** 2026-12-05 on big-chungus, plain `video.py` (service default): a 2 s clip published to https://v.delo.sh (page 200 `text/html`, media 200 `video/mp4`, ranged read 206), the rerun answered `duplicate`, `--new` kept the URL and reported `requested_url`, delete then publish minted a new URL, and a two-clip gallery rendered. Evidence `ops/live/evidence/artifact-service-epic3-gate/video-live-proof.json`.
+
+**Deferred.** DW-31 (same explicit token on two names at once) and DW-32 (service-owned R2 and purge credentials, story 5.4). DW-24 and DW-26 are resolved.

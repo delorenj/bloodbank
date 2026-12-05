@@ -1,0 +1,24 @@
+{
+  "date": "2026-12-05",
+  "host": "big-chungus",
+  "client": "plain video.py (no ARTIFACTS_VIA_SERVICE set; default-on since the epic 3 gate)",
+  "clips": "2 s testsrc 320x240 + sine, libx264/aac, ~30 KB each",
+  "single": {
+    "name": "epic3-gate-1796454063",
+    "first": {"state": "published", "token_source": "minted", "url_changed": false, "page": "HTTP 200 text/html", "mp4": "HTTP 200 video/mp4, ranged read 206"},
+    "rerun": {"state": "duplicate", "token_source": "existing", "url_changed": false},
+    "rerun_new": {"state": "duplicate", "url_changed": true, "note": "--new through the service keeps the live name's URL and reports requested_url"},
+    "delete_then_republish": {"state": "published", "token_source": "minted", "note": "a deleted name gets a fresh URL (DW-24/F2: the ledger binding is released when its prefix holds nothing)"}
+  },
+  "gallery": {
+    "name": "epic3-gate-gal-1796454063",
+    "items": 2,
+    "state": "published",
+    "page": "HTTP 200 text/html, two <video> players, Pick A/Pick B",
+    "manifest": "gallery.json served",
+    "mp4s": "both HTTP 200 video/mp4",
+    "rerun": {"state": "duplicate", "url_changed": false}
+  },
+  "parity_command_leg": {"missing": 0, "published_checked": 74, "note": "after the F11 fix; e2e proof step P ok, 70/70 checks"},
+  "cleanup": "the proof's objects were deleted with video.py --delete afterwards"
+}

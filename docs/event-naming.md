@@ -927,9 +927,12 @@ destination only subscribes to the fact.
   items[0].path` (stdlib-only), and its `video` has no `poster`, `captions` or
   `burn_title`. `token_source` is provenance: a rerun of an unchanged source
   resolves `existing` where the first run `minted`.
-  `bb contract` and `bb emit --check` accept these; until story 3.2 the live
-  artifact-service answers a valid video or gallery command `rejected` with code
-  `kind_not_served` (permanent, nothing stored).
+  `bb contract` and `bb emit --check` accept these. The live artifact-service
+  serves both (stories 3.2 to 3.4): it encodes on the heavy lane, writes R2,
+  purges the Cloudflare edge and answers with `entry_url`
+  `https://v.delo.sh/<token>/<name>`. Only a unit started without the R2 and
+  Cloudflare settings answers a valid video or gallery command `rejected` with
+  code `kind_not_served` (permanent, nothing stored).
 - **Refused until its story ships.** `audience: private` (host `minio-private`)
   is story 5.1. It is not in the closed shapes, and the validator's refusal
   names the story.
@@ -948,7 +951,12 @@ destination only subscribes to the fact.
   source manifest and every `artifact.video` / `artifact.items` field (title,
   description, poster, captions, token, flags, labels) move the key, while
   `token_source` does not; `data.options` and a file's `media_type` or `bytes`
-  do not. The key is NOT the fact's id there: the
+  do not. The service decides the token (a name keeps its URL; `url_changed` and
+  `requested_url` on the reply say it kept another than the one sent), so for
+  the duplicate check it judges a video by `dedupe_key`: the same formula with
+  `video.token` also left out of the options. A rerun of the same source and
+  options with a freshly minted token therefore answers `duplicate` with the
+  name's own fact instead of encoding again. The key is NOT the fact's id there: the
   fact's `id` is the unchanged `project_artifact_published_ids` formula over the
   OUTPUT manifest (player page, encoded media, poster, captions), so two
   commands with different keys that yield the same outputs announce one fact, and
@@ -968,7 +976,9 @@ destination only subscribes to the fact.
   are rewritten; the fact id is unchanged). A key equal to an OLDER head (A, B,
   then A again, or A again after a delete) is applied and answered `published`,
   never `duplicate`, because the URL would otherwise serve B under a duplicate
-  receipt.
+  receipt. For `r2-video` the ordering location is `r2-video|<name>` (the URL
+  `<token>/<name>` does not depend on the project), and the head also stores
+  `head_fact_id`, the fact the head answers a duplicate with.
 - **Reply data.** `schema_version`, `command_id`, `idempotency_key`, `state`,
   `artifact? {artifact_id, host, kind, name, url_date?, entry_url?,
   share_token_sha256?, file_count, bytes_total, manifest_sha256}`,

@@ -188,7 +188,7 @@ location: services/artifact-service/artifact_service/contract.py:254
 source_spec: `spec-3-1-video-contract.md`
 severity: medium
 reason: CommandView.from_envelope sets location = wire_location ("r2-video|<slug>||<name>") for r2-video, while minio-share deliberately drops the slug because the URL is slug-independent. video.py resolves a name's token across the whole bucket, so two projects publishing "demo" reach the same R2 prefix. Unreachable today (the pipeline rejects r2-video with kind_not_served before any lock or write); it matters once story 3.3 decides token authority and the physical ordering key (e.g. "r2-video|<name>"). (declared severity: medium (unverified))
-status: open
+status: resolved (story 3.3 (281e9ad) made the ordering location `r2-video|<name>` (no slug) with the token authority; the epic 3 gate (6ea1e70) added the dedupe key so two slugs publishing one name answer duplicate, pinned by test_token_authority)
 
 ### DW-25: Unreadable `deferred:` items in spec-3-2-service-video-encode.md
 origin: spec-deferred-malformed 7eae553b482c
@@ -196,7 +196,7 @@ location: n/a
 source_spec: `spec-3-2-service-video-encode.md`
 severity: low
 reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str); item 2: not a mapping (got str); item 3: not a mapping (got str); item 4: not a mapping (got str); item 5: not a mapping (got str); item 6: not a mapping (got str); item 7: not a mapping (got str). Read `spec-3-2-service-video-encode.md`'s frontmatter and re-file them by hand.
-status: open
+status: resolved (epic 3 gate: the items are re-filed by hand below. #8 (fact_by_key had no index) is fixed: `ledger_idempotency_key` plus a reply-based lookup; #9 and #10 and #19 landed in 3.3 (the R2 sink answers from stored metadata, the purge precedes the prune, the heartbeat is pinned); #12 -> DW-28, #22 -> DW-29, #11/#18 -> DW-30)
 
 ### DW-26: Two locations (different project slugs) that send the same token and name write to one sink prefix, so the second overwrites and prunes the first's media without a token_conflict.
 origin: spec-deferred aec04aa0a962
@@ -204,7 +204,7 @@ location: services/artifact-service/artifact_service/pipeline.py:_check_token
 source_spec: `spec-3-2-service-video-encode.md`
 severity: medium
 reason: _check_token only refuses a page under the prefix for another NAME; the same name from another location passes, and the location lock is per location, not per token. Token ownership is token resolution, which the intent assigns to 3.3 (it also carries 3.1's slug-scoped r2-video ordering-location deferral). Unreachable in 3.2: the live unit is unwired.
-status: open
+status: resolved (story 3.3 (281e9ad) resolves a name's token through one authority (ledger binding, else the sink, else the sent token) and orders on `r2-video|<name>`, so two slugs sending one name serialize on one lock; the epic 3 gate (6ea1e70) closed the stale-binding hole. Two DIFFERENT names sending one explicit token at once is a separate gap: DW-31)
 
 ### DW-27: The thin client's --gallery path is not served by the live artifact-service yet, so no live gallery publish through video.py has run.
 origin: spec-deferred 149c33a75e57
@@ -212,4 +212,44 @@ location: skillex all-skills/artifacts/scripts/video.py service_gallery; bloodba
 source_spec: `spec-3-5-video-py-thin-client.md`
 severity: medium
 reason: 2026-12-05 follow-up review: ARTIFACTS_VIA_SERVICE=1 video.py --gallery artifact-service-3-5-gallery-proof a.mp4::A::warm b.mp4::B passed the live service's contract validation but was answered rejected kind_not_served ("kind 'gallery' is not served yet"). bloodbank-artifact-service.service runs from ~/code/33GOD/bloodbank at aefd5c6 (story 3-3); story 3-4 (galleries) is only in the loop clone until the epic lands. Settle by rerunning the same command after epic 3 lands and the unit redeploys, then fetching receipt.manifest_url (2 items) and entry_url.
+status: resolved (epic 3 gate, 2026-12-05: the unit runs 3.4 and plain `video.py --gallery` (default-on) published a two-clip gallery to https://v.delo.sh, both players and gallery.json served 200, both mp4s video/mp4, the rerun answered duplicate; evidence `ops/live/evidence/artifact-service-epic3-gate/video-live-proof.json`)
+
+### DW-28: The video page tags captions `srclang="en" label="English"` unconditionally.
+origin: epic 3 gate (re-filed from spec-3-2 review #12)
+location: services/artifact-service/artifact_service/video.py (page renderer, `<track>`)
+source_spec: `spec-3-2-service-video-encode.md`
+severity: low
+reason: A caption file in another language is announced as English. Fixing it needs a language field on `artifact.video` (a contract and schema change in the validator, the fixtures and video.py's `--captions` flag), which is an epic-level change for a cosmetic attribute nobody has hit: every caption file today is English.
+status: open
+
+### DW-29: `has_space` assumes the output is no larger than the staged inputs (2 x bytes_total + reserve).
+origin: epic 3 gate (re-filed from spec-3-2 review #22)
+location: services/artifact-service/artifact_service/video.py `VideoEncoder.has_space`
+source_spec: `spec-3-2-service-video-encode.md`
+severity: low
+reason: A low-bitrate source transcoded at maxrate 8M can exceed its source. The estimate needs the duration, which exists only after the probe (after the disk check), and ENOSPC already answers `insufficient_disk` (failed, retryable) with the workspace removed, so the failure is clean and only late. Move the check behind the probe if a real clip ever fills the disk.
+status: open
+
+### DW-30: Missing service-video tests: a real HDR tone-map encode, `build_fact` failing after an encode, concurrent same-key deliveries on a lane wider than one.
+origin: epic 3 gate (re-filed from spec-3-2 review #11 and #18)
+location: services/artifact-service/tests/test_video.py, tests/test_pipeline.py
+source_spec: `spec-3-2-service-video-encode.md`
+severity: low
+reason: The heavy lane is one wide and `done.json` resume is pinned, so the concurrent case is unreachable; `build_fact` is a pure function over the outputs and the epic 3 live proof ran the whole path. An HDR sample file is needed for the tone-map test and none is kept in the repo.
+status: open
+
+### DW-31: Two different names that send the same explicit `--token` at the same moment can write interleaved objects under one prefix.
+origin: epic 3 gate (review of story 3.3)
+location: services/artifact-service/artifact_service/pipeline.py (`_check_token`, `_process_video`)
+source_spec: `spec-3-3-r2-publish-and-token-authority.md`
+severity: low
+reason: The location lock is per name and `_check_token` refuses a prefix that already holds another name's page, but the check and the first put are not atomic across two names. The window needs two producers handing the same hand-picked token to two names within one encode; minted tokens are random and the token lookup binds a name to its token first. If it ever happens the next publish of either name answers `token_conflict`, nothing is lost silently. A per-token lock would close it.
+status: open
+
+### DW-32: The service writes R2 and purges Cloudflare with the credentials legacy `video.py` uses, not its own.
+origin: epic 3 gate (review of story 3.3)
+location: ops/systemd/artifact-service/artifact-service.env.op (the five R2 / Cloudflare refs)
+source_spec: `spec-3-3-r2-publish-and-token-authority.md`
+severity: medium
+reason: The unit's refs point at item "Cloudflare R2 - video bucket (v.delo.sh)", the item agents' `video.py` reads, so the service holds the shared key pair and purge token. Minting a bucket-`video` writer token and a zone Cache Purge token for the service is credential creation, which is the operator's, and the lock-down that makes the service the only R2 writer is story 5.4 (AC3 now names it). Until then log scrubbing covers every one of these values (`logscrub._SECRET_ENV`, tested against the adapter's reads).
 status: open

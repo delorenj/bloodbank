@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS ledger (
     reply_json      TEXT NOT NULL,
     updated_at      TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS ledger_idempotency_key ON ledger(idempotency_key, state);
 CREATE TABLE IF NOT EXISTS location (
     location          TEXT PRIMARY KEY,
     artifact_id       TEXT NOT NULL,

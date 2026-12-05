@@ -334,7 +334,7 @@ stops being the normal route.
 ## Epic 3: Video and galleries through the service
 
 Goal: `video.py` and galleries go through the command; the service owns transcoding and R2.
-Rollback: `ARTIFACTS_VIA_SERVICE=0` for video.py.
+Rollback: `ARTIFACTS_VIA_SERVICE=0` for video.py. `video.py` flipped to the service by default at the epic 3 gate (`bus.via_service(default=True)`, like `publish.py` in 2.5), after the live proof of a video and a gallery to https://v.delo.sh.
 
 ### Story 3.1: Video contract
 
@@ -558,7 +558,7 @@ anything is locked, so that the lock cannot break an unrelated tool.
 
 1. **Given** the `delo` alias is the MinIO root credential and serves other buckets, **Then** an inventory lists every writer that uses it against `projects`, `share` or R2 `video` (known: `33god-platform/aperture/scripts/update-ship-board.sh` writes `projects/33god/<uuid>/g33-ship-board` in place; also check `recordings`, `holocene-auto` users, cron/Candybar jobs, `backfill_events.py`) and each is migrated to a command or given a documented scoped grant.
 2. **Given** a scoped MinIO user (stage and read only) and an R2 read token, **Then** each agent machine (big-chungus and every Mac) has a new alias (`ARTIFACTS_MC_ALIAS`) using it, delivered through the existing credential path for that machine (op:// on big-chungus, the Bitwarden DeLoSecrets folder for the Macs), and a real publish from each is shown through the scoped alias.
-3. **Given** the service credential, **Then** it is shown to be a separate MinIO user that does not depend on the agent alias or on root.
+3. **Given** the service credential, **Then** it is shown to be a separate MinIO user that does not depend on the agent alias or on root, and the service's R2 writer and Cloudflare purge credentials are their own too: a bucket-`video` R2 token and a zone Cache Purge token minted for the service, replacing the five refs that today point at the shared item "Cloudflare R2 - video bucket (v.delo.sh)" that agents' `video.py` also reads (`deferred-work.md` DW-32).
 4. **Given** the spike, **Then** a direct `mc cp` with the scoped alias into `projects` returns AccessDenied, and root's ability to bypass policy is recorded (spine open question 2).
 5. **Given** each machine, **Then** `publish.py --version` shows a client at or above the contract version the lock needs.
 6. **Given** the saved "before" policy JSON and R2 token metadata, **Then** they are stored next to the story file.

@@ -391,3 +391,28 @@ def test_a_stale_binding_is_released_only_for_the_token_it_holds(tmp_path):
         assert ledger.bind_video_token("clip", "c" * 16, "sent", "c2", NOW) == ("c" * 16, True)
     finally:
         ledger.close()
+
+
+def test_fact_by_key_reads_through_an_index(tmp_path):
+    """The ledger is searched by idempotency key on every video duplicate check (epic 3 gate, DW-25 #8):
+    a table scan would grow with the ledger. The index exists on a fresh file and on an old one."""
+    import sqlite3
+
+    led = Ledger(tmp_path / "s.sqlite3")
+    plan = led._db.execute(
+        "EXPLAIN QUERY PLAN SELECT reply_json FROM ledger WHERE idempotency_key = ? AND state = 'published' "
+        "ORDER BY updated_at DESC, rowid DESC",
+        ("k",),
+    ).fetchall()
+    assert any("ledger_idempotency_key" in str(row) for row in plan), plan
+    led.close()
+    old = tmp_path / "old.sqlite3"
+    db = sqlite3.connect(old)
+    db.execute("CREATE TABLE ledger (command_id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL, artifact_id TEXT, "
+               "state TEXT NOT NULL, final INTEGER NOT NULL, reply_json TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    db.commit()
+    db.close()
+    led = Ledger(old)
+    names = {r[1] for r in led._db.execute("PRAGMA index_list(ledger)")}
+    assert "ledger_idempotency_key" in names
+    led.close()
