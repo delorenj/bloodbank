@@ -1,4 +1,7 @@
-"""Tests for ops/live/artifact-parity.py. Stdlib unittest; no network, no docker, no mc.
+"""Tests for ops/live/artifact-parity.py. Stdlib unittest; no network, no mc. One test (HookSqlOnPostgres) runs the
+hook leg's real SQL through the Candystore postgres engine against literal fixture rows only (a CTE named `events`
+shadows the table, and the window is in 2001, so a failed shadow returns nothing rather than live rows); it skips
+when that container is not reachable.
 
 Run: python3 -m unittest discover -s ops/live -p 'test_artifact_parity.py'
 """
@@ -38,8 +41,11 @@ def iso(minutes_ago: float) -> str:
 class FakeSources(ap.Sources):
     def __init__(self, tmp: Path, mc=None, share=None, videos=None, events=None, created=0, vault_events=None,
                  hook_rows=None, holds=(), outbox=(), vault_holds=(), projections=(), created_events=None,
-                 artifacts=(), ledger=(), premigration=False, private=None, locations=(), ledger_rows=()):
+                 artifacts=(), ledger=(), premigration=False, private=None, locations=(), ledger_rows=(),
+                 records=None):
         self.mc, self.share, self.videos = mc or [], share or [], videos or []
+        # hook leg: {(cli, session-or-profile): {call_id: {"is_error", "text"}} | None}; absent key = no store
+        self.records, self.record_reads = records or {}, []
         self.private = private or []
         self.events, self.created = events or [], created
         self.vault_events, self.hook_rows = vault_events or [], hook_rows or []
@@ -91,6 +97,10 @@ class FakeSources(ap.Sources):
 
     def r2_videos(self):
         return self.videos
+
+    def tool_records(self, cli, key, call_ids):
+        self.record_reads.append((cli, key, sorted(call_ids)))
+        return self.records.get((cli, key))
 
     def psql_rows(self, sql):
         if "agent.tool.requested" in sql:
@@ -807,161 +817,150 @@ class SidecarVaultHook(unittest.TestCase):
 
 
 class HookAbandonedAndBudget(unittest.TestCase):
-    """DW-50: unpaired write calls that provably never landed are not misses; the remainder is tolerated within
-    a rate budget (clean for ok/streak/exit/reset-alert) and still a listed miss."""
+    """DW-50: an unpaired write call that the CLI's own record shows wrote nothing is not a miss; the rest is
+    tolerated per CLI within a rate budget (clean for ok/streak/exit/reset-alert) and still a listed miss."""
 
     REQ_MIN = 600  # the requests happened 600 minutes before NOW
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        self.work = self.tmp / "work"
-        self.work.mkdir()
 
-    def touch(self, name: str, minutes_ago: float) -> str:
-        import os
-        path = self.work / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("x")
-        when = (NOW - dt.timedelta(minutes=minutes_ago)).timestamp()
-        os.utime(path, (when, when))
-        return str(path)
+    def row(self, n, done=False, tool="Write", cli="claude", session="sess-0001", profile=None, **kw):
+        return {"id": str(n), "time": iso(self.REQ_MIN), "cli": cli, "tool": tool, "call_id": f"t{n}", "done": done,
+                "session": session, "profile": profile if profile is not None else ("pm" if cli == "hermes" else None),
+                **kw}
 
-    def row(self, n, done=False, tool="Write", cli="claude", **kw):
-        return {"id": str(n), "time": iso(self.REQ_MIN), "cli": cli, "tool": tool, "call_id": f"t{n}", "done": done, **kw}
-
-    def leg(self, rows, **kw):
-        return ap.leg_hook(FakeSources(self.tmp, hook_rows=rows), NOW, args(self.tmp, **kw))
+    def leg(self, rows, records=None, **kw):
+        return ap.leg_hook(FakeSources(self.tmp, hook_rows=rows, records=records), NOW, args(self.tmp, **kw))
 
     def miss_ids(self, leg):
         return [m["id"] for m in leg["misses"]]
 
-    def test_old_mtime_is_abandoned(self):
-        leg = self.leg([self.row(1, target=self.touch("a.py", self.REQ_MIN + 60))], hook_unpaired_budget=0)
-        self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (0, 1))
-        self.assertEqual(leg["detail"]["abandoned"][0]["id"], "hook:t1")
-        self.assertIn("old mtime", leg["detail"]["abandoned"][0]["reason"])
-        self.assertEqual(leg["expected"], 1)  # abandoned calls still count as expected requests
+    @staticmethod
+    def rec(is_error, text="x"):
+        return {"is_error": is_error, "text": text}
 
-    def test_absent_file_with_parent_present_is_abandoned(self):
-        leg = self.leg([self.row(1, target=str(self.work / "never-written.py"))])
-        self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (0, 1))
-        self.assertIn("absent, parent present", leg["detail"]["abandoned"][0]["reason"])
+    def test_a_call_the_cli_recorded_as_refused_or_failed_is_abandoned(self):
+        records = {("claude", "sess-0001"): {"t1": self.rec(True, "User rejected tool use")},
+                   ("hermes", "pm"): {"t2": self.rec(True, '{"success": false, "error": "Could not find a match"}')}}
+        leg = self.leg([self.row(1), self.row(2, cli="hermes", tool="patch")], records, hook_unpaired_budget=0)
+        self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (0, 2))
+        self.assertEqual(leg["detail"]["abandoned_by_cli"], {"claude": 1, "hermes": 1})
+        self.assertIn("User rejected tool use", leg["detail"]["abandoned"][0]["reason"])
+        self.assertEqual(leg["expected"], 2)  # abandoned calls still count as expected requests
+        self.assertTrue(ap.leg_clean(leg))
 
-    def test_newer_mtime_is_not_abandoned(self):
-        leg = self.leg([self.row(1, target=self.touch("a.py", self.REQ_MIN - 5))])
+    def test_a_call_that_ran_is_a_miss_naming_the_lost_completed_event(self):
+        # the live residue on 2026-12-05: every one of the six was a landed edit whose completed event was lost
+        leg = self.leg([self.row(1, target="/x/a.kt")], {("claude", "sess-0001"): {"t1": self.rec(False)}})
         self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (1, 0))
-        self.assertIn("mtime", leg["misses"][0]["reason"])
+        self.assertIn("completed event was lost", leg["misses"][0]["reason"])
+        self.assertEqual(leg["misses"][0]["target"], "/x/a.kt")
 
-    def test_clock_slack_a_file_written_within_two_seconds_of_the_request_is_not_abandoned(self):
-        near = self.touch("a.py", self.REQ_MIN + 1 / 60)  # 1 s before the request: inside the slack
-        far = self.touch("b.py", self.REQ_MIN + 5 / 60)  # 5 s before: outside it
-        leg = self.leg([self.row(1, target=near), self.row(2, target=far)], hook_unpaired_budget=0)
-        self.assertEqual(self.miss_ids(leg), ["hook:t1"])
-        self.assertEqual(leg["detail"]["abandoned_count"], 1)
-
-    def test_missing_parent_directory_is_not_abandoned(self):
-        leg = self.leg([self.row(1, target=str(self.work / "deleted-worktree" / "src" / "a.py"))])
-        self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (1, 0))
-        self.assertIn("parent directory missing", leg["misses"][0]["reason"])
-
-    def test_unknown_path_is_not_abandoned(self):
-        leg = self.leg([self.row(1), self.row(2, target="")])
+    def test_the_file_system_is_never_evidence(self):
+        # a landed write whose file was later deleted, and one whose request time trails the write by 13 s, looked
+        # abandoned to the old mtime/absent-file rule; the record says they ran, and nothing stats a path any more
+        self.assertFalse(hasattr(ap.Sources, "path_probe"))
+        leg = self.leg([self.row(1, target=str(self.tmp / "gone.tmp")), self.row(2, target="/tmp/repro.py")],
+                       {("claude", "sess-0001"): {"t1": self.rec(False), "t2": self.rec(False)}})
         self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (2, 0))
-        self.assertEqual({m["reason"] for m in leg["misses"]}, {"path unknown"})
 
-    def test_relative_path_needs_a_cwd_and_resolves_against_it(self):
-        old = self.touch("sub/a.py", self.REQ_MIN + 60)
-        self.assertEqual(old, str(self.work / "sub/a.py"))
-        no_cwd = self.leg([self.row(1, target="sub/a.py")])
-        self.assertEqual((no_cwd["missing"], no_cwd["misses"][0]["reason"]), (1, "relative path without cwd"))
-        rel_cwd = self.leg([self.row(1, target="sub/a.py", cwd="relative/dir")])
-        self.assertEqual(rel_cwd["misses"][0]["reason"], "relative path without cwd")
-        ok = self.leg([self.row(1, target="sub/a.py", cwd=str(self.work))])
-        self.assertEqual((ok["missing"], ok["detail"]["abandoned_count"]), (0, 1))
+    def test_no_result_in_the_record_is_a_miss(self):
+        leg = self.leg([self.row(1)], {("claude", "sess-0001"): {}})
+        self.assertIn("no result for the call", leg["misses"][0]["reason"])
 
-    def test_tilde_path_is_unknown(self):
-        leg = self.leg([self.row(1, target="~/x.py", cwd=str(self.work))])
-        self.assertEqual(leg["misses"][0]["reason"], "path unknown (~)")
+    def test_no_record_store_on_this_host_is_a_miss(self):
+        leg = self.leg([self.row(1), self.row(2, cli="hermes", tool="patch", profile="other-pm")])
+        self.assertEqual(leg["missing"], 2)
+        self.assertEqual(sorted(m["reason"] for m in leg["misses"]),
+                         ["no claude transcript for session sess-0001 on this host",
+                          "no hermes state.db for profile other-pm on this host"])
+
+    def test_codex_and_unknown_clis_have_no_reader_and_unknown_keys_are_misses(self):
+        leg = self.leg([self.row(1, cli="codex", tool="apply_patch"), self.row(2, cli=None),
+                        self.row(3, session=""), self.row(4, cli="hermes", tool="patch", profile="")])
+        self.assertEqual(sorted(m["reason"] for m in leg["misses"]),
+                         ["no record reader for codex", "no record reader for unknown", "profile unknown",
+                          "session unknown"])
 
     def test_a_remote_host_is_never_abandoned(self):
-        row = self.row(1, target=str(self.work / "never.py"), host="mac-mini.local")
-        self.assertIn("remote host", self.leg([row])["misses"][0]["reason"])
-        local = self.row(1, target=str(self.work / "never.py"), host=ap.socket.gethostname())
-        self.assertEqual(self.leg([local])["detail"]["abandoned_count"], 1)
+        records = {("claude", "sess-0001"): {"t1": self.rec(True)}}
+        self.assertIn("remote host", self.leg([self.row(1, host="mac-mini.local")], records)["misses"][0]["reason"])
+        local = self.row(1, host=ap.socket.gethostname())
+        self.assertEqual(self.leg([local], records)["detail"]["abandoned_count"], 1)
 
-    def test_a_missing_request_time_is_a_miss(self):
-        row = self.row(1, target=str(self.work / "never.py"))
-        row["time"] = None
-        self.assertEqual(self.leg([row])["misses"][0]["reason"], "request time unknown")
-
-    def test_codex_patch_every_file_must_be_abandoned(self):
-        old = self.touch("a.py", self.REQ_MIN + 60)
-        new = self.touch("b.py", self.REQ_MIN - 5)
-        gone = str(self.work / "c.py")
-        both_ok = f"*** Begin Patch\n*** Update File: {old}\n@@\n-x\n*** Add File: {gone}\n+y\n*** End Patch\n"
-        one_new = f"*** Begin Patch\n*** Update File: {old}\n@@\n-x\n*** Update File: {new}\n@@\n-x\n*** End Patch\n"
-        leg = self.leg([self.row(1, tool="apply_patch", cli="codex", patch_text=both_ok),
-                        self.row(2, tool="apply_patch", cli="codex", patch_text=one_new)])
-        self.assertEqual(self.miss_ids(leg), ["hook:t2"])
-        self.assertEqual(leg["detail"]["abandoned_count"], 1)
-
-    def test_codex_patch_relative_paths_use_the_request_cwd(self):
-        self.touch("pkg/a.py", self.REQ_MIN + 60)
-        patch = "*** Begin Patch\n*** Update File: pkg/a.py\n@@\n-x\n*** End Patch\n"
-        leg = self.leg([self.row(1, tool="apply_patch", cli="codex", patch_text=patch, cwd=str(self.work)),
-                        self.row(2, tool="apply_patch", cli="codex", patch_text=patch)])
-        self.assertEqual(self.miss_ids(leg), ["hook:t2"])
-        self.assertEqual(leg["detail"]["abandoned_count"], 1)
-
-    def test_codex_patch_move_target_and_delete_semantics(self):
-        old = self.touch("a.py", self.REQ_MIN + 60)
-        moved = f"*** Update File: {old}\n*** Move to: {self.work}/gone-dir/b.py\n@@\n*** End Patch\n"
-        delete_present = f"*** Delete File: {old}\n*** End Patch\n"
-        delete_absent = f"*** Delete File: {self.work}/never.py\n*** End Patch\n"
-        leg = self.leg([self.row(i, tool="apply_patch", cli="codex", patch_text=t)
-                        for i, t in enumerate([moved, delete_present, delete_absent], 1)])
-        # a move into a missing directory and a delete of an absent file (it may have landed) are misses
-        self.assertEqual(self.miss_ids(leg), ["hook:t1", "hook:t3"])
-        self.assertEqual(leg["detail"]["abandoned_count"], 1)
-
-    def test_paired_calls_are_never_classified(self):
-        class Spy(FakeSources):
-            probed = []
-
-            def path_probe(self, path):
-                self.probed.append(path)
-                return super().path_probe(path)
-        src = Spy(self.tmp, hook_rows=[self.row(1, done=True, target=str(self.work / "x"))])
+    def test_paired_calls_never_read_a_record_and_each_session_is_read_once(self):
+        src = FakeSources(self.tmp, hook_rows=[self.row(1, done=True), self.row(2), self.row(3),
+                                               self.row(4, cli="hermes", tool="patch")])
         leg = ap.leg_hook(src, NOW, args(self.tmp))
-        self.assertEqual((leg["expected"], leg["missing"], leg["detail"]["abandoned_count"], src.probed), (1, 0, 0, []))
+        self.assertEqual(sorted(src.record_reads), [("claude", "sess-0001", ["t2", "t3"]), ("hermes", "pm", ["t4"])])
+        self.assertEqual((leg["expected"], leg["missing"], leg["detail"]["records_read"]), (4, 3, 2))
+
+    def test_record_reads_are_capped_per_run_and_the_rest_stay_misses(self):
+        rows = [self.row(i, session=f"sess-{i:04d}") for i in range(ap.HOOK_RECORD_GROUP_CAP + 3)]
+        records = {("claude", f"sess-{i:04d}"): {f"t{i}": self.rec(True)} for i in range(len(rows))}
+        src = FakeSources(self.tmp, hook_rows=rows, records=records)
+        leg = ap.leg_hook(src, NOW, args(self.tmp))
+        self.assertEqual(len(src.record_reads), ap.HOOK_RECORD_GROUP_CAP)
+        self.assertEqual((leg["detail"]["abandoned_count"], leg["missing"]), (ap.HOOK_RECORD_GROUP_CAP, 3))
+        self.assertTrue(all("not read" in m["reason"] for m in leg["misses"]))
+
+    def test_nested_hermes_calls_are_out_of_the_leg(self):
+        # execute_code's nested write_file: synthesized id, post_tool_call suppressed by hermes (DW-56)
+        rows = [self.row(1, cli="hermes", tool="write_file", nested=True),
+                self.row(2, cli="hermes", tool="write_file", nested=True, done=True),
+                self.row(3, cli="hermes", tool="patch", done=True)]
+        src = FakeSources(self.tmp, hook_rows=rows)
+        leg = ap.leg_hook(src, NOW, args(self.tmp))
+        self.assertEqual((leg["expected"], leg["missing"], src.record_reads), (1, 0, []))
+        self.assertEqual((leg["detail"]["nested_unpairable"], leg["detail"]["nested_unpairable_by_tool"]),
+                         (2, {"write_file": 2}))
 
     def test_abandoned_sample_is_capped_but_the_count_is_exact(self):
-        rows = [self.row(i, target=str(self.work / f"n{i}.py")) for i in range(ap.ABANDONED_SAMPLE_CAP + 10)]
-        leg = self.leg(rows)
-        self.assertEqual(leg["detail"]["abandoned_count"], ap.ABANDONED_SAMPLE_CAP + 10)
+        n = ap.ABANDONED_SAMPLE_CAP + 10
+        records = {("claude", "sess-0001"): {f"t{i}": self.rec(True) for i in range(n)}}
+        leg = self.leg([self.row(i) for i in range(n)], records)
+        self.assertEqual(leg["detail"]["abandoned_count"], n)
         self.assertEqual(len(leg["detail"]["abandoned"]), ap.ABANDONED_SAMPLE_CAP)
 
-    def unpaired(self, n_miss, n_done):
-        """n_miss misses (newer mtime: not provable) among n_miss + n_done requests."""
-        target = self.touch("hot.py", self.REQ_MIN - 5)
-        return ([self.row(i, target=target) for i in range(n_miss)]
-                + [self.row(1000 + i, done=True) for i in range(n_done)])
+    def unpaired(self, n_miss, n_done, cli="claude"):
+        """n_miss misses (no record store: not provable) among n_miss + n_done requests of one CLI."""
+        return ([self.row(i, cli=cli) for i in range(n_miss)]
+                + [self.row(1000 + i, done=True, cli=cli) for i in range(n_done)])
 
-    def test_budget_tolerates_misses_up_to_floor_of_rate_times_expected(self):
-        leg = self.leg(self.unpaired(3, 997))  # expected 1000, 0.002 * 1000 = 2 allowed
+    def test_budget_tolerates_misses_up_to_floor_of_rate_times_the_clis_requests(self):
+        leg = self.leg(self.unpaired(3, 997))  # 1000 claude requests, 0.002 * 1000 = 2 allowed
         self.assertEqual((leg["expected"], leg["missing"], leg["detail"]["allowed"], leg["tolerated"]), (1000, 3, 2, False))
+        self.assertEqual(leg["detail"]["over_budget_by_cli"], {"claude": 3})
         leg = self.leg(self.unpaired(2, 998))
         self.assertEqual((leg["missing"], leg["detail"]["allowed"], leg["tolerated"]), (2, 2, True))
-        self.assertEqual(leg["detail"]["budget"], 0.002)
+        self.assertEqual((leg["detail"]["budget"], leg["detail"]["allowed_by_cli"]), (0.002, {"claude": 2}))
         self.assertEqual(len(leg["misses"]), 2)  # tolerated misses are still listed and counted
         self.assertTrue(ap.leg_clean(leg))
+
+    def test_the_budget_is_per_cli_so_a_small_cli_cannot_hide_under_a_big_one(self):
+        # leg-wide, 1002 requests would allow 2; per CLI, codex's 2 requests allow 0 and both are lost
+        rows = self.unpaired(0, 1000) + [self.row(5000 + i, cli="codex", tool="apply_patch") for i in range(2)]
+        leg = self.leg(rows)
+        self.assertEqual((leg["missing"], leg["tolerated"], leg["detail"]["over_budget_by_cli"]), (2, False, {"codex": 2}))
+        self.assertEqual(leg["detail"]["allowed_by_cli"], {"claude": 2, "codex": 0})
+        both = self.leg(self.unpaired(1, 999) + [self.row(6000 + i, cli="hermes", tool="patch", done=i > 0)
+                                                 for i in range(600)])
+        self.assertEqual((both["missing"], both["detail"]["allowed"], both["tolerated"]), (2, 3, True))
+
+    def test_a_cli_none_of_whose_calls_paired_is_never_tolerated(self):
+        # even a generous rate cannot tolerate total loss on one CLI
+        leg = self.leg([self.row(i, cli="gemini", tool="write_file") for i in range(4)] + self.unpaired(0, 1000),
+                       hook_unpaired_budget=1.0)
+        self.assertEqual((leg["detail"]["allowed_by_cli"]["gemini"], leg["tolerated"]), (4, False))
+        self.assertEqual(leg["detail"]["over_budget_by_cli"], {"gemini": 4})
 
     def test_zero_misses_is_clean_but_not_tolerated(self):
         leg = self.leg(self.unpaired(0, 1000))
         self.assertEqual((leg["missing"], leg["tolerated"]), (0, False))
         self.assertTrue(ap.leg_clean(leg))
 
-    def test_a_small_leg_has_no_budget_and_strict_zero_disables_it(self):
+    def test_a_small_cli_has_no_budget_and_strict_zero_disables_it(self):
         leg = self.leg(self.unpaired(1, 9))  # floor(0.002 * 10) = 0
         self.assertEqual((leg["detail"]["allowed"], leg["tolerated"]), (0, False))
         self.assertFalse(ap.leg_clean(leg))
@@ -1026,18 +1025,231 @@ class HookAbandonedAndBudget(unittest.TestCase):
         self.assertIn('artifact_parity_leg_tolerated{leg="hook"} 0', ap.render_metrics(over, NOW))
         self.assertIn("# TYPE artifact_parity_leg_tolerated gauge", text)
 
-    def test_a_tolerated_leg_never_alerts_and_an_exceeded_one_does(self):
-        sent = []
+    # ---- alerts (a tolerated leg never alerts; hovering at the budget line respects the rate limit)
+
+    def alert(self, rows, at_hours, sent):
         a = args(self.tmp, legs=["hook"], alert_min_interval_hours=12)
+        rep = ap.build_report(FakeSources(self.tmp, hook_rows=rows), NOW, a)
         with mock.patch.object(ap, "send_ntfy", lambda title, msg: sent.append(msg) or True):
-            tol = ap.build_report(FakeSources(self.tmp, hook_rows=self.unpaired(2, 998)), NOW, a)
-            self.assertFalse(ap.apply_alert(tol, a, NOW)["sent"])
-            state = ap.load_state(a.state_dir / "state.json")
-            self.assertEqual((state["last_counts"]["hook"], state["last_tolerated"]["hook"]), (2, True))  # raw count
-            over = ap.build_report(FakeSources(self.tmp, hook_rows=self.unpaired(5, 995)), NOW, a)
-            # the very next run, inside the rate limit: tolerated -> exceeded still alerts at once
-            self.assertTrue(ap.apply_alert(over, a, NOW + dt.timedelta(hours=1))["sent"])
-        self.assertIn("hook: 5 missing", sent[0])
+            return ap.apply_alert(rep, a, NOW + dt.timedelta(hours=at_hours))["sent"], ap.load_state(a.state_dir / "state.json")
+
+    def test_a_tolerated_leg_never_alerts_and_a_systemic_jump_alerts_at_once(self):
+        sent = []
+        self.assertTrue(self.alert(self.unpaired(5, 995), 0, sent)[0])  # an over-budget episode, alerted
+        ok, state = self.alert(self.unpaired(2, 998), 1, sent)
+        self.assertFalse(ok)
+        self.assertEqual((state["last_counts"]["hook"], state["last_tolerated"]["hook"]), (2, True))  # raw count
+        self.assertFalse(state["episode_alerted"]["hook"])
+        # inside the rate limit, 300 new misses alone exceed the whole budget: a jump, sent at once
+        self.assertTrue(self.alert(self.unpaired(300, 700), 2, sent)[0])
+        self.assertIn("hook: 300 missing", sent[-1])
+        self.assertIn("over budget (allowed 2", sent[-1])
+
+    def test_hovering_over_the_budget_line_respects_the_rate_limit_and_stays_pending(self):
+        sent = []
+        self.assertTrue(self.alert(self.unpaired(3, 997), 0, sent)[0])
+        self.assertFalse(self.alert(self.unpaired(2, 998), 1, sent)[0])  # tolerated
+        hover = self.unpaired(2, 997) + [self.row(77)]  # one new id pushes it over again
+        self.assertFalse(self.alert(hover, 2, sent)[0])  # rate limited, not an immediate re-alert
+        self.assertFalse(self.alert(hover, 3, sent)[0])
+        ok, state = self.alert(hover, 13, sent)  # the held episode alerts once the limit has passed
+        self.assertTrue(ok)
+        self.assertTrue(state["episode_alerted"]["hook"])
+        self.assertFalse(self.alert(hover, 14, sent)[0])  # and only once
+        self.assertEqual(len(sent), 2)
+
+    def test_a_denominator_driven_crossing_alerts_without_new_ids(self):
+        sent = []
+        self.assertFalse(self.alert(self.unpaired(3, 1497), 0, sent)[0])  # 3 of 1500: allowed 3, tolerated
+        self.assertTrue(self.alert(self.unpaired(3, 997), 1, sent)[0])  # allowed 2: over, first alert
+        self.assertFalse(self.alert(self.unpaired(3, 1497), 2, sent)[0])  # tolerated again
+        self.assertFalse(self.alert(self.unpaired(3, 997), 3, sent)[0])  # same ids, smaller denominator: limited
+        ok, _ = self.alert(self.unpaired(3, 997), 14, sent)  # the episode was still owed its alert
+        self.assertTrue(ok)
+        self.assertIn("(0 new)", sent[-1])
+        self.assertEqual(len(sent), 2)
+
+    def test_a_state_file_from_before_episodes_does_not_realert(self):
+        sent = []
+        self.alert(self.unpaired(3, 997), 0, sent)
+        state_path = self.tmp / "state" / "state.json"
+        state = json.loads(state_path.read_text())
+        state.pop("episode_alerted")
+        state_path.write_text(json.dumps(state))
+        self.assertFalse(self.alert(self.unpaired(3, 997), 13, sent)[0])
+        self.assertEqual(len(sent), 1)
+
+
+class HookRecordReaders(unittest.TestCase):
+    """The real Sources readers of the CLI records, on tmp copies of the two layouts."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.env = mock.patch.dict("os.environ", {"ARTIFACT_PARITY_CLAUDE_PROJECTS": str(self.tmp / "projects"),
+                                                  "ARTIFACT_PARITY_HERMES_PROFILES": str(self.tmp / "profiles")})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    @staticmethod
+    def user_result(call_id, content, is_error=None, summary=None, kind="user"):
+        item = {"type": "tool_result", "tool_use_id": call_id, "content": content}
+        if is_error is not None:
+            item["is_error"] = is_error
+        line = {"type": kind, "message": {"role": "user", "content": [item]}}
+        if summary is not None:
+            line["toolUseResult"] = summary
+        return json.dumps(line)
+
+    def test_claude_records_read_the_transcript_and_its_subagents(self):
+        sid = "e5cd423d-2d5b-4458-910e-7028c60b4937"
+        main = self.tmp / "projects" / "-home-x-repo" / f"{sid}.jsonl"
+        sub = self.tmp / "projects" / "-home-x-repo" / sid / "subagents" / "workflows" / "wf_1" / "agent-a1.jsonl"
+        sub.parent.mkdir(parents=True)
+        main.write_text("\n".join([
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_ran"}]}}),
+            self.user_result("toolu_ran", "The file /x has been updated successfully."),
+            # an api-request-blob copy of a result is not the record
+            self.user_result("toolu_blob", "boom", is_error=True, kind="api-request-blob"),
+            self.user_result("toolu_twice", "The user doesn't want to proceed with this tool use.", True,
+                             "User rejected tool use"),
+            self.user_result("toolu_twice", [{"type": "text", "text": "updated"}]),  # resumed: it ran after all
+            "not json {\"tool_result\" toolu_ran",
+        ]) + "\n")
+        sub.write_text(self.user_result("toolu_sub", "The user doesn't want to proceed with this tool use.", True,
+                                        "User rejected tool use") + "\n")
+        got = ap.Sources().claude_records(sid, {"toolu_ran", "toolu_blob", "toolu_twice", "toolu_sub", "toolu_none"})
+        self.assertEqual(got, {"toolu_ran": {"is_error": False, "text": "The file /x has been updated successfully."},
+                               "toolu_twice": {"is_error": False, "text": "updated"},
+                               "toolu_sub": {"is_error": True, "text": "User rejected tool use"}})
+        self.assertIsNone(ap.Sources().claude_records("ffffffff-0000-0000-0000-000000000000", {"x"}))
+        self.assertIsNone(ap.Sources().claude_records("../../etc", {"x"}))  # never a path
+        self.assertIsNone(ap.Sources().tool_records("codex", sid, {"x"}))
+
+    def test_hermes_records_read_the_profile_state_db(self):
+        db = self.tmp / "profiles" / "mdh-pm" / "state.db"
+        db.parent.mkdir(parents=True)
+        c = sqlite3.connect(db)
+        c.execute("create table messages(id integer primary key, session_id text, role text, content text, "
+                  "tool_call_id text, tool_name text)")
+        rows = [("tool", '{"success": true, "diff": "--- a/x"}', "c_ran"),
+                ("tool", '{"success": false, "error": "Could not find a match"}\n\n[Hint: stop retrying.]', "c_fail"),
+                ("tool", '{"error": "Refusing to overwrite /x"}', "c_refused"),
+                ("tool", "[patch] replace in /x (921 chars result) — full result: ~/.hermes/cache/pruned/p.txt", "c_pruned"),
+                ("tool", '{"success": false, "error": "No edit was applied"}', "c_compacted"),
+                ("tool", "[patch output demoted at compaction — 2,034 chars preserved in session history.]", "c_compacted"),
+                ("assistant", '{"error": "not a tool row"}', "c_assistant")]
+        c.executemany("insert into messages(role, content, tool_call_id) values (?,?,?)", rows)
+        c.commit(); c.close()
+        got = ap.Sources().hermes_records("mdh-pm", {"c_ran", "c_fail", "c_refused", "c_pruned", "c_compacted",
+                                                     "c_assistant", "c_none"})
+        self.assertEqual({k: v["is_error"] for k, v in got.items()},
+                         {"c_ran": False, "c_fail": True, "c_refused": True, "c_compacted": True})
+        self.assertIsNone(ap.Sources().hermes_records("no-such-pm", {"x"}))
+        self.assertIsNone(ap.Sources().hermes_records("../mdh-pm", {"x"}))  # never a path
+
+    def test_hermes_result_is_error(self):
+        self.assertIs(ap.hermes_result_is_error('{"bytes_written": 283, "dirs_created": false}'), False)
+        self.assertIs(ap.hermes_result_is_error('{"success": true, "error": null}'), False)
+        self.assertIs(ap.hermes_result_is_error("Error executing tool 'patch': boom"), True)
+        self.assertIs(ap.hermes_result_is_error("[Duplicate tool output — same content as a more recent call]"), None)
+        self.assertIs(ap.hermes_result_is_error("plain output"), False)
+
+
+class HookSqlShapes(unittest.TestCase):
+    """The hook leg's SQL against the payload shapes recorded from Candystore on 2026-12-05."""
+
+    def test_the_query_extracts_the_real_payload_shapes(self):
+        sql = ap.hook_sql(NOW - dt.timedelta(hours=24), NOW - dt.timedelta(minutes=15))
+        for expr in ("r.data->'arguments'->>'file_path'",  # claude Write/Edit/MultiEdit
+                     "r.data->'arguments'->>'notebook_path'",  # claude NotebookEdit
+                     "r.data->'payload'->'tool_input'->>'path'",  # hermes patch / write_file
+                     "r.data->'payload'->>'profile'",  # hermes record store
+                     "coalesce(r.data->>'invocation_id', '') as session",  # claude record store + pairing
+                     "r.data->'payload'->'extra'->>'tool_call_id' = ''",  # nested hermes marker
+                     "done.call_id = req.call_id and done.session = req.session"):
+            self.assertIn(expr, sql)
+        self.assertNotIn("patch_text", sql)  # no codex patch parsing: no codex apply_patch shape exists on the bus
+
+
+def _postgres_reachable() -> bool:
+    try:
+        return bool(ap.Sources().psql_rows("select row_to_json(t) from (select 1 as n) t"))
+    except Exception:  # noqa: BLE001 - any failure means the engine is not reachable here
+        return False
+
+
+@unittest.skipUnless(_postgres_reachable(), "candystore postgres not reachable")
+class HookSqlOnPostgres(unittest.TestCase):
+    """Runs hook_sql through the real postgres engine on literal rows: a CTE named `events` shadows the table, and
+    the window is in 2001, so a shadow that failed would return no rows instead of live ones."""
+
+    T0 = dt.datetime(2001, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
+
+    def at(self, minutes_ago):
+        return (self.T0 - dt.timedelta(minutes=minutes_ago)).isoformat()
+
+    def ev(self, n, minutes_ago, kind, cli, data):
+        return (f"('00000000-0000-4000-8000-{n:012d}'::uuid, {ap.sql_str(self.at(minutes_ago))}::timestamptz, "
+                f"{ap.sql_str('bloodbank.agent.tool.' + kind)}, {ap.sql_str(json.dumps({'cli': cli}))}::jsonb, "
+                f"{ap.sql_str(json.dumps(data))}::jsonb)")
+
+    @staticmethod
+    def claude(tool, call_id, session, **args):
+        return {"arguments": args, "tool_name": tool, "tool_call_id": call_id, "invocation_id": session,
+                "working_directory": "/home/x/repo", "git_branch": "main", "turn_number": 79,
+                "zellij_pane_id": 8, "zellij_session_name": "Workspace"}
+
+    @staticmethod
+    def hermes(tool, call_id, native_id, path):
+        tool_input = {"path": path, "old_string": "a", "new_string": "b", "replace_all": False}
+        return {"hook": "pre_tool_call", "tool_name": tool, "tool_call_id": call_id,
+                "invocation_id": "20261205_114556_67a7ad", "working_directory": "/home/x/repo", "arguments": tool_input,
+                "payload": {"cwd": "/home/x/repo", "profile": "mdh-pm", "tool_name": tool,
+                            "session_id": "20261205_114556_67a7ad", "tool_input": tool_input,
+                            "hook_event_name": "pre_tool_call",
+                            "extra": {"task_id": "sa-0", "tool_call_id": native_id, "api_request_id": "",
+                                      "telemetry_schema_version": "hermes.observer.v1"}}}
+
+    @staticmethod
+    def completed(call_id, session, tool="Edit"):
+        return {"outcome": "success", "tool_name": tool, "tool_call_id": call_id, "invocation_id": session}
+
+    def test_the_real_sql_pairs_extracts_and_flags_on_recorded_shapes(self):
+        nested_id = "2b9ac90904a72f052976f55bc9807e6b"
+        events = [
+            self.ev(1, 600, "requested", "claude", self.claude("Edit", "toolu_A", "S1", file_path="/x/a.kt")),
+            self.ev(2, 599, "completed", "claude", self.completed("toolu_A", "S1")),
+            self.ev(3, 590, "requested", "claude", self.claude("Write", "toolu_B", "S1", file_path="/x/b.py")),
+            self.ev(4, 580, "requested", "claude", self.claude("NotebookEdit", "toolu_C", "S2", notebook_path="/x/n.ipynb")),
+            self.ev(5, 579, "completed", "claude", self.completed("toolu_C", "S3")),  # same id, another session
+            self.ev(6, 570, "requested", "hermes", self.hermes("patch", "call_D", "call_D", "/y/b.mjs")),
+            self.ev(7, 569, "completed", "hermes", self.completed("call_D", "20261205_114556_67a7ad", "patch")),
+            self.ev(8, 560, "requested", "hermes", self.hermes("write_file", nested_id, "", "/y/scratch/t.json")),
+            self.ev(9, 550, "requested", "hermes", self.hermes("write_file", "0123456789abcdef0123456789abcdef",
+                                                               "0123456789abcdef0123456789abcdef", "/y/c.txt")),
+            self.ev(10, 540, "requested", "claude", self.claude("Bash", "toolu_E", "S1", command="ls")),  # not a write
+            self.ev(11, 5, "requested", "claude", self.claude("Write", "toolu_F", "S1", file_path="/x/f")),  # in grace
+            self.ev(12, 1600, "requested", "claude", self.claude("Write", "toolu_G", "S1", file_path="/x/g")),  # too old
+            self.ev(13, 530, "requested", "claude", self.claude("Write", "", "S1", file_path="/x/h")),  # no call id
+        ]
+        sql = ap.hook_sql(self.T0 - dt.timedelta(hours=24), self.T0 - dt.timedelta(minutes=15))
+        self.assertTrue(sql.startswith("with req as ("))
+        shadowed = sql.replace("with req as (", "with events(id, time, type, actor, data) as (values "
+                               + ", ".join(events) + "), req as (", 1)
+        rows = {r["call_id"]: r for r in ap.Sources().psql_rows(shadowed)}
+        self.assertEqual(set(rows), {"toolu_A", "toolu_B", "toolu_C", "call_D", nested_id,
+                                     "0123456789abcdef0123456789abcdef"})
+        pick = lambda r: (r["cli"], r["done"], r["target"], r["session"], r["profile"], r["nested"])  # noqa: E731
+        self.assertEqual(pick(rows["toolu_A"]), ("claude", True, "/x/a.kt", "S1", None, False))
+        self.assertEqual(pick(rows["toolu_B"]), ("claude", False, "/x/b.py", "S1", None, False))
+        self.assertEqual(pick(rows["toolu_C"]), ("claude", False, "/x/n.ipynb", "S2", None, False))
+        self.assertEqual(pick(rows["call_D"]), ("hermes", True, "/y/b.mjs", "20261205_114556_67a7ad", "mdh-pm", False))
+        self.assertEqual(pick(rows[nested_id])[5], True)
+        self.assertEqual(pick(rows["0123456789abcdef0123456789abcdef"])[5], False)  # a native id is never nested
+        leg = ap.leg_hook(type("S", (ap.Sources,), {"psql_rows": lambda s, q: list(rows.values()),
+                                                   "tool_records": lambda s, c, k, i: None})(),
+                          self.T0, args(Path(tempfile.mkdtemp())))
+        self.assertEqual((leg["expected"], leg["missing"], leg["detail"]["nested_unpairable"]), (5, 3, 1))
 
 
 class CommandSources(ap.Sources):

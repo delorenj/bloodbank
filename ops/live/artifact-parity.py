@@ -38,24 +38,30 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
   vault_created  the same sink's CREATED input (no longer emitted by the sidecar since 5.2; history only): artifact.created facts
              (older than grace) with no projection, split like `vault`; ids under
              `vault_created_facts` in parity-acknowledged.json are `acknowledged`.
-  hook       write-family agent.tool.requested with no agent.tool.completed (paired by
-             tool_call_id) in the last --hook-hours (24), per actor.cli. DW-50, two rules:
-             (A) a PROVABLY ABANDONED unpaired call is not a miss (counted in detail.abandoned_count, with a
-             capped detail.abandoned sample and a reason): the call was denied, interrupted or its agent died,
-             so no completed event exists by design. Provable means EVERY target path (claude file_path /
-             notebook_path, hermes tool_input.path, codex/hermes patch `*** Update|Add|Delete File:` and
-             `*** Move to:` lines, relative ones resolved against the request cwd) is absolute, on this host,
-             and either exists with an mtime older than the request by more than 2 s, or is absent while its
-             parent directory exists (a Write/patch that never landed; an Edit of a missing file would have
-             failed and paired). A newer mtime, a missing parent (deleted worktree), an unknown or relative
-             path without cwd, a patch `Delete File` that is absent (it may have landed) or a remote host
-             stays a miss, with a `reason`.
-             (B) the remaining ambiguous misses stay listed and counted in `missing`, but the leg is
-             TOLERATED (leg.tolerated = 0 < missing <= allowed) while they are within --hook-unpaired-budget
-             (a rate, default 0.002) of the leg's expected requests: allowed = floor(rate * expected).
-             A tolerated leg is clean for `ok`, the zero streak, the alert and the reset alert and the exit
-             code (all through leg_clean); systemic hook loss (a CLI's PostToolUse broken) is hundreds, far
-             over the budget, so it still breaks the streak and alerts. --hook-unpaired-budget 0 is strict.
+  hook       write-family agent.tool.requested with no agent.tool.completed in the last --hook-hours (24),
+             per actor.cli, paired by tool_call_id AND invocation_id (a session), so an id reused in another
+             session cannot mask a loss. Hermes calls made inside an execute_code script are out of the leg
+             (detail.nested_unpairable): hermes suppresses post_tool_call for them by design and the adapter
+             gives them a synthesized, collision-prone id (32 hex, payload.extra.tool_call_id empty), so they
+             can never pair (DW-56). DW-50, two rules:
+             (A) a PROVABLY ABANDONED unpaired call is not a miss (detail.abandoned_count, a capped
+             detail.abandoned sample with a reason). The proof is the CLI's own record of how the call ended,
+             never the file system (a landed write whose file was later deleted or renamed looks exactly like
+             one that never landed, and the request time trails the real write by 10 s and more): the claude
+             transcript (~/.claude/projects/*/<invocation_id>.jsonl and its subagents/) or the hermes profile
+             state.db (`messages`, role tool). A result recorded as an error (user rejected, interrupted, a
+             PreToolUse hook deny, a failed patch) wrote nothing, so the call is abandoned. A result that ran,
+             no result at all (the agent died mid-call), no record on this host (another host, a deleted
+             transcript), a CLI without a reader (codex: no apply_patch call has ever reached the bus, so
+             there is no recorded shape to read) or a remote host field stays a miss, with a `reason`. At
+             most HOOK_RECORD_GROUP_CAP sessions/profiles are read per run; the rest stay misses.
+             (B) the remaining misses stay listed and counted in `missing`, but the leg is TOLERATED
+             (leg.tolerated) while EVERY CLI is within --hook-unpaired-budget (a rate, default 0.002) of its own
+             write requests: allowed_by_cli = floor(rate * requested_by_cli), and a CLI none of whose calls
+             paired is never tolerated, so a small CLI with total hook loss cannot hide under the big ones'
+             allowance. A tolerated leg is clean for `ok`, the zero streak, the alert and the reset alert and
+             the exit code (all through leg_clean); systemic hook loss (a CLI's PostToolUse broken) is far over
+             its budget, so it still breaks the streak and alerts. --hook-unpaired-budget 0 is strict.
   command    the artifact.create command door (artifact-service, I-16): ledger rows that are
              not terminal (`failed`, final 0), `published` rows (within --window-days) whose
              fact is not in Candystore (fact id = outbox event_id, else idempotency_key),
@@ -64,8 +70,9 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
              client spool (--command-spool) read only; ids, states, ages and error codes only.
 
 A "miss" only counts once it is older than --grace-minutes (default 15); younger
-ones are reported as pending. Exit 1 when any leg has a miss older than grace
-(2 when a leg could not be evaluated, 0 otherwise); --soft-exit turns exit 1 into 0
+ones are reported as pending. Exit 1 when any leg is not clean (leg_clean: a miss older than
+grace, over budget for the hook leg; a tolerated hook leg exits 0), 2 when a leg could not be
+evaluated, 0 otherwise; --soft-exit turns exit 1 into 0
 so a Candybar run does not fail on a legitimate backlog (the alert is the signal).
 
 Outputs: human summary, --json (full report; the missing keys are capped at
@@ -86,10 +93,15 @@ read restarts the streak as a reset ("state-unreadable"). The overall streak is 
 every leg has one. ops/live/live-gate.py reads it to flip the Atlas
 record to `live` after 7 clean days. --alert also sends ONE ntfy per reset of a running streak.
 
---alert sends ONE ntfy summary (via ntfy-alert) when NEW misses appear since the last
-alert (per-id dedupe in the state file; a first run is a single summary, never one
-line per miss). Re-alerts are rate limited to --alert-min-interval-hours unless a leg
-that was clean at the last run starts missing.
+--alert sends ONE ntfy summary (via ntfy-alert) when a leg that is not clean has NEW misses since
+the last alert (per-id dedupe in `alerted`), or has just turned not clean and that episode has not
+been alerted yet (`episode_alerted`, reset whenever the leg is clean or tolerated), so a hook leg
+pushed over its budget only by a smaller denominator still alerts. A first run is a single summary,
+never one line per miss. A tolerated leg never alerts. Re-alerts are rate limited to
+--alert-min-interval-hours unless a triggering leg had zero misses at the last run, or was tolerated
+and its new misses alone exceed its whole budget (a systemic jump, not a hover over the budget line);
+an episode held back by the limit stays pending and alerts once the limit has passed. State keys:
+alerted, episode_alerted, last_counts (raw), last_tolerated, last_alert_at.
 
 Usage:
   python3 artifact-parity.py                 # human summary, writes metrics + state
@@ -143,11 +155,14 @@ PUBLISHED_TYPE = "bloodbank.project.artifact.published"
 CREATED_TYPE = "bloodbank.project.artifact.created"
 OUTBOX_MAX_ATTEMPTS = 20  # services/artifact-sidecar/sidecar.py OUTBOX_MAX_ATTEMPTS
 WRITE_FAMILY = ("write", "edit", "multiedit", "notebookedit", "write_file", "patch", "apply_patch")
-# apply_patch envelopes (codex, hermes V4A): the files a patch names, relative to the request cwd unless absolute.
-PATCH_FILE_RE = re.compile(r"^\*\*\* (Update|Add|Delete) File: (.+?)\s*$", re.M)
-PATCH_MOVE_RE = re.compile(r"^\*\*\* Move to: (.+?)\s*$", re.M)
+# The CLIs whose own session record the hook leg can read to prove an unpaired call wrote nothing (DW-50).
+CLAUDE_PROJECTS = HOME / ".claude/projects"  # override: ARTIFACT_PARITY_CLAUDE_PROJECTS (os.pathsep list)
+HERMES_PROFILES = HOME / ".hermes/profiles"  # override: ARTIFACT_PARITY_HERMES_PROFILES
+RECORD_CLIS = ("claude", "hermes")
+HOOK_RECORD_GROUP_CAP = 50  # sessions/profiles read per run; a systemic loss is over budget long before this
+SESSION_KEY_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_.-]{7,127}$")  # a claude session id, never a path
+PROFILE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")  # a hermes profile name, never a path
 ABANDONED_SAMPLE_CAP = 25
-CLOCK_SLACK_S = 2  # a file's mtime must be older than the request by more than this to prove the write never landed
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TOKEN_RE = re.compile(r"^[0-9a-f]{16,}$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -326,18 +341,73 @@ class Sources:
                 rows.append(json.loads(line))
         return rows
 
-    def path_probe(self, path: str) -> dict:
-        """What this machine can tell about a path: whether it exists, its mtime (UTC) and whether its parent
-        directory exists. Read only (stat); a path that cannot be stat'ed counts as absent with no parent."""
+    def tool_records(self, cli: str, key: str, call_ids: set[str]) -> dict | None:
+        """The CLI's own record of how each call ended, read only: {call_id: {"is_error", "text"}} for the ids
+        it holds, or None when this host has no record store for `key` (a claude session id, a hermes profile)."""
+        if cli == "claude":
+            return self.claude_records(key, call_ids)
+        if cli == "hermes":
+            return self.hermes_records(key, call_ids)
+        return None
+
+    def claude_records(self, session: str, call_ids: set[str]) -> dict | None:
+        """tool_result entries for call_ids in the session's transcript and its subagent transcripts."""
+        if not SESSION_KEY_RE.match(session or ""):
+            return None
+        roots = os.environ.get("ARTIFACT_PARITY_CLAUDE_PROJECTS") or str(CLAUDE_PROJECTS)
+        files: list[Path] = []
+        for root in (Path(p).expanduser() for p in roots.split(os.pathsep) if p):
+            files += sorted(root.glob(f"*/{session}.jsonl")) + sorted(root.glob(f"*/{session}/subagents/**/*.jsonl"))
+        if not files:
+            return None
+        wanted = [c.encode() for c in call_ids]
+        out: dict[str, dict] = {}
+        for path in files:
+            try:
+                handle = path.open("rb")
+            except OSError:
+                continue
+            with handle:
+                for line in handle:
+                    if b'"tool_result"' not in line or not any(w in line for w in wanted):
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if obj.get("type") != "user":  # api-request-blob copies and attachments are not the record
+                        continue
+                    content = (obj.get("message") or {}).get("content")
+                    for item in content if isinstance(content, list) else []:
+                        if isinstance(item, dict) and item.get("type") == "tool_result" and item.get("tool_use_id") in call_ids:
+                            summary = obj.get("toolUseResult")
+                            text = summary if isinstance(summary, str) else result_text(item.get("content"))
+                            merge_record(out, item["tool_use_id"], bool(item.get("is_error")), text)
+        return out
+
+    def hermes_records(self, profile: str, call_ids: set[str]) -> dict | None:
+        """role=tool messages for call_ids in the profile's state.db (subagent calls land in the same db)."""
+        if not PROFILE_KEY_RE.match(profile or ""):
+            return None
+        root = Path(os.environ.get("ARTIFACT_PARITY_HERMES_PROFILES") or str(HERMES_PROFILES)).expanduser()
+        db = root / profile / "state.db"
+        if not db.is_file():
+            return None
+        ids, out = sorted(call_ids), {}
         try:
-            st = os.stat(path)
-            return {"exists": True, "mtime": dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc),
-                    "parent_exists": True}
-        except FileNotFoundError:
-            pass
-        except OSError:
-            return {"exists": False, "mtime": None, "parent_exists": False}
-        return {"exists": False, "mtime": None, "parent_exists": os.path.isdir(os.path.dirname(path))}
+            conn = self.sqlite_ro(db)
+            try:
+                for i in range(0, len(ids), 500):
+                    chunk = ids[i:i + 500]
+                    for call_id, content in conn.execute(
+                            "select tool_call_id, content from messages where role = 'tool' and tool_call_id in "
+                            f"({','.join('?' * len(chunk))})", chunk):
+                        merge_record(out, call_id, hermes_result_is_error(content), result_text(content))
+            finally:
+                conn.close()
+        except (sqlite3.Error, SourceError):
+            return None
+        return out
 
     def sqlite_ro(self, path: Path) -> sqlite3.Connection:
         if not path.exists():
@@ -429,6 +499,46 @@ def errored(name: str, exc: Exception) -> dict:
 
 def sql_str(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
+
+
+def result_text(content, limit: int = 120) -> str:
+    """A short one-line summary of a tool result (a string, a list of text parts, or anything else)."""
+    if isinstance(content, list):
+        content = " ".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+    return " ".join(str(content or "").split())[:limit]
+
+
+def merge_record(out: dict, call_id: str, is_error: bool | None, text: str) -> None:
+    """A call recorded more than once (a resumed or forked transcript, a compacted copy): any result that ran
+    wins, so a call is only ever counted abandoned when every informative record of it says it wrote nothing.
+    is_error None is a placeholder that says nothing about the outcome and is skipped."""
+    if is_error is None:
+        return
+    prev = out.get(call_id)
+    if prev is None or (prev["is_error"] and not is_error):
+        out[call_id] = {"is_error": is_error, "text": text}
+
+
+def hermes_result_is_error(content) -> bool | None:
+    """How a hermes tool message says the call ended. True (wrote nothing): `{"success": false, ...}`, `{"error":
+    ...}` without success (hermes may append a guidance note after the JSON), or an "Error executing tool"
+    string. None (no information): a compaction placeholder, a pruned "[patch] replace in ... full result: ..."
+    summary or a duplicate marker; the original message, when it is still there, decides. False (ran): the rest."""
+    text = str(content or "").strip()
+    if text.startswith("[") and ("full result:" in text or "demoted at compaction" in text
+                                 or text.startswith("[Duplicate tool output")):
+        return None
+    obj = None
+    if text.startswith("{"):
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(text)
+        except ValueError:
+            obj = None
+    if isinstance(obj, dict):
+        if obj.get("success") is True:
+            return False
+        return obj.get("success") is False or "error" in obj
+    return text.startswith("Error")
 
 
 # ----------------------------------------------------------------------------- leg: published
@@ -927,65 +1037,55 @@ def leg_vault_created(src: Sources, now: dt.datetime, a) -> dict:
 
 # ----------------------------------------------------------------------------- leg: hook
 
-def hook_targets(row: dict) -> tuple[list[tuple[str, str]] | None, str]:
-    """The files an unpaired write call targeted, as [(absolute path, kind)] with kind write|delete, or
-    (None, reason) when any of them cannot be named. claude: file_path / notebook_path; hermes: tool_input.path;
-    codex / hermes patch: the `*** Update|Add|Delete File:` lines of the patch text."""
-    cwd = row.get("cwd") or ""
-    raw: list[tuple[str, str]] = []
-    if row.get("target"):
-        raw.append((row["target"], "write"))
-    elif row.get("patch_text"):
-        for m in PATCH_FILE_RE.finditer(row["patch_text"]):
-            raw.append((m.group(2), "delete" if m.group(1) == "Delete" else "write"))
-        raw += [(m.group(1), "write") for m in PATCH_MOVE_RE.finditer(row["patch_text"])]
-    if not raw:
-        return None, "path unknown"
-    out = []
-    for path, kind in raw:
-        if path.startswith("~"):
-            return None, "path unknown (~)"
-        if not path.startswith("/"):
-            if not cwd.startswith("/"):
-                return None, "relative path without cwd"
-            path = os.path.join(cwd, path)
-        out.append((os.path.normpath(path), kind))
-    return out, ""
+def record_key(row: dict) -> str:
+    """Where the CLI keeps its record of this call: the claude session (invocation_id) or the hermes profile."""
+    return (row.get("session") if row.get("cli") == "claude" else row.get("profile") if row.get("cli") == "hermes"
+            else "") or ""
 
 
-def classify_unpaired(src: "Sources", row: dict, requested: dt.datetime | None) -> tuple[bool, str]:
-    """(abandoned, reason). Abandoned only when EVERY target is provably a write that never landed on THIS
-    machine: the file exists with an mtime strictly older than the request (minus the clock slack), or it
-    does not exist while its parent directory does (a Write or patch that never created it; an Edit of a
-    missing file would have failed and paired). A patch `Delete File` that is absent may have landed, so it
-    stays a miss. Anything unverifiable (path unknown, parent gone, newer mtime, another host) is a miss."""
+def hook_records(src: "Sources", unpaired: list[dict]) -> dict:
+    """{(cli, key): records | None} for the unpaired calls' sessions, at most HOOK_RECORD_GROUP_CAP of them,
+    oldest session first by its oldest call; a group past the cap is absent from the result (not read)."""
+    groups: dict[tuple[str, str], set[str]] = defaultdict(set)
+    first: dict[tuple[str, str], str] = {}
+    for r in unpaired:
+        key = record_key(r)
+        if r.get("cli") in RECORD_CLIS and key:
+            groups[(r["cli"], key)].add(r["call_id"])
+            first[(r["cli"], key)] = min(first.get((r["cli"], key), "~"), str(r.get("time") or "~"))
+    order = sorted(groups, key=lambda g: (first[g], g))[:HOOK_RECORD_GROUP_CAP]
+    return {g: src.tool_records(g[0], g[1], groups[g]) for g in order}
+
+
+def classify_unpaired(row: dict, looked_up: dict) -> tuple[bool, str]:
+    """(abandoned, reason). Abandoned only when the CLI's own record says the call ended in an error (user
+    rejected, interrupted, a hook deny, a failed patch): it wrote nothing, so no completed event is owed. A call
+    that ran, has no result, has no record on this host, or belongs to a CLI without a reader is a miss."""
+    cli = row.get("cli") or "unknown"
     host = (row.get("host") or "").strip()
     if host and host.split(".")[0] != socket.gethostname().split(".")[0]:
         return False, f"remote host {host}"
-    if requested is None:
-        return False, "request time unknown"
-    targets, why = hook_targets(row)
-    if targets is None:
-        return False, why
-    horizon = requested - dt.timedelta(seconds=CLOCK_SLACK_S)
-    reasons = []
-    for path, kind in targets:
-        probe = src.path_probe(path)
-        if probe["exists"]:
-            if probe["mtime"] is None or probe["mtime"] >= horizon:
-                return False, f"mtime not older than the request: {path}"
-            reasons.append("old mtime")
-        elif kind == "delete":
-            return False, f"deleted file is absent, the delete may have landed: {path}"
-        elif probe["parent_exists"]:
-            reasons.append("absent, parent present")
-        else:
-            return False, f"parent directory missing: {path}"
-    return True, " + ".join(sorted(set(reasons)))
+    if cli not in RECORD_CLIS:
+        return False, f"no record reader for {cli}"
+    key = record_key(row)
+    if not key:
+        return False, "session unknown" if cli == "claude" else "profile unknown"
+    if (cli, key) not in looked_up:
+        return False, f"{cli} record not read (over the cap of {HOOK_RECORD_GROUP_CAP} sessions per run)"
+    records = looked_up[(cli, key)]
+    if records is None:
+        where = f"transcript for session {key}" if cli == "claude" else f"state.db for profile {key}"
+        return False, f"no {cli} {where} on this host"
+    rec = records.get(row.get("call_id"))
+    if rec is None:
+        return False, f"{cli} record has no result for the call (the agent may have died mid-call)"
+    if rec["is_error"]:
+        return True, f"{cli} record: refused or failed, wrote nothing: {rec['text']}"
+    return False, f"{cli} record: the call ran; its completed event was lost"
 
 
 def hook_budget(rate: float, expected: int) -> int:
-    """Unpaired calls the hook leg may carry and still count as clean: floor(rate * expected)."""
+    """Unpaired calls a CLI may carry and still count as clean: floor(rate * its write requests)."""
     return max(0, math.floor(rate * expected + 1e-9))
 
 
@@ -994,66 +1094,85 @@ def leg_clean(leg: dict) -> bool:
     return leg.get("status") == "ok" and (not leg.get("missing") or bool(leg.get("tolerated")))
 
 
+# A hermes call made inside an execute_code script: hermes passes no native id (the adapter synthesizes a sha1
+# prefix of session + tool + input, services/agent-hooks/clients/hermes.py _tool_call_id) and suppresses its
+# post_tool_call, so it can never pair (DW-56). Both markers are required, so a shape change fails toward a miss.
+HOOK_NESTED_SQL = ("(r.actor->>'cli' = 'hermes' and r.data->>'tool_call_id' ~ '^[0-9a-f]{32}$' "
+                   "and r.data->'payload'->'extra'->>'tool_call_id' = '')")
+HOOK_TARGET_SQL = ("coalesce(r.data->'arguments'->>'file_path', r.data->'arguments'->>'notebook_path', "
+                   "r.data->'arguments'->>'path', r.data->'payload'->'tool_input'->>'path')")
+
+
+def hook_sql(since: dt.datetime, grace: dt.datetime) -> str:
+    """The hook leg's one query. Set based: the completed (call id, session) pairs of the window are collected
+    once and hash joined. The earlier correlated `exists(... c.data @> jsonb_build_object(...))` ran a detoasting
+    scan of every completed row after each request (234 s on the 43 GB events table, past the 180 s client
+    timeout); this form takes ~2 s. Pairing on the session too means an id reused elsewhere cannot mask a loss
+    (requested and completed carry the same invocation_id for every paired claude and hermes call)."""
+    tools = ",".join(sql_str(t) for t in WRITE_FAMILY)
+    return (
+        "with req as (select r.id::text as id, r.time, r.actor->>'cli' as cli, r.data->>'tool_name' as tool, "
+        "r.data->>'tool_call_id' as call_id, coalesce(r.data->>'invocation_id', '') as session, "
+        f"{HOOK_TARGET_SQL} as target, r.data->'payload'->>'profile' as profile, "
+        "coalesce(r.data->>'hostname', r.data->>'host') as host, "
+        f"coalesce({HOOK_NESTED_SQL}, false) as nested "
+        "from events r where r.type = 'bloodbank.agent.tool.requested' "
+        f"and r.time > {sql_str(since.isoformat())} and r.time < {sql_str(grace.isoformat())} "
+        f"and lower(r.data->>'tool_name') in ({tools}) and coalesce(r.data->>'tool_call_id', '') <> ''), "
+        "done as materialized (select distinct c.data->>'tool_call_id' as call_id, "
+        "coalesce(c.data->>'invocation_id', '') as session from events c "
+        "where c.type = 'bloodbank.agent.tool.completed' and c.time >= (select min(time) from req)) "
+        "select row_to_json(t) from (select req.id, req.time, req.cli, req.tool, req.call_id, req.session, "
+        "req.target, req.profile, req.host, req.nested, (done.call_id is not null) as done from req "
+        "left join done on done.call_id = req.call_id and done.session = req.session) t")
+
+
 def leg_hook(src: Sources, now: dt.datetime, a) -> dict:
     leg = new_leg("hook")
     since = now - dt.timedelta(hours=a.hook_hours)
     grace = now - dt.timedelta(minutes=a.grace_minutes)
-    tools = ",".join(sql_str(t) for t in WRITE_FAMILY)
-    # Set based: the completed call ids of the window are collected once and hash joined. The earlier
-    # correlated `exists(... c.data @> jsonb_build_object(...))` ran a detoasting scan of every completed row
-    # after each request (234 s on the 43 GB events table, past the 180 s client timeout); this form takes ~2 s.
-    # Target path columns are cheap jsonb extracts; the patch text (large) is fetched only for an unpaired
-    # call that has no direct path.
-    target = ("coalesce(r.data->'arguments'->>'file_path', r.data->'arguments'->>'notebook_path', "
-              "r.data->'arguments'->>'path', r.data->'payload'->'tool_input'->>'path')")
-    patch = ("coalesce(r.data->'arguments'->>'command', r.data->'arguments'->>'input', r.data->'arguments'->>'patch', "
-             "r.data->'payload'->'tool_input'->>'command', r.data->'payload'->'tool_input'->>'input', "
-             "r.data->'payload'->'tool_input'->>'patch')")
-    sql = (
-        "with req as (select r.id::text as id, r.time, r.actor->>'cli' as cli, r.data->>'tool_name' as tool, "
-        f"r.data->>'tool_call_id' as call_id, {target} as target, "
-        "coalesce(r.data->>'working_directory', r.data->'payload'->>'cwd') as cwd, "
-        "coalesce(r.data->>'hostname', r.data->>'host') as host, "
-        f"case when {target} is null then {patch} end as patch_text "
-        "from events r where r.type = 'bloodbank.agent.tool.requested' "
-        f"and r.time > {sql_str(since.isoformat())} and r.time < {sql_str(grace.isoformat())} "
-        f"and lower(r.data->>'tool_name') in ({tools}) and coalesce(r.data->>'tool_call_id', '') <> ''), "
-        "done as materialized (select distinct c.data->>'tool_call_id' as call_id from events c "
-        "where c.type = 'bloodbank.agent.tool.completed' and c.time >= (select min(time) from req)) "
-        "select row_to_json(t) from (select req.id, req.time, req.cli, req.tool, req.call_id, req.target, req.cwd, "
-        "req.host, case when done.call_id is null then req.patch_text end as patch_text, "
-        "(done.call_id is not null) as done from req left join done on done.call_id = req.call_id) t")
     try:
-        rows = src.psql_rows(sql)
+        rows = src.psql_rows(hook_sql(since, grace))
     except SourceError as exc:
         return errored("hook", exc)
-    misses, per_cli, missing_cli = [], Counter(), Counter()
-    abandoned, abandoned_cli, sample = 0, Counter(), []
+    per_cli, missing_cli, nested = Counter(), Counter(), Counter()
+    unpaired = []
     for r in rows:
-        cli = r.get("cli") or "unknown"
-        per_cli[cli] += 1
-        if r.get("done"):
+        if r.get("nested"):
+            nested[r.get("tool") or "unknown"] += 1
             continue
+        per_cli[r.get("cli") or "unknown"] += 1
+        if not r.get("done"):
+            unpaired.append(r)
+    looked_up = hook_records(src, unpaired)
+    misses, abandoned_cli, sample = [], Counter(), []
+    for r in unpaired:
+        cli = r.get("cli") or "unknown"
         requested = parse_ts(r.get("time"))
-        gone, reason = classify_unpaired(src, r, requested)
+        gone, reason = classify_unpaired(r, looked_up)
+        entry = {"id": f"hook:{r['call_id']}", "age_s": age_s(requested, now), "cli": r.get("cli"),
+                 "tool": r.get("tool"), "target": r.get("target"), "reason": reason}
         if gone:
-            abandoned += 1
             abandoned_cli[cli] += 1
             if len(sample) < ABANDONED_SAMPLE_CAP:
-                sample.append({"id": f"hook:{r['call_id']}", "cli": r.get("cli"), "tool": r.get("tool"),
-                               "age_s": age_s(requested, now), "reason": reason})
+                sample.append(entry)
             continue
         missing_cli[cli] += 1
-        misses.append({"id": f"hook:{r['call_id']}", "age_s": age_s(requested, now),
-                       "cli": r.get("cli"), "tool": r.get("tool"), "reason": reason})
-    leg["expected"] = len(rows)
-    allowed = hook_budget(a.hook_unpaired_budget, len(rows))
+        misses.append(entry)
+    leg["expected"] = sum(per_cli.values())
+    allowed_by_cli = {cli: hook_budget(a.hook_unpaired_budget, n) for cli, n in per_cli.items()}
+    # Over budget: more misses than the CLI's own allowance, or a CLI none of whose calls paired (total loss).
+    over = {cli: n for cli, n in missing_cli.items()
+            if n > allowed_by_cli.get(cli, 0) or n + abandoned_cli[cli] >= per_cli.get(cli, 0)}
     leg["detail"] = {"hook_hours": a.hook_hours, "requested_by_cli": dict(per_cli),
-                     "unpaired_by_cli": dict(missing_cli), "abandoned_count": abandoned,
+                     "unpaired_by_cli": dict(missing_cli), "abandoned_count": sum(abandoned_cli.values()),
                      "abandoned_by_cli": dict(abandoned_cli), "abandoned": sample,
-                     "budget": a.hook_unpaired_budget, "allowed": allowed}
+                     "nested_unpairable": sum(nested.values()), "nested_unpairable_by_tool": dict(nested),
+                     "records_read": len(looked_up), "budget": a.hook_unpaired_budget,
+                     "allowed": sum(allowed_by_cli.values()), "allowed_by_cli": allowed_by_cli,
+                     "over_budget_by_cli": over}
     finish_leg(leg, misses, a.max_list)
-    leg["tolerated"] = 0 < leg["missing"] <= allowed
+    leg["tolerated"] = leg["missing"] > 0 and not over
     return leg
 
 
@@ -1414,35 +1533,51 @@ def load_state(path: Path) -> dict:
 
 
 def plan_alert(report: dict, state: dict, now: dt.datetime, min_interval_h: float) -> dict | None:
-    """Return {message, ids_by_leg, title} when a NEW miss state needs an alert, else None."""
-    new_by_leg, total_by_leg = {}, {}
+    """Return {message, new, title} when a leg that is not clean needs an alert, else None.
+
+    A leg triggers on NEW miss ids, or when it has turned not clean and that episode was never alerted
+    (episode_alerted, reset whenever the leg is clean or tolerated): a hook leg pushed over its budget only by a
+    smaller denominator has no new ids but still alerts. A tolerated leg never triggers. The rate limit is skipped
+    only for a jump: a triggering leg that had zero misses at the last run, or was tolerated and whose new misses
+    alone exceed its whole budget (systemic loss). A tolerated leg hovering over its budget line respects the
+    limit, and an episode held back stays pending until the limit has passed."""
+    new_by_leg = {}
+    episodes = state.get("episode_alerted", {})
     for name, leg in report["legs"].items():
-        if leg["status"] != "ok":
+        if leg["status"] != "ok" or leg_clean(leg):
             continue
         seen = set(state.get("alerted", {}).get(name, []))
-        ids = leg.get("all_miss_ids", [])
-        total_by_leg[name] = len(ids)
-        fresh = [] if leg_clean(leg) else [i for i in ids if i not in seen]  # a tolerated miss never alerts
-        if fresh:
+        fresh = [i for i in leg.get("all_miss_ids", []) if i not in seen]
+        episode_alerted = episodes.get(name, bool(seen))  # a state file from before episodes: alerted ids = alerted
+        if fresh or not episode_alerted:
             new_by_leg[name] = fresh
     if not new_by_leg:
         return None
+
+    def jumps(name: str) -> bool:
+        if state.get("last_counts", {}).get(name, 0) == 0:
+            return True
+        allowed = (report["legs"][name].get("detail") or {}).get("allowed")
+        return (bool(state.get("last_tolerated", {}).get(name)) and allowed is not None
+                and len(new_by_leg[name]) > allowed)
+
     last = parse_ts(state.get("last_alert_at"))
-    was_clean = any(state.get("last_counts", {}).get(n, 0) == 0 or state.get("last_tolerated", {}).get(n)
-                    for n in new_by_leg)
-    if last and (now - last).total_seconds() < min_interval_h * 3600 and not was_clean:
+    if last and (now - last).total_seconds() < min_interval_h * 3600 and not any(jumps(n) for n in new_by_leg):
         return None
     lines = []
     for name, leg in report["legs"].items():
         if leg["status"] != "ok":
             lines.append(f"{name}: UNREADABLE ({leg.get('error', '')[:80]})")
         elif leg["missing"] and not leg_clean(leg):
-            lines.append(f"{name}: {leg['missing']} missing ({len(new_by_leg.get(name, []))} new), "
+            budget = (f", over budget (allowed {leg['detail'].get('allowed')}, "
+                      f"over: {json.dumps(leg['detail'].get('over_budget_by_cli', {}), sort_keys=True)})"
+                      if "tolerated" in leg else "")
+            lines.append(f"{name}: {leg['missing']} missing ({len(new_by_leg.get(name, []))} new){budget}, "
                          f"oldest {fmt_age(leg['oldest_missing_age_seconds'])}")
     examples = []
     for name, fresh in new_by_leg.items():
         by_id = {m["id"]: m for m in report["legs"][name]["misses"]}
-        examples += [i for i in fresh if i in by_id][:2]
+        examples += [i for i in (fresh or report["legs"][name].get("all_miss_ids", [])) if i in by_id][:2]
     msg = "Artifact parity: new misses.\n" + "\n".join(lines)
     if examples:
         msg += "\ne.g. " + "; ".join(examples[:5])
@@ -1478,6 +1613,7 @@ def apply_alert(report: dict, a, now: dt.datetime) -> dict:
         result["sent"] = True
         for name, fresh in plan["new"].items():
             state.setdefault("alerted", {})[name] = sorted(set(state.get("alerted", {}).get(name, [])) | set(fresh))
+            state.setdefault("episode_alerted", {})[name] = True
         state["last_alert_at"] = now.isoformat(timespec="seconds")
     # Forget ids that were fixed, so a regression of the same item alerts again.
     for name, leg in report["legs"].items():
@@ -1486,6 +1622,8 @@ def apply_alert(report: dict, a, now: dt.datetime) -> dict:
             state.setdefault("alerted", {})[name] = sorted(set(state["alerted"].get(name, [])) & live)
             state.setdefault("last_counts", {})[name] = leg["missing"]  # raw, tolerated or not
             state.setdefault("last_tolerated", {})[name] = bool(leg.get("tolerated"))
+            if leg_clean(leg):  # the next time it is not clean is a new episode
+                state.setdefault("episode_alerted", {})[name] = False
     atomic_write(state_path, json.dumps(state, indent=1), 0o600)
     return result
 
@@ -1529,8 +1667,8 @@ def parse_args(argv=None):
     ap.add_argument("--streak-max-gap-hours", type=float, default=6,
                     help="a leg unreadable longer than this loses its zero streak")
     ap.add_argument("--hook-unpaired-budget", type=float, default=0.002,
-                    help="hook leg: unpaired (not provably abandoned) write calls tolerated as a rate of the leg's "
-                         "expected requests, allowed = floor(rate * expected); 0 = strict")
+                    help="hook leg: unpaired (not provably abandoned) write calls tolerated per CLI as a rate of that "
+                         "CLI's write requests, allowed = floor(rate * requested_by_cli); 0 = strict")
     ap.add_argument("--max-list", type=int, default=200, help="missing keys listed per leg; 0 = all")
     ap.add_argument("--alert", action="store_true", help="ntfy one summary on NEW misses")
     ap.add_argument("--alert-min-interval-hours", type=float, default=12)
