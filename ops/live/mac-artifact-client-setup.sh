@@ -17,13 +17,17 @@
 #   5. skills    installs big-chungus's canonical ~/.agents/skills.json (old copy kept as skills.json.pre-*),
 #                moves a symlinked ~/.agents/skills and real client alias dirs (~/.kimi/skills, ...) aside
 #                as *.pre-skillex-<stamp>, then `skillex sync --scope global` and proves the second run is a no-op.
-#   6. aliases   two SCOPED mc aliases (story 5.4), read here with op from DeLoSecrets and sent over ssh stdin:
+#   6. aliases   three NON-ROOT mc aliases (stories 5.4 and 5.5), read here with op from DeLoSecrets and sent over ssh stdin:
 #                  artifacts        https://s3.delo.sh, MinIO user artifact-agent (stage + read; no write or delete in
 #                                   projects/share/artifact-private)        item "MinIO artifact agent (stage+read)"
 #                  artifacts-video  the R2 endpoint, a bucket-video read-only token
 #                                                                           item "Cloudflare R2 - video reader (agents)"
-#                The root `delo` alias is no longer installed (an existing one is left alone: story 5.5 removes it).
-#                --force-alias rewrites both. A re-run changes nothing and says so.
+#                  delo             https://s3.delo.sh, MinIO user agent-general (full S3 on the other buckets, read only
+#                                   on projects/share, nothing on artifact-private; HeyMa `transcribe` uses it for
+#                                   `recordings`)                            item "MinIO agent general (no artifact writes)"
+#                Root never lands on a Mac. --force-alias rewrites all three (it is how an old root `delo` is replaced).
+#                A re-run changes nothing and says so. Then ~/.mc/config.json.old is made equal to config.json (mc keeps
+#                the previous config there, which would still hold a replaced root key).
 #
 # Then prove it: ops/live/artifact-service-client-staging-proof.py --stage-only-mib 200 (on the host),
 # and: python3 ops/live/artifact-service-default-on-proof.py --ssh HOST   (from here).
@@ -36,7 +40,7 @@ for a in "$@"; do
   case "$a" in
     --force-alias) FORCE_ALIAS=1 ;;
     --skip-alias) SKIP_ALIAS=1 ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     -*) echo "unknown option $a" >&2; exit 2 ;;
     *) HOST="$a" ;;
   esac
@@ -212,6 +216,7 @@ REMOTE
 # DeLoSecrets items by UUID (never by title: the vault has duplicate titles).
 AGENT_ITEM="${ARTIFACT_AGENT_ITEM:-zvxa9ak0g2bfd20rpjl4n6u5ct}"          # "MinIO artifact agent (stage+read)"
 VIDEO_READER_ITEM="${VIDEO_READER_ITEM:-3ntydxz0btynchuy8d55vcjovi}"      # "Cloudflare R2 - video reader (agents)"
+GENERAL_ITEM="${AGENT_GENERAL_ITEM:-c7u1lqhu7hcv287xf7k1dd3bkd}"          # "MinIO agent general (no artifact writes)"
 
 # alias_state ALIAS WANT_ACCESS_KEY WANT_URL -> "ok" when the host already has that alias with that key and URL.
 alias_state() {
@@ -238,7 +243,7 @@ set_alias() {
 if [ "$SKIP_ALIAS" = 1 ]; then
   say "aliases skipped"
 else
-  say "mc aliases artifacts and artifacts-video on $HOST"
+  say "mc aliases artifacts, artifacts-video and delo on $HOST"
   agent_user="$(op read "op://DeLoSecrets/$AGENT_ITEM/username")"
   state="$(alias_state artifacts "$agent_user" https://s3.delo.sh)"
   if [ "$state" = ok ] && [ "$FORCE_ALIAS" = 0 ] && \
@@ -262,12 +267,30 @@ else
     set_alias artifacts-video "$video_endpoint" "$video_key" "$video_secret"
     echo "  -- alias artifacts-video written ($state before)"
   fi
-  for a in artifacts artifacts-video; do
+  general_user="$(op read "op://DeLoSecrets/$GENERAL_ITEM/username")"
+  state="$(alias_state delo "$general_user" https://s3.delo.sh)"
+  if [ "$state" = ok ] && [ "$FORCE_ALIAS" = 0 ] && \
+     "${SSH[@]}" 'PATH=/opt/homebrew/bin:$PATH; mc ls delo/ >/dev/null 2>&1'; then
+    echo "  -- alias delo already works (use --force-alias to rewrite it)"
+  else
+    general_secret="$(op read "op://DeLoSecrets/$GENERAL_ITEM/credential")"
+    [ -n "$general_secret" ] || die "empty credential in $GENERAL_ITEM"
+    set_alias delo https://s3.delo.sh "$general_user" "$general_secret"
+    echo "  -- alias delo written ($state before)"
+  fi
+  for a in artifacts artifacts-video delo; do
     "${SSH[@]}" "PATH=/opt/homebrew/bin:\$PATH; mc alias list $a --json" | python3 -c '
 import json, sys
 row = json.loads(sys.stdin.readline())
 print("  -- mc alias list", sys.argv[1] + ":", row.get("status"), row.get("URL"), row.get("accessKey"))
 sys.exit(0 if row.get("status") == "success" else 1)' "$a"
   done
+  # mc rewrites config.json.old with the PREVIOUS config on every alias change: make it equal to the current one.
+  if "${SSH[@]}" 'cmp -s ~/.mc/config.json ~/.mc/config.json.old'; then
+    echo "  -- config.json.old already equals config.json"
+  else
+    "${SSH[@]}" 'cp ~/.mc/config.json ~/.mc/config.json.old && chmod 600 ~/.mc/config.json.old'
+    echo "  -- config.json.old overwritten with the current config (no replaced key survives there)"
+  fi
 fi
 say "done: $HOST is an artifact publisher"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Inventory of every root or shared-key writer of artifact storage on this machine (story 5.4, AC1).
 
-    python3 ops/live/artifact-writer-inventory.py [--json] [--registry PATH] [--home DIR]
+    python3 ops/live/artifact-writer-inventory.py [--json] [--strict] [--registry PATH] [--home DIR]
                                                   [--crontab-file PATH | --no-crontab]
 
 Story 5.5 may only lock `projects`, `share` and R2 `video` once nobody but the artifact-service still holds
@@ -15,13 +15,18 @@ not a one-off grep:
     and caches, never follows a symlink, and reads text files only.
   * Every file that hits must match a registry entry (ops/live/artifact-writer-inventory.json) by path glob.
     Each entry carries a disposition: migrated, scoped-grant, read-only, service-own-credential,
-    legacy-until-5.5, or open. A hit no entry covers is `unclassified`.
+    or open. A hit no entry covers is `unclassified`.
   * It prints a markdown table, or JSON with --json. Exit 1 when any hit is unclassified or any entry that
     hit is `open`; exit 0 otherwise. A registry entry with no hits is reported `gone` and does not fail.
 
 Globs are matched against the path relative to the home directory (`code/skillex/...`) with fnmatch, so `*`
 crosses `/`. The crontab is scanned as the pseudo-path `crontab:<user>`. It prints paths and pattern ids,
 never a matched line, so no secret can reach the output.
+
+--strict is the lock gate (story 5.5, AC1: "the inventory is empty"). An entry may carry a `lock_blocker`: what
+it still needs before root can leave. With --strict, the run also exits 1 when any entry that has hits has a
+non-empty `lock_blocker`, and the report names it. The default mode ignores `lock_blocker`, so it stays a
+5.4-style classification check.
 """
 from __future__ import annotations
 
@@ -38,7 +43,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_REGISTRY = HERE / "artifact-writer-inventory.json"
-DISPOSITIONS = ("migrated", "scoped-grant", "read-only", "service-own-credential", "legacy-until-5.5", "open")
+DISPOSITIONS = ("migrated", "scoped-grant", "read-only", "service-own-credential", "open")
 MAX_FILE_BYTES = 256 * 1024  # a script or config; bigger files are data
 FAILING = "open"
 WORKERS = max(2, min(8, (os.cpu_count() or 4) // 4))  # never nproc: every agent shares the box
@@ -72,6 +77,8 @@ def load_registry(path: Path) -> dict:
             raise RegistryError(f"entry {entry.get('id')!r}: disposition must be one of {', '.join(DISPOSITIONS)}")
         if not entry.get("globs") or not all(isinstance(g, str) for g in entry["globs"]):
             raise RegistryError(f"entry {entry.get('id')!r}: globs must be a non-empty list of strings")
+        if not isinstance(entry.get("lock_blocker", ""), str):
+            raise RegistryError(f"entry {entry.get('id')!r}: lock_blocker must be a string")
     return reg
 
 
@@ -195,25 +202,38 @@ def build_report(hits: dict[str, list[str]], reg: dict) -> dict:
         files = used[entry["id"]]
         summary.append({"entry": entry["id"], "disposition": entry["disposition"],
                         "status": "hit" if files else "gone", "files": len(files),
-                        "needs": entry.get("needs", ""), "note": entry.get("note", "")})
+                        "needs": entry.get("needs", ""), "note": entry.get("note", ""),
+                        "lock_blocker": entry.get("lock_blocker", "")})
     unclassified = [r for r in rows if r["disposition"] == "unclassified"]
     open_entries = [s for s in summary if s["disposition"] == FAILING and s["status"] == "hit"]
+    blocked = [s for s in summary if s["status"] == "hit" and s["lock_blocker"].strip()]
     return {"ok": not unclassified and not open_entries, "hits": rows, "entries": summary,
             "unclassified": [r["path"] for r in unclassified],
             "open": [s["entry"] for s in open_entries],
+            "lock_blockers": [{"entry": s["entry"], "blocker": s["lock_blocker"]} for s in blocked],
             "counts": {"files": len(rows), "unclassified": len(unclassified),
                        "gone": sum(1 for s in summary if s["status"] == "gone")}}
 
 
-def render_markdown(report: dict) -> str:
+def strict_ok(report: dict) -> bool:
+    """The lock gate: classified, nothing open, and no entry that hits still names a `lock_blocker`."""
+    return report["ok"] and not report["lock_blockers"]
+
+
+def render_markdown(report: dict, strict: bool = False) -> str:
     out = ["# Artifact writer inventory", "",
-           f"Result: {'PASS' if report['ok'] else 'FAIL'}  files with a hit: {report['counts']['files']}  "
+           f"Result: {'PASS' if (strict_ok(report) if strict else report['ok']) else 'FAIL'}"
+           f"{' (strict)' if strict else ''}  files with a hit: {report['counts']['files']}  "
            f"unclassified: {report['counts']['unclassified']}  open: {len(report['open'])}  "
+           f"lock blockers: {len(report['lock_blockers'])}  "
            f"registry entries gone: {report['counts']['gone']}", "",
            "## Registry entries", "",
            "| entry | disposition | status | files | what it needs for 5.5 |", "|---|---|---|---|---|"]
     for s in report["entries"]:
         out.append(f"| {s['entry']} | {s['disposition']} | {s['status']} | {s['files']} | {s['needs'] or s['note']} |")
+    if report["lock_blockers"]:
+        out += ["", "## Lock blockers", "", "| entry | blocker |", "|---|---|"]
+        out += [f"| {b['entry']} | {b['blocker']} |" for b in report["lock_blockers"]]
     out += ["", "## Files with a hit", "", "| path | patterns | entry | disposition |", "|---|---|---|---|"]
     for r in report["hits"]:
         out.append(f"| {r['path']} | {', '.join(r['patterns'])} | {r['entry'] or '-'} | {r['disposition']} |")
@@ -234,6 +254,8 @@ def run(home: Path, registry: Path, crontab_text: str | None, scan_cron: bool = 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true", help="print JSON instead of a markdown table")
+    ap.add_argument("--strict", action="store_true",
+                    help="the lock gate: also exit 1 when an entry that hits has a non-empty lock_blocker")
     ap.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     ap.add_argument("--home", type=Path, default=Path.home(), help="directory the registry roots are relative to")
     group = ap.add_mutually_exclusive_group()
@@ -246,8 +268,12 @@ def main(argv: list[str] | None = None) -> int:
     except RegistryError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2) if args.json else render_markdown(report), end="\n" if args.json else "")
-    return 0 if report["ok"] else 1
+    passed = strict_ok(report) if args.strict else report["ok"]
+    if args.json:
+        report["strict"] = args.strict
+        report["passed"] = passed
+    print(json.dumps(report, indent=2) if args.json else render_markdown(report, args.strict), end="\n" if args.json else "")
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

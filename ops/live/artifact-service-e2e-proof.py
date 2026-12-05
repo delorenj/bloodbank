@@ -8,7 +8,7 @@ so this script needs none; it drives the real client scripts and only observes:
   ~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-e2e-proof.py \\
       [--unit bloodbank-artifact-service] [--tag e2e-<stamp>] [--skip-crash] [--timeout 90]
 
-Steps (each publish runs `ARTIFACTS_VIA_SERVICE=1 publish.py` with an isolated client spool; a core
+Steps (each publish runs `publish.py` with an isolated client spool; a core
 NATS subscription to the reply subject `bloodbank.rpy.project.artifact.create` and to the fact subject
 `bloodbank.evt.project.artifact.published` is open for the whole run and counts the messages whose
 `causationid` equals the step's command_id):
@@ -111,7 +111,7 @@ class Proof:
         self.facts: list[dict] = []
         self.spool = Path(tempfile.mkdtemp(prefix="e2e-proof-spool-"))
         self.work = Path(tempfile.mkdtemp(prefix="e2e-proof-work-"))
-        self.env = {**os.environ, "ARTIFACTS_VIA_SERVICE": "1", "ARTIFACTS_COMMAND_SPOOL": str(self.spool)}
+        self.env = {**os.environ, "ARTIFACTS_COMMAND_SPOOL": str(self.spool)}
         self.nonce = uuid.uuid4().hex
 
     # ------------------------------------------------------------------ plumbing

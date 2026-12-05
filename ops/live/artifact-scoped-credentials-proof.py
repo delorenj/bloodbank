@@ -48,6 +48,9 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rootbg  # noqa: E402  break-glass root for `mc admin` (story 5.5: `delo` is agent-general)
+
 REPO = Path(__file__).resolve().parents[2]
 ALL_SKILLS = Path.home() / "code" / "skillex" / "all-skills"
 EVIDENCE = REPO / "ops" / "live" / "evidence" / "artifact-service-5-4"
@@ -59,7 +62,7 @@ CONTRACTS = ("bloodbank.project.artifact.create.v1", "bloodbank.project.artifact
 VERSION_RE = re.compile(r"^publish\.py contract ((?:\S+ )*\S+); path (service|legacy); alias (\S+)$")
 # mc words the S3 AccessDenied answer "Insufficient permissions to access this path"
 DENIED_RE = re.compile(r"access\s*denied|accessdenied|insufficient permissions", re.I)
-ROOT_ALIAS = "delo"  # big-chungus root alias; used only by R, B's clean-up and for the root key name in A/K
+ROOT_ALIAS = rootbg.ALIAS  # break-glass root (ephemeral MC_HOST_rootbg, story 5.5); `delo` is agent-general now. Used only by R, B's clean-up, the svcacct list and the root key name in A/K
 SHIP_BOARD_ALIAS = "ship-board"  # MinIO user ship-board: s3:PutObject on SHIP_BOARD_PREFIX/* only
 SHIP_BOARD_PREFIX = "projects/33god/a88a63b1-830a-5600-9475-23877bff0e0c/g33-ship-board"
 PUBLIC_BASE = "https://s3.delo.sh"
@@ -149,7 +152,7 @@ class Machine:
 
     def publish(self, args: list, timeout: int) -> subprocess.CompletedProcess:
         quoted = " ".join(shlex.quote(a) for a in args)
-        return self.sh(f"env -u ARTIFACTS_VIA_SERVICE -u ARTIFACTS_MC_ALIAS {shlex.quote(self.python)} "
+        return self.sh(f"env -u ARTIFACTS_MC_ALIAS {shlex.quote(self.python)} "
                        f"{shlex.quote(self.scripts + '/publish.py')} {quoted}", timeout=timeout)
 
     def alias(self, name: str) -> dict:
@@ -204,8 +207,7 @@ def svcacct_keys() -> set:
                 keys.add(json.loads(line).get("accessKey"))
             except ValueError:
                 pass
-    live = subprocess.run(["mc", "admin", "user", "svcacct", "list", ROOT_ALIAS, "delorenj", "--json"],
-                          capture_output=True, text=True)
+    live = rootbg.mc(["admin", "user", "svcacct", "list", ROOT_ALIAS, "delorenj", "--json"], text=True)
     for line in live.stdout.splitlines():
         try:
             keys.add(json.loads(line).get("accessKey"))
@@ -311,7 +313,7 @@ def step_root_bypass(tag: str) -> dict:
     bucket = f"scoped-cred-spike-{tag}".lower()
     out: dict = {"bucket": bucket}
     local = Machine(None)
-    mb = local.mc(f"mb {ROOT_ALIAS}/{bucket}")
+    mb = rootbg.mc(f"mb {ROOT_ALIAS}/{bucket}")
     if not check("R spike bucket created with the root alias", mb.returncode == 0, f"exit {mb.returncode}"):
         return out
     try:
@@ -321,9 +323,9 @@ def step_root_bypass(tag: str) -> dict:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "deny-put.json"
             path.write_text(json.dumps(policy))
-            setp = local.mc(f"anonymous set-json {shlex.quote(str(path))} {ROOT_ALIAS}/{bucket}")
+            setp = rootbg.mc(f"anonymous set-json {shlex.quote(str(path))} {ROOT_ALIAS}/{bucket}")
         check("R Deny-all PutObject bucket policy set on the spike bucket", setp.returncode == 0, f"exit {setp.returncode}")
-        root_put = local.mc(f"pipe {ROOT_ALIAS}/{bucket}/root.txt", stdin=b"root\n")
+        root_put = rootbg.mc(f"pipe {ROOT_ALIAS}/{bucket}/root.txt", stdin=b"root\n")
         out["root_put"] = denial(root_put)
         check("R root put succeeds despite the Deny (root bypasses a bucket policy)", root_put.returncode == 0,
               f"root put {out['root_put']}")
@@ -331,8 +333,8 @@ def step_root_bypass(tag: str) -> dict:
         out["agent_put"] = denial(agent_put)
         check("R the `artifacts` put is refused", out["agent_put"] == "AccessDenied", out["agent_put"])
     finally:
-        rb = local.mc(f"rb --force {ROOT_ALIAS}/{bucket}")
-        gone = local.mc(f"ls --json {ROOT_ALIAS}/")
+        rb = rootbg.mc(f"rb --force {ROOT_ALIAS}/{bucket}")
+        gone = rootbg.mc(f"ls --json {ROOT_ALIAS}/")
         names = [json.loads(line).get("key", "") for line in gone.stdout.decode().splitlines() if line.startswith("{")]
         check("R the spike bucket is removed", rb.returncode == 0 and f"{bucket}/" not in names, f"exit {rb.returncode}")
     return out
@@ -369,7 +371,7 @@ def step_ship_board(tag: str) -> dict:
         status, _ = anonymous(f"{PUBLIC_BASE}/{SHIP_BOARD_PREFIX}/data.json")
         check("B the live board data.json answers 200", status == 200, f"http {status}")
     finally:
-        local.mc(f"rm {ROOT_ALIAS}/{probe}", timeout=60)
+        rootbg.mc(f"rm {ROOT_ALIAS}/{probe}", timeout=60)
         status = 0
         for _ in range(5):
             status, _ = anonymous(f"{PUBLIC_BASE}/{probe}")
@@ -405,7 +407,7 @@ def step_service_credentials(reader_id: str | None) -> dict:
     """K."""
     out: dict = {}
     svc_user = op_read(f"op://DeLoSecrets/{SERVICE_S3_ITEM}/username")
-    root_key = Machine(None).alias(ROOT_ALIAS).get("accessKey")
+    root_key = rootbg.root_user()
     check("K the service MinIO user is not the agent and not root",
           bool(svc_user) and svc_user not in (AGENT_USER, root_key), f"service user {svc_user or '?'}")
     out["service_user"] = svc_user

@@ -44,7 +44,8 @@
 #   ... ops/live/artifact-service-e2e-proof.py ...
 # Remove the bridge: rm -r $d; systemctl --user daemon-reload; systemctl --user restart bloodbank-artifact-service
 #
-# Rollback: set ARTIFACTS_VIA_SERVICE=0 (publish.py falls back to the legacy path, untouched), then
+# Rollback: there is no client flag since story 5.5 (the legacy path was deleted). Restore the pre-lock credentials from
+#   _bmad-output/implementation-artifacts/spec-5-5-before/ROLLBACK.md, `git revert` the story's commits, then
 #   systemctl --user disable --now bloodbank-artifact-service
 # and leave BLOODBANK_COMMANDS.max_age alone (it was never raised: AD-9, story 1.3).
 #

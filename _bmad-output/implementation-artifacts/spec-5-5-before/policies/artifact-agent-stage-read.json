@@ -1,0 +1,50 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:GetBucketLocation",
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::artifact-staging"
+      ],
+      "Sid": "ArtifactAgentListStaging"
+    },
+    {
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::artifact-staging/*"
+      ],
+      "Sid": "ArtifactAgentStageObjects"
+    },
+    {
+      "Action": [
+        "s3:GetBucketLocation",
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::share",
+        "arn:aws:s3:::projects"
+      ],
+      "Sid": "ArtifactAgentListReadBuckets"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::projects/*",
+        "arn:aws:s3:::share/*"
+      ],
+      "Sid": "ArtifactAgentReadPublished"
+    }
+  ],
+  "Version": "2012-10-17"
+}

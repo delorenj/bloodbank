@@ -1,0 +1,53 @@
+{
+  "tag": "55a",
+  "host": "local",
+  "publish": {
+    "name": "default-on-55a",
+    "sha256": "136892bb8dc6a2a3d6bd2a5d8b213096e9343f8a6451e6017665e94d997d28d8",
+    "first": {
+      "exit": 0,
+      "state": "published",
+      "command_id": "92a87e8b-c415-4113-a9c9-e083dd0573a6",
+      "ok": true
+    },
+    "url": "https://s3.delo.sh/projects/bloodbank/2026-12-05/default-on-55a/index.html",
+    "second": {
+      "exit": 0,
+      "state": "duplicate",
+      "command_id": "1e5bc6fc-1061-4f69-96e1-9e487eb9f8b5"
+    }
+  },
+  "checks": [
+    {
+      "name": "V local: --version with the flag unset says path service and the contract",
+      "ok": true,
+      "detail": "publish.py contract bloodbank.project.artifact.create.v1 bloodbank.project.artifact.delete.v1; path service; alias artifacts"
+    },
+    {
+      "name": "P local: exit 0, ok, state published, command_id present",
+      "ok": true,
+      "detail": "exit=0 state=published stderr="
+    },
+    {
+      "name": "P local: the URL is the last stdout line",
+      "ok": true,
+      "detail": "https://s3.delo.sh/projects/bloodbank/2026-12-05/default-on-55a/index.html"
+    },
+    {
+      "name": "P local: anonymous GET sha256 equals the source",
+      "ok": true,
+      "detail": "http 200 sha256 136892bb8dc6"
+    },
+    {
+      "name": "D local: the rerun is duplicate with the same URL",
+      "ok": true,
+      "detail": "state=duplicate stderr="
+    },
+    {
+      "name": "D local: bytes still equal after the rerun",
+      "ok": true,
+      "detail": "http 200"
+    }
+  ],
+  "ok": true
+}

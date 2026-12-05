@@ -334,3 +334,27 @@ source_spec: `spec-5-4-scoped-credentials-and-inventory.md`
 severity: medium
 reason: build_report fails only on unclassified hits or open entries (ops/live/artifact-writer-inventory.py). The registry marks client-backfill (alias deloroot), waybill-audit (ARTIFACTS_MC_ALIAS default delo), holocene-artifacts-api (mc ls with delo plus the SHARED R2 item) and parity-and-proofs (artifact-parity.py default delo) as read-only, each with a non-empty `needs`. Story 5.5 removes root from agents and revokes the shared token; if it gates only on exit 0, these four readers fail with AccessDenied or an unresolvable credential. Settle it in 5.5's lock design: either migrate the four to `artifacts`/`artifacts-video`/the reader item first, or add a strict mode that fails while any hit entry still has a `needs`.
 status: open
+
+### DW-43: No server-side sweep of other MinIO writers (other users, root's other service accounts, tiny-chungus) backs the "service is the only writer" claim.
+origin: spec-deferred e1936e0c48f1
+location: _bmad-output/implementation-artifacts/spec-5-5-before/mc-admin-user-list.json, delorenj-svcaccts.jsonl
+source_spec: `spec-5-5-lock-writes-retire-legacy.md`
+severity: medium
+reason: The lock covers what the intent names: agent-side root aliases, the Mac svcacct M1PB, agent-pad and the two shared R2 tokens. The before state lists other users (artcraft-full, ship-board-rw, damian-upload and others) and root service accounts such as "Telnyx call recordings" and "earshot-private-device" with no impliedPolicy, so they inherit root and can write projects/share. tiny-chungus's mc config was not checked. These existed before this story. Settle it with a policy-by-policy audit of every user and svcacct against projects/share/artifact-private, plus an alias sweep on tiny-chungus.
+status: open
+
+### DW-44: The lock proof does not verify that the shared Cloudflare purge token 81fc35db is disabled; step R only checks that the R2 S3 keys are refused.
+origin: spec-deferred 7e701db41037
+location: ops/live/artifact-lock-proof.py step_shared_r2
+source_spec: `spec-5-5-lock-writes-retire-legacy.md`
+severity: medium
+reason: The cutover record says both shared tokens were disabled, but no automated check reads token 81fc35db's status back. Settle it with a GET /user/tokens/81fc35db... (or a purge attempt with that token) inside artifact-lock-proof.py.
+status: open
+
+### DW-45: artifact-service-share-proof.py's POLICIES lists three service policies, but the service user has four (artifact-service-private-rw was added by the private-sink story), so the S check fails.
+origin: spec-deferred de5813eae3f2
+location: ops/live/artifact-service-share-proof.py:72
+source_spec: `spec-5-5-lock-writes-retire-legacy.md`
+severity: low
+reason: Rerun at review: 113/114, "FAIL S: exactly the three committed policies are attached" with attached = private-rw, projects-rw, share-rw, staging-ro. private-rw was already attached in the before state, so this predates 5.5. Fix by adding the private policy to POLICIES (and its committed-file comparison) or by checking a superset.
+status: open

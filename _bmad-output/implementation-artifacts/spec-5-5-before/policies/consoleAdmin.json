@@ -1,0 +1,26 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "admin:*"
+      ],
+      "Effect": "Allow"
+    },
+    {
+      "Action": [
+        "kms:*"
+      ],
+      "Effect": "Allow"
+    },
+    {
+      "Action": [
+        "s3:*"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::*"
+      ]
+    }
+  ],
+  "Version": "2012-10-17"
+}

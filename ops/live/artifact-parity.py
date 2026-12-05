@@ -168,7 +168,7 @@ class Sources:
     """Every read the reconciler does. Tests replace this class; nothing else shells out."""
 
     def mc_list(self, bucket: str) -> list[dict]:
-        alias = os.environ.get("ARTIFACTS_MC_ALIAS", "delo")
+        alias = os.environ.get("ARTIFACTS_MC_ALIAS", "artifacts")
         mc = os.environ.get("ARTIFACT_PARITY_MC") or shutil.which("mc") or "/usr/local/bin/mc"
         try:
             proc = subprocess.run([mc, "ls", "--json", "--recursive", f"{alias}/{bucket}/"],

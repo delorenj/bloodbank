@@ -1,0 +1,71 @@
+{
+  "tag": "55m",
+  "host": "mac",
+  "remote_artifacts": "/Users/delorenj/code/skillex/all-skills/artifacts",
+  "remote_head": "26fddff2035f",
+  "local_head": "26fddff2035f",
+  "publish": {
+    "name": "default-on-55m",
+    "sha256": "3ae24822021fc8aeca166c50fa025f9ee4e08318e67d8eefec00f6714a483b07",
+    "first": {
+      "exit": 0,
+      "state": "published",
+      "command_id": "22892b2e-7687-498e-99e0-05a43beec03e",
+      "ok": true
+    },
+    "url": "https://s3.delo.sh/projects/bloodbank/2026-12-05/default-on-55m/index.html",
+    "second": {
+      "exit": 0,
+      "state": "duplicate",
+      "command_id": "d014db8a-0af7-42fc-b9b4-f3263eb808e5"
+    }
+  },
+  "checks": [
+    {
+      "name": "remote git pull --ff-only",
+      "ok": true,
+      "detail": "Already up to date."
+    },
+    {
+      "name": "remote all-skills HEAD equals local HEAD",
+      "ok": true,
+      "detail": "remote 26fddff2035f local 26fddff2035f"
+    },
+    {
+      "name": "V mac: --version with the flag unset says path service and the contract",
+      "ok": true,
+      "detail": "publish.py contract bloodbank.project.artifact.create.v1 bloodbank.project.artifact.delete.v1; path service; alias artifacts"
+    },
+    {
+      "name": "P mac: page written on the host",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "P mac: exit 0, ok, state published, command_id present",
+      "ok": true,
+      "detail": "exit=0 state=published stderr="
+    },
+    {
+      "name": "P mac: the URL is the last stdout line",
+      "ok": true,
+      "detail": "https://s3.delo.sh/projects/bloodbank/2026-12-05/default-on-55m/index.html"
+    },
+    {
+      "name": "P mac: anonymous GET sha256 equals the source",
+      "ok": true,
+      "detail": "http 200 sha256 3ae24822021f"
+    },
+    {
+      "name": "D mac: the rerun is duplicate with the same URL",
+      "ok": true,
+      "detail": "state=duplicate stderr="
+    },
+    {
+      "name": "D mac: bytes still equal after the rerun",
+      "ok": true,
+      "detail": "http 200"
+    }
+  ],
+  "ok": true
+}

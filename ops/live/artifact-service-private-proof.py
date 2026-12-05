@@ -57,6 +57,9 @@ from pathlib import Path
 
 import nats
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rootbg  # noqa: E402  break-glass root for `mc admin` (story 5.5: `delo` is agent-general)
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "services" / "artifact-service"))
 from artifact_service.contract import project_artifact_manifest_sha256  # noqa: E402
@@ -111,7 +114,7 @@ def canon(policy: dict) -> dict:
 
 
 def mc_json(*args: str) -> dict:
-    out = subprocess.run(["mc", *args, "--json"], capture_output=True, text=True, timeout=60)
+    out = rootbg.mc([*args, "--json"], timeout=60, text=True)  # admin calls: break-glass root, not `delo`
     return json.loads(out.stdout.splitlines()[0]) if out.stdout.strip() else {}
 
 
@@ -270,7 +273,7 @@ class Proof:
         self.check("B: anonymous bucket list is 403", anonymous(f"{PUBLIC}/{BUCKET}/?list-type=2") == 403)
         self.check("B: anonymous PUT is 403",
                    anonymous(f"{PUBLIC}/{BUCKET}/{prefix}anon.txt", "PUT", b"x") == 403)
-        anon = subprocess.run(["mc", "anonymous", "get", f"delo/{BUCKET}"], capture_output=True, text=True, timeout=60)
+        anon = rootbg.mc(["anonymous", "get", f"{rootbg.ALIAS}/{BUCKET}"], timeout=60, text=True)  # `delo` has no access here
         self.check("B: mc anonymous get says private", "private" in anon.stdout and "download" not in anon.stdout)
         self.check("B: nothing of this artifact under projects or share",
                    all(anonymous(f"{PUBLIC}/{b}/{urllib.parse.quote(prefix + 'index.html')}") == 404
@@ -385,11 +388,11 @@ class Proof:
                    not svc.list_objects_v2(Bucket=BUCKET, Prefix=key).get("Contents"))
 
         for user, expected in (("artifact-service", SERVICE_POLICIES), ("artifact-vault-projector", PROJECTOR_POLICIES)):
-            attached = sorted((mc_json("admin", "user", "info", "delo", user).get("policyName") or "").split(","))
+            attached = sorted((mc_json("admin", "user", "info", rootbg.ALIAS, user).get("policyName") or "").split(","))
             print(f"  {user} policies: {attached}")
             self.check(f"S: {user} has exactly its committed policies", attached == sorted(expected))
         for name in ("artifact-service-private-rw", "artifact-vault-projector-private-ro"):
-            live = mc_json("admin", "policy", "info", "delo", name).get("policyInfo", {}).get("Policy")
+            live = mc_json("admin", "policy", "info", rootbg.ALIAS, name).get("policyInfo", {}).get("Policy")
             filed = json.loads((POLICY_DIR / f"{name}.json").read_text())
             self.check(f"S: policy {name} equals the committed file (action order aside)", canon(live) == canon(filed))
         raw = subprocess.run(["mc", "anonymous", "get-json", f"delo/{BUCKET}"], capture_output=True, text=True, timeout=60).stdout

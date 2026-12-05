@@ -4,7 +4,7 @@ share path: `publish.py --share` through the one door, with the token proven abs
 that must not hold it.
 
 Run it with the unit running the story 2.3 code (real MinIO, NATS, Candystore). It drives the real
-client scripts (ARTIFACTS_VIA_SERVICE=1, an isolated client spool) and only observes:
+client scripts (an isolated client spool) and only observes:
 
   ~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-share-proof.py \\
       [--unit bloodbank-artifact-service] [--tag share-<stamp>] [--timeout 90] [--no-scope]
@@ -53,6 +53,9 @@ from datetime import datetime
 from pathlib import Path
 
 import nats
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rootbg  # noqa: E402  break-glass root for `mc admin` (story 5.5: `delo` is agent-general)
 
 REPO = Path(__file__).resolve().parents[2]
 SKILL_SCRIPTS = Path.home() / "code" / "skillex" / "all-skills" / "artifacts" / "scripts"
@@ -129,7 +132,7 @@ class Proof:
         self.facts: list[dict] = []
         self.spool = Path(tempfile.mkdtemp(prefix="share-proof-spool-"))
         self.work = Path(tempfile.mkdtemp(prefix="share-proof-work-"))
-        self.env = {**os.environ, "ARTIFACTS_VIA_SERVICE": "1", "ARTIFACTS_COMMAND_SPOOL": str(self.spool)}
+        self.env = {**os.environ, "ARTIFACTS_COMMAND_SPOOL": str(self.spool)}
         self.nonce = uuid.uuid4().hex
         self.tokens: list[str] = []
         self.started = time.time()
@@ -302,7 +305,7 @@ class Proof:
             return None
 
     def mc_json(self, *args: str) -> dict:
-        out = subprocess.run(["mc", *args, "--json"], capture_output=True, text=True, timeout=60)
+        out = rootbg.mc([*args, "--json"], timeout=60, text=True)  # admin calls: break-glass root, not `delo`
         return json.loads(out.stdout.splitlines()[0]) if out.stdout.strip() else {}
 
     def scope_step(self) -> None:
@@ -332,12 +335,12 @@ class Proof:
             self.check("S: put to artifact-staging stays denied", code in {"AccessDenied", "403"})
         else:
             self.check("S: put to artifact-staging stays denied", False)
-        info = self.mc_json("admin", "user", "info", "delo", "artifact-service")
+        info = self.mc_json("admin", "user", "info", rootbg.ALIAS, "artifact-service")
         attached = sorted((info.get("policyName") or "").split(","))
         print(f"  attached policies: {attached}")
         self.check("S: exactly the three committed policies are attached", attached == sorted(POLICIES))
         for name in POLICIES:
-            live = self.mc_json("admin", "policy", "info", "delo", name).get("policyInfo", {}).get("Policy")
+            live = self.mc_json("admin", "policy", "info", rootbg.ALIAS, name).get("policyInfo", {}).get("Policy")
             filed = json.loads((POLICY_DIR / f"{name}.json").read_text())
             self.check(f"S: policy {name} equals the committed file (action order aside)",
                        canon(live) == canon(filed))

@@ -177,7 +177,7 @@ class Scanning(InventoryCase):
 class Crontab(InventoryCase):
     def test_a_crontab_line_is_a_hit_on_the_pseudo_path(self):
         text = "0 3 * * * mc cp /tmp/x delo/projects/nightly/x\n"
-        report = self.run_inv(registry([entry("cron", ["crontab:*"], "legacy-until-5.5")]), crontab=text)
+        report = self.run_inv(registry([entry("cron", ["crontab:*"], "read-only")]), crontab=text)
         self.assertEqual([(h["path"].split(":")[0], h["entry"]) for h in report["hits"]], [("crontab", "cron")])
         self.assertTrue(report["ok"])
 
@@ -219,6 +219,43 @@ class Cli(InventoryCase):
         doc = json.loads(out)
         self.assertEqual((code, doc["ok"], doc["open"]), (1, False, ["tool"]))
 
+    def test_strict_fails_on_a_lock_blocker_that_hits_and_default_mode_does_not(self):
+        self.write("code/tool/upload.sh", ROOT_HIT)
+        blocked = registry([entry("tool", ["code/tool/*"], "migrated", lock_blocker="still reads root")])
+        code, out, _ = self.cli(blocked)
+        self.assertEqual(code, 0)  # the default mode is unchanged
+        self.assertIn("Result: PASS", out)
+        code, out, _ = self.cli(blocked, "--strict")
+        self.assertEqual(code, 1)
+        self.assertIn("Result: FAIL (strict)", out)
+        self.assertIn("| tool | still reads root |", out)
+        code, out, _ = self.cli(blocked, "--strict", "--json")
+        doc = json.loads(out)
+        self.assertEqual((code, doc["ok"], doc["passed"], doc["strict"]), (1, True, False, True))
+        self.assertEqual(doc["lock_blockers"], [{"entry": "tool", "blocker": "still reads root"}])
+
+    def test_strict_passes_with_an_empty_missing_or_unhit_blocker(self):
+        self.write("code/tool/upload.sh", ROOT_HIT)
+        for extra in ({"lock_blocker": ""}, {"lock_blocker": "   "}, {}):
+            code, out, _ = self.cli(registry([entry("tool", ["code/tool/*"], "migrated", **extra)]), "--strict")
+            self.assertEqual(code, 0, extra)
+            self.assertIn("Result: PASS (strict)", out)
+        # a blocker on an entry that no longer hits (the code was removed) does not hold the lock
+        gone = registry([entry("tool", ["code/tool/*"], "migrated"),
+                         entry("old", ["code/old/*"], "migrated", lock_blocker="was root")])
+        code, out, _ = self.cli(gone, "--strict")
+        self.assertEqual(code, 0)
+
+    def test_strict_still_fails_on_unclassified_and_open(self):
+        self.write("code/tool/upload.sh", ROOT_HIT)
+        self.assertEqual(self.cli(registry(), "--strict")[0], 1)
+        self.assertEqual(self.cli(registry([entry("tool", ["code/tool/*"], "open")]), "--strict")[0], 1)
+
+    def test_a_non_string_lock_blocker_is_a_bad_registry(self):
+        code, _, err = self.cli(registry([entry("x", ["a"], "migrated", lock_blocker=True)]), "--strict")
+        self.assertEqual(code, 2)
+        self.assertTrue(err.startswith("error:"))
+
     def test_a_bad_registry_is_exit_2(self):
         for reg in (registry([entry("x", ["a"], "banana")]), registry([entry("x", [], "open")]),
                     registry([entry("x", ["a"], "open"), entry("x", ["b"], "open")]),
@@ -243,6 +280,19 @@ class ShippedRegistry(unittest.TestCase):
         for skipped in (".git", "node_modules", "_bmad-output", "evidence"):
             self.assertIn(skipped, reg["skip_dirs"])
 
+    def test_the_shipped_registry_has_no_lock_blocker_and_no_retired_disposition(self):
+        reg = inv.load_registry(inv.DEFAULT_REGISTRY)
+        self.assertNotIn("legacy-until-5.5", inv.DISPOSITIONS)
+        self.assertFalse([e["id"] for e in reg["entries"] if e.get("lock_blocker", "").strip()],
+                         "story 5.5's lock needs --strict to pass: every reader has moved off root")
+        for entry_id in ("client-publish", "client-video", "client-backfill", "waybill-audit",
+                         "holocene-artifacts-api", "parity-and-proofs"):
+            e = next(x for x in reg["entries"] if x["id"] == entry_id)
+            self.assertEqual(e["disposition"], "migrated", entry_id)
+            self.assertEqual(e.get("lock_blocker"), "", entry_id)
+        publish = next(x for x in reg["entries"] if x["id"] == "client-publish")
+        self.assertTrue(publish["needs"].startswith("nothing"))
+
     def test_the_shipped_registry_classifies_the_known_writers(self):
         reg = inv.load_registry(inv.DEFAULT_REGISTRY)
         known = {
@@ -251,9 +301,11 @@ class ShippedRegistry(unittest.TestCase):
             "code/skillex/all-skills/artifacts/scripts/video.py": "migrated",
             "code/33GOD/33god-platform/aperture/scripts/update-ship-board.sh": "scoped-grant",
             "code/skillex/all-skills/html-artifact-delivery/scripts/publish_html_artifact.py": "migrated",
-            "code/33GOD/33god-platform/waybill/waybill/audit_sources.py": "read-only",
-            "code/33GOD/holocene/apps/api/src/artifacts.ts": "read-only",
-            "code/bloodbank-loop/ops/live/artifact-parity.py": "read-only",
+            "code/33GOD/33god-platform/waybill/waybill/audit_sources.py": "migrated",
+            "code/33GOD/holocene/apps/api/src/artifacts.ts": "migrated",
+            "code/33GOD/holocene/apps/api/dist/artifacts.js": "migrated",
+            "code/skillex/all-skills/artifacts/scripts/backfill_events.py": "migrated",
+            "code/bloodbank-loop/ops/live/artifact-parity.py": "migrated",
             "code/bloodbank-loop/ops/systemd/artifact-service/artifact-service.env.op": "service-own-credential",
         }
         for rel, disposition in known.items():

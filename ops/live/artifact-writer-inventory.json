@@ -63,7 +63,8 @@
       ],
       "disposition": "migrated",
       "needs": "nothing: staging alias defaults to the scoped `artifacts` (artifact-agent: stage + read), never `delo`",
-      "note": "story 5.4; ARTIFACTS_MC_ALIAS overrides"
+      "note": "story 5.4; ARTIFACTS_MC_ALIAS overrides",
+      "lock_blocker": ""
     },
     {
       "id": "client-publish",
@@ -71,8 +72,9 @@
         "code/*/artifacts/scripts/publish.py"
       ],
       "disposition": "migrated",
-      "needs": "5.5 deletes the legacy write path (ARTIFACTS_VIA_SERVICE=0 writes projects with ARTIFACTS_LEGACY_MC_ALIAS, default delo)",
-      "note": "service path writes nothing to projects; legacy is the rollback switch until 5.5"
+      "needs": "nothing: story 5.5 deleted the legacy write path; `mc cp` only to artifact-staging/sha256/, then a command",
+      "note": "no flag, no legacy path (NoStorageWrites test); ARTIFACTS_MC_ALIAS names the staging alias",
+      "lock_blocker": ""
     },
     {
       "id": "client-video",
@@ -80,17 +82,19 @@
         "code/*/artifacts/scripts/video.py"
       ],
       "disposition": "migrated",
-      "needs": "5.5 deletes the legacy write path and client()/purge, which still read the shared R2 item (R2_VIDEO_OP_ITEM)",
-      "note": "reads use the reader token: env, mc alias artifacts-video, op reader item"
+      "needs": "nothing: story 5.5 deleted the legacy write path, client()/purge and R2_VIDEO_OP_ITEM; reads use the reader token",
+      "note": "reads use the reader token: env, mc alias artifacts-video, op reader item",
+      "lock_blocker": ""
     },
     {
       "id": "client-backfill",
       "globs": [
         "code/*/artifacts/scripts/backfill_events.py"
       ],
-      "disposition": "read-only",
-      "needs": "alias ARTIFACTS_BACKFILL_ALIAS (default deloroot) lists projects/share and R2: give it `artifacts` (ListBucket + GetObject on projects/share) and `artifacts-video` before root leaves",
-      "note": "one-shot backfill of historical facts"
+      "disposition": "migrated",
+      "needs": "nothing: ARTIFACTS_BACKFILL_ALIAS defaults to `artifacts`; R2 reads go through video.r2_list (reader token)",
+      "note": "one-shot backfill of historical facts",
+      "lock_blocker": ""
     },
     {
       "id": "ship-board",
@@ -116,20 +120,23 @@
         "code/*/waybill/waybill/audit_sources.py",
         "code/*/waybill/tests/*.py"
       ],
-      "disposition": "read-only",
-      "needs": "`mc find` on projects with alias ARTIFACTS_MC_ALIAS (default delo): default it to `artifacts` (ListBucket on projects)",
-      "note": ""
+      "disposition": "migrated",
+      "needs": "nothing: ARTIFACTS_MC_ALIAS defaults to `artifacts` (ListBucket on projects)",
+      "note": "",
+      "lock_blocker": ""
     },
     {
       "id": "holocene-artifacts-api",
       "globs": [
         "code/*/holocene/*/artifacts-r2.py",
         "code/*/holocene/*/artifacts-r2.test.py",
-        "code/*/holocene/*/artifacts.ts"
+        "code/*/holocene/*/artifacts.ts",
+        "code/*/holocene/*/dist/artifacts.js"
       ],
-      "disposition": "read-only",
-      "needs": "lists projects with `mc ls` (alias delo) and R2 `video` with the SHARED item: point it at `artifacts` and the reader item (3ntydxz0btynchuy8d55vcjovi) before the shared R2 token is revoked",
-      "note": "this is what keeps the shared R2 item alive besides legacy video.py"
+      "disposition": "migrated",
+      "needs": "nothing: lists through `artifacts` and the R2 reader item 3ntydxz0btynchuy8d55vcjovi; the shared R2 item is not read",
+      "note": "story 5.5; dist/artifacts.js is the compiled build of artifacts.ts",
+      "lock_blocker": ""
     },
     {
       "id": "parity-and-proofs",
@@ -138,16 +145,18 @@
         "code/*/ops/live/artifact-service-*-proof.py",
         "code/*/ops/live/artifact-live-probe.py"
       ],
-      "disposition": "read-only",
-      "needs": "read and clean-up calls only; artifact-parity.py reads with ARTIFACTS_MC_ALIAS (default delo): default it to `artifacts` when 5.6 reworks the published leg",
-      "note": "operator proofs run by an agent on big-chungus"
+      "disposition": "migrated",
+      "needs": "nothing for the lock: artifact-parity.py defaults to `artifacts`; the proofs name `delo` only for read and admin lookups (admin is break-glass since 5.5)",
+      "note": "operator proofs run by an agent on big-chungus",
+      "lock_blocker": ""
     },
     {
       "id": "inventory-and-scoped-proof",
       "globs": [
         "code/*/ops/live/artifact-writer-inventory.*",
         "code/*/ops/live/test_artifact_writer_inventory.py",
-        "code/*/ops/live/artifact-scoped-credentials-proof.py"
+        "code/*/ops/live/artifact-scoped-credentials-proof.py",
+        "code/*/ops/live/artifact-lock-proof.py"
       ],
       "disposition": "read-only",
       "needs": "",

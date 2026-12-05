@@ -1,0 +1,27 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:GetBucketLocation",
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::share"
+      ],
+      "Sid": "ArtifactServiceListShare"
+    },
+    {
+      "Action": [
+        "s3:DeleteObject",
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::share/*"
+      ],
+      "Sid": "ArtifactServiceWriteShare"
+    }
+  ],
+  "Version": "2012-10-17"
+}

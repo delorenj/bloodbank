@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
@@ -13,7 +11,6 @@ from artifact_service.policy import KEY_SCAN_LIMIT, ContentPolicy
 from conftest import make_command, view_of
 from artifact_service.pipeline import Material
 
-PUBLISH_PY = Path.home() / "code" / "skillex" / "all-skills" / "artifacts" / "scripts" / "publish.py"
 PEM = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n"
 
 
@@ -170,23 +167,12 @@ def test_near_miss_names_publish(pr):
     assert any(k.endswith("/environment.md") for k in r.store.keys())
 
 
-@pytest.mark.skipif(not PUBLISH_PY.exists(), reason="legacy publish.py is not on this machine")
-def test_rules_equal_publish_py():
-    spec = importlib.util.spec_from_file_location("publish_legacy_for_policy", PUBLISH_PY)
-    sys.path.insert(0, str(PUBLISH_PY.parent))
-    try:
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(PUBLISH_PY.parent))
-    assert policy.REFUSE_FILES.pattern == module.REFUSE_FILES.pattern
-    assert policy.REFUSE_FILES.flags == module.REFUSE_FILES.flags
-    assert policy.KEY_MATERIAL.pattern == module.KEY_MATERIAL.pattern
-    assert policy.KEY_MATERIAL.flags == module.KEY_MATERIAL.flags
-    assert policy.INTERNAL_LINK.pattern == module.INTERNAL_LINK.pattern
-    assert policy.INTERNAL_LINK.flags == module.INTERNAL_LINK.flags
-    assert policy.SHARE_LINT_EXT == module.SHARE_LINT_EXT
+def test_the_policy_constants_are_the_services_own():
+    """publish.py's guard() copy was deleted in story 5.5: these are the only rules, and the limits are pinned."""
+    assert policy.REFUSE_FILES.search(".env") and policy.REFUSE_FILES.search(".env.prod")
+    assert policy.KEY_MATERIAL.search(b"-----BEGIN " + b"RSA PRIVATE KEY-----")
     assert policy.LINT_SIZE_LIMIT == 5_000_000
+    assert ".html" in policy.SHARE_LINT_EXT
 
 
 # ---------------------------------------------------------------- share internal-link lint (story 2.3)

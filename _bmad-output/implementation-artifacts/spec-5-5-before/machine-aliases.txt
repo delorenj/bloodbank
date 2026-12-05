@@ -1,0 +1,43 @@
+# big-chungus config.json ~/.mc/config.json
+{"alias": "artifacts", "url": "https://s3.delo.sh", "accessKey": "artifa"}
+{"alias": "artifacts-video", "url": "https://f68a196c5c84014bb85f8ab97b386994.r2.cloudflarestorage.com", "accessKey": "7ba11d"}
+{"alias": "delo", "url": "https://s3.delo.sh", "accessKey": "delore"}
+{"alias": "delodrive", "url": "http://127.0.0.1:9012", "accessKey": "delore"}
+{"alias": "deloroot", "url": "https://s3.delo.sh", "accessKey": "delore"}
+{"alias": "ears7-local", "url": "http://127.0.0.1:19190", "accessKey": "ears7r"}
+{"alias": "gcs", "url": "https://storage.googleapis.com", "accessKey": "YOUR-A"}
+{"alias": "holoc41", "url": "http://127.0.0.1:19000", "accessKey": "holoc4"}
+{"alias": "local", "url": "http://localhost:9000", "accessKey": null}
+{"alias": "play", "url": "https://play.min.io", "accessKey": "Q3AM3U"}
+{"alias": "s3", "url": "https://s3.amazonaws.com", "accessKey": "YOUR-A"}
+{"alias": "ship-board", "url": "https://s3.delo.sh", "accessKey": "ship-b"}
+{"alias": "tmpdelo", "url": "https://s3.delo.sh", "accessKey": null}
+# big-chungus config.json.old ~/.mc/config.json.old
+{"alias": "artifacts", "url": "https://s3.delo.sh", "accessKey": "artifa"}
+{"alias": "delo", "url": "https://s3.delo.sh", "accessKey": "delore"}
+{"alias": "delodrive", "url": "http://127.0.0.1:9012", "accessKey": "delore"}
+{"alias": "deloroot", "url": "https://s3.delo.sh", "accessKey": "delore"}
+{"alias": "ears7-local", "url": "http://127.0.0.1:19190", "accessKey": "ears7r"}
+{"alias": "gcs", "url": "https://storage.googleapis.com", "accessKey": "YOUR-A"}
+{"alias": "holoc41", "url": "http://127.0.0.1:19000", "accessKey": "holoc4"}
+{"alias": "local", "url": "http://localhost:9000", "accessKey": null}
+{"alias": "play", "url": "https://play.min.io", "accessKey": "Q3AM3U"}
+{"alias": "s3", "url": "https://s3.amazonaws.com", "accessKey": "YOUR-A"}
+{"alias": "ship-board", "url": "https://s3.delo.sh", "accessKey": "ship-b"}
+{"alias": "tmpdelo", "url": "https://s3.delo.sh", "accessKey": null}
+# mac config.json
+{"alias": "artifacts", "url": "https://s3.delo.sh", "accessKey": "artifa"}
+{"alias": "artifacts-video", "url": "https://f68a196c5c84014bb85f8ab97b386994.r2.cloudflarestorage.com", "accessKey": "7ba11d"}
+{"alias": "delo", "url": "https://s3.delo.sh", "accessKey": "M1PBXV"}
+{"alias": "gcs", "url": "https://storage.googleapis.com", "accessKey": "YOUR-A"}
+{"alias": "local", "url": "http://localhost:9000", "accessKey": null}
+{"alias": "play", "url": "https://play.min.io", "accessKey": "Q3AM3U"}
+{"alias": "s3", "url": "https://s3.amazonaws.com", "accessKey": "YOUR-A"}
+# mac config.json.old
+{"alias": "artifacts", "url": "https://s3.delo.sh", "accessKey": "artifa"}
+{"alias": "artifacts-video", "url": "https://f68a196c5c84014bb85f8ab97b386994.r2.cloudflarestorage.com", "accessKey": "7ba11d"}
+{"alias": "delo", "url": "https://s3.delo.sh", "accessKey": "M1PBXV"}
+{"alias": "gcs", "url": "https://storage.googleapis.com", "accessKey": "YOUR-A"}
+{"alias": "local", "url": "http://localhost:9000", "accessKey": null}
+{"alias": "play", "url": "https://play.min.io", "accessKey": "Q3AM3U"}
+{"alias": "s3", "url": "https://s3.amazonaws.com", "accessKey": "YOUR-A"}

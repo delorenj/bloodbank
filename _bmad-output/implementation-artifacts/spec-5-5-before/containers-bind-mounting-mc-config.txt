@@ -1,0 +1,2 @@
+/comfyui-s3-mirror bind-mounts ~/.mc/config.json
+/hot-master bind-mounts ~/.mc/config.json

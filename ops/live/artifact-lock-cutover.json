@@ -1,0 +1,11 @@
+{
+  "story": "5-5-lock-writes-retire-legacy",
+  "cutover_utc": "2026-12-05T15:21:59Z",
+  "locked": [
+    "projects",
+    "share",
+    "artifact-private",
+    "r2:video"
+  ],
+  "rollback": "_bmad-output/implementation-artifacts/spec-5-5-before/ROLLBACK.md"
+}

@@ -1,0 +1,5 @@
+{"key_prefix": "3P760F", "parent": "delorenj", "status": "on", "name": "Telnyx call recordings", "expiration": null, "impliedPolicy": null}
+{"key_prefix": "6DKD1W", "parent": "delorenj", "status": "on", "name": "earshot-private-device", "expiration": null, "impliedPolicy": null}
+{"key_prefix": "GR3UNP", "parent": "delorenj", "status": "on", "name": "HeyMa Telnyx intake reader", "expiration": null, "impliedPolicy": null}
+{"key_prefix": "M1PBXV", "parent": "delorenj", "status": "on", "name": "node-red-flow-orchestrator", "expiration": null, "impliedPolicy": true}
+{"key_prefix": "WYCE9Q", "parent": "delorenj", "status": "on", "name": "earshot-private-producer", "expiration": null, "impliedPolicy": null}

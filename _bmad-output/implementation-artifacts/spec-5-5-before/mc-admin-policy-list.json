@@ -1,0 +1,53 @@
+[
+ {
+  "policy": "ship-board-rw"
+ },
+ {
+  "policy": "artifact-agent-stage-read"
+ },
+ {
+  "policy": "artifact-service-private-rw"
+ },
+ {
+  "policy": "artifact-service-share-rw"
+ },
+ {
+  "policy": "damian-upload"
+ },
+ {
+  "policy": "readonly"
+ },
+ {
+  "policy": "artifact-service-staging-ro"
+ },
+ {
+  "policy": "readwrite"
+ },
+ {
+  "policy": "artifact-service-projects-rw"
+ },
+ {
+  "policy": "consoleAdmin"
+ },
+ {
+  "policy": "diagnostics"
+ },
+ {
+  "policy": "excalidraw-rw"
+ },
+ {
+  "policy": "writeonly"
+ },
+ {
+  "policy": "artcraft-full"
+ },
+ {
+  "policy": "artifact-vault-projector-private-ro"
+ },
+ {
+  "policy": "mobile-deploy-hub-builds"
+ },
+ {
+  "policy": "secret-store-backups-rw"
+ }
+]

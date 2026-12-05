@@ -1,0 +1,484 @@
+{
+  "tag": "local1",
+  "host": "local",
+  "local": {
+    "publish": {
+      "name": "lock-proof-local1",
+      "published": true,
+      "state": "published",
+      "day": "2026-12-05",
+      "command_id": "d53e9b97-1944-4430-b378-a5d21ed7c01f",
+      "data_bytes": 730100
+    },
+    "locked": {
+      "aliases": {
+        "artifacts": {
+          "put projects": "AccessDenied",
+          "put share": "AccessDenied",
+          "put artifact-private": "AccessDenied",
+          "rm projects object": "AccessDenied"
+        },
+        "delo": {
+          "put projects": "AccessDenied",
+          "put share": "AccessDenied",
+          "put artifact-private": "AccessDenied",
+          "rm projects object": "AccessDenied"
+        },
+        "delodrive": {
+          "put projects": "AccessDenied",
+          "put share": "AccessDenied",
+          "put artifact-private": "AccessDenied",
+          "rm projects object": "AccessDenied"
+        },
+        "ship-board": {
+          "put projects": "AccessDenied",
+          "put share": "AccessDenied",
+          "put artifact-private": "AccessDenied",
+          "rm projects object": "AccessDenied"
+        },
+        "tmpdelo": {
+          "put projects": "AccessDenied",
+          "put share": "AccessDenied",
+          "put artifact-private": "AccessDenied",
+          "rm projects object": "AccessDenied"
+        }
+      },
+      "config_aliases": [
+        {
+          "file": "config.json",
+          "alias": "artifacts",
+          "url": "https://s3.delo.sh",
+          "key6": "artifa"
+        },
+        {
+          "file": "config.json",
+          "alias": "artifacts-video",
+          "url": "https://f68a196c5c84014bb85f8ab97b386994.r2.cloudflarestorage.com",
+          "key6": "7ba11d"
+        },
+        {
+          "file": "config.json",
+          "alias": "delo",
+          "url": "https://s3.delo.sh",
+          "key6": "agent-"
+        },
+        {
+          "file": "config.json",
+          "alias": "delodrive",
+          "url": "http://127.0.0.1:9012",
+          "key6": "agent-"
+        },
+        {
+          "file": "config.json",
+          "alias": "ears7-local",
+          "url": "http://127.0.0.1:19190",
+          "key6": "ears7r"
+        },
+        {
+          "file": "config.json",
+          "alias": "gcs",
+          "url": "https://storage.googleapis.com",
+          "key6": "YOUR-A"
+        },
+        {
+          "file": "config.json",
+          "alias": "holoc41",
+          "url": "http://127.0.0.1:19000",
+          "key6": "holoc4"
+        },
+        {
+          "file": "config.json",
+          "alias": "local",
+          "url": "http://localhost:9000",
+          "key6": ""
+        },
+        {
+          "file": "config.json",
+          "alias": "play",
+          "url": "https://play.min.io",
+          "key6": "Q3AM3U"
+        },
+        {
+          "file": "config.json",
+          "alias": "s3",
+          "url": "https://s3.amazonaws.com",
+          "key6": "YOUR-A"
+        },
+        {
+          "file": "config.json",
+          "alias": "ship-board",
+          "url": "https://s3.delo.sh",
+          "key6": "ship-b"
+        },
+        {
+          "file": "config.json",
+          "alias": "tmpdelo",
+          "url": "https://s3.delo.sh",
+          "key6": ""
+        },
+        {
+          "file": "config.json.old",
+          "alias": "artifacts",
+          "url": "https://s3.delo.sh",
+          "key6": "artifa"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "artifacts-video",
+          "url": "https://f68a196c5c84014bb85f8ab97b386994.r2.cloudflarestorage.com",
+          "key6": "7ba11d"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "delo",
+          "url": "https://s3.delo.sh",
+          "key6": "agent-"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "delodrive",
+          "url": "http://127.0.0.1:9012",
+          "key6": "agent-"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "ears7-local",
+          "url": "http://127.0.0.1:19190",
+          "key6": "ears7r"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "gcs",
+          "url": "https://storage.googleapis.com",
+          "key6": "YOUR-A"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "holoc41",
+          "url": "http://127.0.0.1:19000",
+          "key6": "holoc4"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "local",
+          "url": "http://localhost:9000",
+          "key6": ""
+        },
+        {
+          "file": "config.json.old",
+          "alias": "play",
+          "url": "https://play.min.io",
+          "key6": "Q3AM3U"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "s3",
+          "url": "https://s3.amazonaws.com",
+          "key6": "YOUR-A"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "ship-board",
+          "url": "https://s3.delo.sh",
+          "key6": "ship-b"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "tmpdelo",
+          "url": "https://s3.delo.sh",
+          "key6": ""
+        }
+      ]
+    },
+    "others": {
+      "recordings": true,
+      "holocene-auto": true,
+      "earshot": true,
+      "daily-reports": true,
+      "builds": true
+    }
+  },
+  "shared_r2": {
+    "key_id": "e245dca1",
+    "refused": true
+  },
+  "agent_pad": {
+    "list_ok": true,
+    "put_projects": "AccessDenied",
+    "key6": "agent-"
+  },
+  "service_writes": {
+    "exit": 0,
+    "tail": [
+      "PASS all checks"
+    ]
+  },
+  "checks": [
+    {
+      "name": "V local: --version holds both LOCK_CONTRACTS, path service, alias artifacts",
+      "ok": true,
+      "detail": "publish.py contract bloodbank.project.artifact.create.v1 bloodbank.project.artifact.delete.v1; path service; alias artifacts"
+    },
+    {
+      "name": "P local: the test tree holds a >600 KiB file",
+      "ok": true,
+      "detail": "730100 bytes"
+    },
+    {
+      "name": "P local: a staged publish through the command is published, the retired env switches ignored",
+      "ok": true,
+      "detail": "exit=0 state=published stderr="
+    },
+    {
+      "name": "P local: the URL answers 200 with the source sha256",
+      "ok": true,
+      "detail": "http 200"
+    },
+    {
+      "name": "P local: the large file answers 200 with the source sha256",
+      "ok": true,
+      "detail": "http 200 730100 bytes"
+    },
+    {
+      "name": "L local: `deloroot` is not an alias",
+      "ok": true,
+      "detail": "12 aliases"
+    },
+    {
+      "name": "L local: the machine has `delo` and `artifacts` MinIO aliases",
+      "ok": true,
+      "detail": "artifacts, delo, delodrive, ship-board, tmpdelo"
+    },
+    {
+      "name": "L local: `artifacts` put into projects is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `artifacts` put into share is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `artifacts` put into artifact-private is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `artifacts` rm of the published projects object is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `delo` put into projects is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `delo` put into share is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `delo` put into artifact-private is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `delo` rm of the published projects object is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `delodrive` put into projects is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `delodrive` put into share is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `delodrive` put into artifact-private is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `delodrive` rm of the published projects object is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `ship-board` put into projects is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `ship-board` put into share is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `ship-board` put into artifact-private is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `ship-board` rm of the published projects object is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `tmpdelo` put into projects is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `tmpdelo` put into share is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `tmpdelo` put into artifact-private is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: `tmpdelo` rm of the published projects object is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L local: the object is still served after every refused rm",
+      "ok": true,
+      "detail": "http 200"
+    },
+    {
+      "name": "L local: config.json and config.json.old were read",
+      "ok": true,
+      "detail": "24 alias rows"
+    },
+    {
+      "name": "L local: no alias in config.json or config.json.old carries `delorenj` or one of its service accounts",
+      "ok": true,
+      "detail": "7 root keys checked"
+    },
+    {
+      "name": "L local: publish.py --delete answers deleted",
+      "ok": true,
+      "detail": "exit=0 state=deleted objects=2"
+    },
+    {
+      "name": "L local: the URL answers 404 afterwards",
+      "ok": true,
+      "detail": "http 404"
+    },
+    {
+      "name": "O local: `delo` makes a throwaway bucket",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O local: put into it",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O local: get from it returns the same bytes",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O local: remove from it",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O local: the throwaway bucket is removed",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O local: `delo` lists recordings",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O local: `delo` lists holocene-auto",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O local: `delo` lists earshot",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O local: `delo` lists daily-reports",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O local: `delo` lists builds",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "R the shared item's R2 keys are refused on a list of `video`",
+      "ok": true,
+      "detail": "token id e245dca1 exit 1"
+    },
+    {
+      "name": "A agent-pad-upload lists holocene-auto",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "A agent-pad-upload put into projects is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "A agent-pad-upload's alias is not root",
+      "ok": true,
+      "detail": "key agent-"
+    },
+    {
+      "name": "A agent-pad has no plaintext s3.env and an s3.env.op of op refs",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "W artifact-service-r2-publish-proof.py passes under the unit's env.op",
+      "ok": true,
+      "detail": "exit 0: PASS all checks"
+    }
+  ],
+  "transcript": [
+    "local alias=artifacts key=artifa put projects: AccessDenied",
+    "local alias=artifacts key=artifa put share: AccessDenied",
+    "local alias=artifacts key=artifa put artifact-private: AccessDenied",
+    "local alias=artifacts rm projects/bloodbank/2026-12-05/lock-proof-local1/...: AccessDenied",
+    "local alias=delo key=agent- put projects: AccessDenied",
+    "local alias=delo key=agent- put share: AccessDenied",
+    "local alias=delo key=agent- put artifact-private: AccessDenied",
+    "local alias=delo rm projects/bloodbank/2026-12-05/lock-proof-local1/...: AccessDenied",
+    "local alias=delodrive key=agent- put projects: AccessDenied",
+    "local alias=delodrive key=agent- put share: AccessDenied",
+    "local alias=delodrive key=agent- put artifact-private: AccessDenied",
+    "local alias=delodrive rm projects/bloodbank/2026-12-05/lock-proof-local1/...: AccessDenied",
+    "local alias=ship-board key=ship-b put projects: AccessDenied",
+    "local alias=ship-board key=ship-b put share: AccessDenied",
+    "local alias=ship-board key=ship-b put artifact-private: AccessDenied",
+    "local alias=ship-board rm projects/bloodbank/2026-12-05/lock-proof-local1/...: AccessDenied",
+    "local alias=tmpdelo key=- put projects: AccessDenied",
+    "local alias=tmpdelo key=- put share: AccessDenied",
+    "local alias=tmpdelo key=- put artifact-private: AccessDenied",
+    "local alias=tmpdelo rm projects/bloodbank/2026-12-05/lock-proof-local1/...: AccessDenied",
+    "shared R2 key e245dca1: list video -> refused",
+    "agent-pad-upload alias delo key=agent- ls holocene-auto: exit 0; put projects: AccessDenied",
+    "r2-publish-proof: PASS all checks"
+  ],
+  "ok": true
+}

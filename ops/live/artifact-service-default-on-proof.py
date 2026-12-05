@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Live default-on proof for publish.py (story 2.5). Reusable by any later change to the flag default.
+"""Live proof that publish.py uses artifact-service (story 2.5; since story 5.5 there is no flag and no legacy path).
 
-With ARTIFACTS_VIA_SERVICE unset, `publish.py` must use artifact-service. Run it with the unit running
+`publish.py` must use artifact-service. Run it with the unit running
 the epic 2 code (real MinIO, NATS). It drives the real client scripts and only observes:
 
   python3 ops/live/artifact-service-default-on-proof.py [--tag T] [--timeout 90]
   python3 ops/live/artifact-service-default-on-proof.py --ssh mac      # the same, on another machine
 
-Local steps (the flag is removed from the child environment, never set):
+Steps:
 
   V  `publish.py --version` prints `publish.py contract <create>.v1 <delete>.v1; path service; alias artifacts`
      (the create contract must be one of the listed contracts)
   P  publish a unique small page: exit 0, receipt `ok`, `state: published`, a `command_id`, URL last on stdout,
      anonymous GET sha256 equals the source
   D  the same page again: `state: duplicate`, same URL, bytes still equal
-  L  ARTIFACTS_VIA_SERVICE=0: `--version` says `path legacy`; `--dry-run` prints the plan, exit 0, and
-     creates no command spool (nothing was built, spooled or sent)
+
+Story 5.5 dropped the L step (the legacy path and its flag were deleted from the client; the NoStorageWrites test
+in the client suite covers their absence).
 
 --ssh HOST runs V, P and D on HOST instead, after it resolves HOST's `~/.agents/skills/artifacts` checkout,
 runs `git pull --ff-only` in that checkout's repo and checks that its HEAD equals this machine's all-skills
@@ -45,8 +46,8 @@ REPO = Path(__file__).resolve().parents[2]
 ALL_SKILLS = Path.home() / "code" / "skillex" / "all-skills"
 EVIDENCE = REPO / "ops" / "live" / "evidence" / "artifact-service-2-5"
 CONTRACT = "bloodbank.project.artifact.create.v1"
-# story 5.4: `publish.py contract <create>.v1 <delete>.v1; path service|legacy; alias <alias>`
-VERSION_RE = re.compile(r"^publish\.py contract ((?:\S+ )*\S+); path (service|legacy)(?:; alias (\S+))?$")
+# story 5.4: `publish.py contract <create>.v1 <delete>.v1; path service; alias <alias>`
+VERSION_RE = re.compile(r"^publish\.py contract ((?:\S+ )*\S+); path (service)(?:; alias (\S+))?$")
 
 CHECKS: list = []
 
@@ -87,21 +88,18 @@ def parse_receipt(out: str) -> tuple:
 
 
 class Runner:
-    """Runs publish.py here or over ssh, with ARTIFACTS_VIA_SERVICE removed (or set explicitly)."""
+    """Runs publish.py here or over ssh."""
 
     def __init__(self, ssh: str | None, scripts: str, python: str, spool: str | None):
         self.ssh, self.scripts, self.python, self.spool = ssh, scripts, python, spool
 
-    def run(self, args: list, flag: str | None = None, stdin: bytes | None = None, timeout: int = 120):
+    def run(self, args: list, stdin: bytes | None = None, timeout: int = 120):
         publish = f"{self.scripts}/publish.py"
         if self.ssh:
-            env = "env -u ARTIFACTS_VIA_SERVICE" if flag is None else f"env ARTIFACTS_VIA_SERVICE={shlex.quote(flag)}"
             cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", self.ssh,
-                   f"{env} {self.python} {shlex.quote(publish)} " + " ".join(shlex.quote(a) for a in args)]
+                   f"{self.python} {shlex.quote(publish)} " + " ".join(shlex.quote(a) for a in args)]
         else:
-            env = {k: v for k, v in os.environ.items() if k != "ARTIFACTS_VIA_SERVICE"}
-            if flag is not None:
-                env["ARTIFACTS_VIA_SERVICE"] = flag
+            env = dict(os.environ)
             if self.spool:
                 env["ARTIFACTS_COMMAND_SPOOL"] = self.spool
             cmd = [self.python, publish, *args]
@@ -184,27 +182,6 @@ def step_publish(runner: Runner, label: str, tag: str, timeout: int) -> dict:
     return summary
 
 
-def step_legacy(runner: Runner, tag: str, spool: Path) -> None:
-    r = runner.run(["--version"], flag="0")
-    m = VERSION_RE.match(r.stdout.decode().strip())
-    check("L --version with ARTIFACTS_VIA_SERVICE=0 says path legacy", r.returncode == 0 and bool(m) and m.group(2) == "legacy",
-          r.stdout.decode().strip())
-    tmp = Path(tempfile.mkdtemp(prefix="default-on-legacy-"))
-    (tmp / "legacy.html").write_bytes(page_for(tag + "-legacy"))
-    d = runner.run([str(tmp / "legacy.html"), "--project", "bloodbank", "--name", f"default-on-{tag}-legacy",
-                    "--dry-run"], flag="0")
-    plan = {}
-    try:
-        plan = json.loads(d.stdout.decode())
-    except ValueError:
-        pass
-    check("L --dry-run prints the plan and exits 0", d.returncode == 0 and plan.get("dry_run") is True
-          and str(plan.get("entry_url", "")).endswith(f"/default-on-{tag}-legacy/index.html"),
-          d.stderr.decode().strip()[:160])
-    check("L the dry run built and spooled nothing", not spool.exists() or not any(spool.iterdir()),
-          str(sorted(p.name for p in spool.iterdir())) if spool.exists() else "no spool dir")
-
-
 def main(argv: list | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--tag", default=datetime.now().strftime("%Y%m%d-%H%M%S"))
@@ -229,12 +206,9 @@ def main(argv: list | None = None) -> int:
         step_version(runner, args.ssh)
         result["publish"] = step_publish(runner, args.ssh, args.tag, args.timeout)
     else:
-        spool = Path(tempfile.mkdtemp(prefix="default-on-spool-")) / "spool"
         runner = Runner(None, str(ALL_SKILLS / "artifacts" / "scripts"), sys.executable, None)
         step_version(runner, "local")
         result["publish"] = step_publish(runner, "local", args.tag, args.timeout)
-        legacy = Runner(None, str(ALL_SKILLS / "artifacts" / "scripts"), sys.executable, str(spool))
-        step_legacy(legacy, args.tag, spool)
     return finish(result, 0)
 
 

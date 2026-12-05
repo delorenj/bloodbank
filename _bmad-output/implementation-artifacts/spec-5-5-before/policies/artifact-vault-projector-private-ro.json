@@ -1,0 +1,26 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:GetBucketLocation",
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::artifact-private"
+      ],
+      "Sid": "VaultProjectorListPrivate"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::artifact-private/*"
+      ],
+      "Sid": "VaultProjectorReadPrivate"
+    }
+  ],
+  "Version": "2012-10-17"
+}

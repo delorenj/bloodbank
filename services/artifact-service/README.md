@@ -14,8 +14,8 @@ private-key material (`rejected`, nothing written), writes inline artifacts to t
 bucket through an S3 adapter, verifies each object with an anonymous https GET (sha256), prunes
 stale keys after verify, rewrites the day and project hub pages (when `options.index` is true) and
 answers the command with `indexes`. The in-memory fake stays behind `--fake-storage`. Share
-(audience `external`, host `minio-share`, bucket `share`) is served since 2.3: see "Share" below. Behind the opt-in `ARTIFACTS_VIA_SERVICE=1`, `publish.py` sends the command
-through this service (story 1.6); the hourly parity reconciler has a `command` leg for the whole command door.
+(audience `external`, host `minio-share`, bucket `share`) is served since 2.3: see "Share" below. `publish.py` and `video.py` send the command
+through this service (story 1.6, default since 2.5, the only path since 5.5); the hourly parity reconciler has a `command` leg for the whole command door.
 
 ## Layout
 
@@ -30,7 +30,7 @@ through this service (story 1.6); the hourly parity reconciler has a `command` l
 | `artifact_service/adapters/https_verify.py` | stdlib `Verifier`: anonymous https GET of `<public_base>/<bucket>/<key>`, sha256 of the body; `HttpsVideoCheck` (story 3.3) for v.delo.sh pages and media |
 | `artifact_service/adapters/r2_store.py` | story 3.3: `R2VideoSink` (bucket `video`, sha256 in object metadata, multipart from 64 MiB), `CloudflarePurge`, `make_r2_client`/`purge_from_env` (boto3 lazy) |
 | `artifact_service/policy.py` | stdlib: `ContentPolicy` over an ordered rule tuple (`credential_file`, `key_material`); same patterns as `publish.py` `guard()` |
-| `artifact_service/hubs.py` | stdlib: `PAGE`, `render_day`/`render_project` (byte-identical to `publish.py build_indexes()`), `mc_time`, `StoreHubs` over any store with `list_objects` |
+| `artifact_service/hubs.py` | stdlib: `PAGE`, `render_day`/`render_project` (canonical renderer; output pinned by the golden fixtures under `tests/fixtures/hubs`, which matched the legacy render until 5.5 deleted it), `mc_time`, `StoreHubs` over any store with `list_objects` |
 | `artifact_service/video.py` | stdlib: the one encoder (story 3.2): probe, encode/remux, audiogram, poster, captions and the player page behind a `Runner` port; `VideoEncoder`, `Workspace`, `SubprocessRunner`, `LocalVideoSink` |
 | `artifact_service/logscrub.py` | stdlib: `RedactingFilter` (S3 secret, hub token, share tokens, presigned params) on the root handlers; clamps botocore/boto3/urllib3/s3transfer/nats to WARNING |
 | `artifact_service/fake_storage.py` | `MemoryStore` (with `list_objects`), `MemoryVerifier` (behind `--fake-storage`), `AllowAllPolicy` (tests only) |
@@ -56,7 +56,7 @@ Settings come from env: `ARTIFACT_SERVICE_NATS_URL`, `ARTIFACT_SERVICE_NATS_MONI
 `ARTIFACT_SERVICE_STATE`, `ARTIFACT_SERVICE_FAKE_STORAGE`, `ARTIFACT_SERVICE_TEXTFILE`,
 `ARTIFACT_SERVICE_PUBLIC_BASE`, `ARTIFACT_SERVICE_S3_ENDPOINT` (default `https://s3.delo.sh`), `LOG_LEVEL`.
 The hub token is `ARTIFACT_SERVICE_HUB_TOKEN` (`op://DeLoSecrets/osv2ikrkqowlquv6vkyn3xx6au/credential`, item
-"Artifacts hub token", the same token legacy `publish.py` uses; 12-64 lowercase hex). With real storage
+"Artifacts hub token", the one the legacy `publish.py` used; 12-64 lowercase hex). With real storage
 a missing or malformed token exits 2 before NATS or the ledger is touched; `--fake-storage` without
 it runs with no hubs. It never enters `Settings`, logs or errors.
 The credentials are `ARTIFACT_SERVICE_S3_ACCESS_KEY` and `ARTIFACT_SERVICE_S3_SECRET_KEY`, resolved by
@@ -69,10 +69,10 @@ The R2 and Cloudflare credentials are the service's OWN (story 5.4, DW-32): the 
 `ARTIFACT_SERVICE_CF_*` refs name one item, "Cloudflare R2 - video writer (artifact-service)"
 (`he4o3os42dxug2wms35uz1cwrc`), holding an R2 token scoped to bucket `video` (Item Read + Write) and a Cache
 Purge token scoped to zone v.delo.sh, both minted for this unit alone. They are not the shared item agents' legacy
-`video.py` still writes with until 5.5, and not the agents' read-only item. Agents hold only the scoped MinIO user
+`video.py` wrote with (disabled in 5.5), and not the agents' read-only item. Agents hold only the scoped MinIO user
 `artifact-agent` (stage and read, mc alias `artifacts`) and a bucket-`video` read-only R2 token (mc alias
 `artifacts-video`). `python3 ops/live/artifact-scoped-credentials-proof.py` (and `--ssh mac`) proves the split live and
-`python3 ops/live/artifact-writer-inventory.py` lists every root or shared-key writer left, the gate story 5.5 needs.
+`python3 ops/live/artifact-writer-inventory.py --strict` lists every root or shared-key writer left and gated story 5.5's lock. Story 5.5 then locked writes: `delo`/`delodrive` are bound to MinIO user `agent-general` (cannot write `projects`, `share`, `artifact-private`), `deloroot` and the Mac's root service account are gone, both shared R2 tokens are disabled, and the client carries no storage-write code (`python3 ops/live/artifact-lock-proof.py [--ssh mac]`, cutover `ops/live/artifact-lock-cutover.json`, rollback `_bmad-output/implementation-artifacts/spec-5-5-before/ROLLBACK.md`).
 At start the runtime reads `/jsz` and refuses to run
 when another durable on `BLOODBANK_COMMANDS` has a filter overlapping `bloodbank.cmd.project.artifact.create`
 (it exits 1 naming that durable and creates no consumer). With `/jsz` down it binds an existing
@@ -92,10 +92,10 @@ A clean stop removes the metrics textfile.
 `ConditionPathExists=` on `services/artifact-service/artifact_service/__main__.py` there, so until epic 1 lands in
 that checkout the enabled unit is skipped cleanly at login (no restart loop); the first `systemctl --user start`
 after the pull begins the soak gate. Real storage by default; the header shows the optional fake-storage drop-in, the
-`loop-clone.conf` drop-in (the bridge that runs the unit from the loop clone), and the rollback (`ARTIFACTS_VIA_SERVICE=0`,
+`loop-clone.conf` drop-in (the bridge that runs the unit from the loop clone), and the rollback (`spec-5-5-before/ROLLBACK.md`,
 `systemctl --user disable --now bloodbank-artifact-service`, `max_age` untouched).
 
-`publish.py` defaults to the service (story 2.5), so the unit must run the code the clients speak. While an epic is only in
+`publish.py` always uses the service (default since 2.5, only path since 5.5), so the unit must run the code the clients speak. While an epic is only in
 the loop clone the bridge stays installed; once the epic lands, `ops/bmad-loop-epic.sh` runs `ops/bmad-loop-landed.sh` (a
 separate script started by path: a running bash keeps reading the copy of the script it opened, so a line a landing adds to
 `bmad-loop-epic.sh` itself never runs in that landing) both before `bmad-loop run` and after its push. That pulls the shared
@@ -132,7 +132,7 @@ Earlier proofs, with the runtime started by hand under `op run`. Live store proo
 `op run --no-masking --env-file ops/systemd/artifact-service/artifact-service.env.op -- python3 ops/live/artifact-service-store-proof.py`
 (A, A2 with fewer files, late resend B; anonymous GET checks; fact in Candystore; scope: a put to
 `artifact-staging` is denied; `share` joined the grant in 2.3). Policy + hubs proof (runtime up under `op run`): `op run --no-masking --env-file ops/systemd/artifact-service/artifact-service.env.op -- python3 ops/live/artifact-service-policy-hubs-proof.py`
-(a published page with `indexes`; anonymous hub bytes equal the legacy `build_indexes` render; a `.env` and a key-material
+(a published page with `indexes`; both hubs served anonymously; a `.env` and a key-material
 command are `rejected` and their URLs are 404). Bus-only probe: `python3 ops/live/artifact-service-command-probe.py`;
 stream size: `python3 ops/live/command-stream-report.py`. Both need nats-py (the mise python has it).
 Evidence: `ops/live/evidence/artifact-service-1-3/`, `artifact-service-1-4/` (before/after MinIO state, proof transcript), `artifact-service-1-5/` (proof transcript, textfile samples, leak check; the runtime stderr log was kept local and is not committed, the leak check records the grep commands used on it), `artifact-service-1-6/` and `artifact-service-1-7/` (the unit end to end).
@@ -323,7 +323,7 @@ title, expects `url_changed` and one URL, decodes the video from `https://v.delo
 `op run --env-file=ops/systemd/artifact-service/artifact-service.env.op -- ~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-r2-publish-proof.py`
 (`--keep` leaves the objects), evidence `ops/live/evidence/artifact-service-3-3/`.
 
-The producer side (story 3.5; default-on since the epic 3 gate, `ARTIFACTS_VIA_SERVICE=0` is the legacy escape): skillex `video.py` (and `publish.py <video>` / `--gallery`) is a thin client that resolves the token read-only, prints the URL, sends one `kind: video|gallery` command with staged refs and waits up to 30 minutes for the terminal reply; live proof `python3 ops/live/artifact-service-video-client-proof.py`, evidence `ops/live/evidence/artifact-service-3-5/`.
+The producer side (story 3.5; default-on since the epic 3 gate, the only path since 5.5): skillex `video.py` (and `publish.py <video>` / `--gallery`) is a thin client that resolves the token read-only, prints the URL, sends one `kind: video|gallery` command with staged refs and waits up to 30 minutes for the terminal reply; live proof `python3 ops/live/artifact-service-video-client-proof.py`, evidence `ops/live/evidence/artifact-service-3-5/`.
 
 ## Galleries (story 3.4)
 

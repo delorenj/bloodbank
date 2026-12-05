@@ -1,16 +1,16 @@
 {
   "story": "3.3",
-  "when": "2026-12-05T14:19:10+00:00",
+  "when": "2026-12-05T16:08:57+00:00",
   "name": "artifact-service-3-3-proof",
   "base": "https://v.delo.sh",
   "tokens": {
-    "first": "f588054994ef418a",
-    "second": "ea9e56730c4f4848"
+    "first": "5f92b7e15c0a4516",
+    "second": "0929264205f048d6"
   },
   "publishes": [
     {
-      "command_id": "fff7b8c3-bc7a-404c-9357-1fc5c0b591cc",
-      "sent_token": "f588054994ef418a",
+      "command_id": "4302bba8-38db-4bb7-ba56-4e1493fa2b36",
+      "sent_token": "5f92b7e15c0a4516",
       "outcome": "published",
       "states": [
         "accepted",
@@ -20,8 +20,8 @@
       "naks": 0
     },
     {
-      "command_id": "f70a4955-6bc2-41e9-8cf8-423735ad30e8",
-      "sent_token": "ea9e56730c4f4848",
+      "command_id": "78f4c130-a6bd-4704-b2b9-cd3fd506512e",
+      "sent_token": "0929264205f048d6",
       "outcome": "published",
       "states": [
         "accepted",
@@ -32,22 +32,22 @@
     }
   ],
   "entry_urls": [
-    "https://v.delo.sh/f588054994ef418a/artifact-service-3-3-proof",
-    "https://v.delo.sh/f588054994ef418a/artifact-service-3-3-proof"
+    "https://v.delo.sh/5f92b7e15c0a4516/artifact-service-3-3-proof",
+    "https://v.delo.sh/5f92b7e15c0a4516/artifact-service-3-3-proof"
   ],
   "overrides": [
     {
-      "command_id": "f70a4955-6bc2-41e9-8cf8-423735ad30e8",
+      "command_id": "78f4c130-a6bd-4704-b2b9-cd3fd506512e",
       "name": "artifact-service-3-3-proof",
-      "sent_token": "ea9e56730c4f4848",
-      "kept_token": "f588054994ef418a",
-      "decided_at": "2026-12-05T14:18:56Z"
+      "sent_token": "0929264205f048d6",
+      "kept_token": "5f92b7e15c0a4516",
+      "decided_at": "2026-12-05T16:08:54Z"
     }
   ],
   "outputs": [
     {
       "path": "artifact-service-3-3-proof",
-      "sha256": "b06e36a41e34fc294b1b8c4556b32cccf35c12463778d9d585d2646ea1484e0f",
+      "sha256": "10269b097284db46bdaf3d6b34064cdd05f7b834c66e699bc008dd1186d400b5",
       "bytes": 3375,
       "media_type": "text/html"
     },
@@ -89,7 +89,7 @@
     {
       "check": "first publish lands at <base>/<token>/<name>",
       "ok": true,
-      "detail": "https://v.delo.sh/f588054994ef418a/artifact-service-3-3-proof"
+      "detail": "https://v.delo.sh/5f92b7e15c0a4516/artifact-service-3-3-proof"
     },
     {
       "check": "first publish does not report url_changed",
@@ -104,7 +104,7 @@
     {
       "check": "second publish keeps the first URL",
       "ok": true,
-      "detail": "https://v.delo.sh/f588054994ef418a/artifact-service-3-3-proof"
+      "detail": "https://v.delo.sh/5f92b7e15c0a4516/artifact-service-3-3-proof"
     },
     {
       "check": "the ledger binds the name to the first token",

@@ -1,8 +1,8 @@
 """The day and project hub pages (story 1.5). Stdlib only.
 
-``render_day`` / ``render_project`` produce the same bytes as ``publish.py build_indexes()`` for the
-same listing: the same ``PAGE`` template, rows, sort and meta text. ``publish.py`` keeps its own copy
-until story 5.5; this one is canonical.
+``render_day`` / ``render_project`` are the canonical hub renderer: the ``PAGE`` template, rows, sort and
+meta text. Their output is pinned by the golden fixtures under ``tests/fixtures/hubs`` (they matched the
+legacy ``publish.py`` render until story 5.5 deleted it).
 
 A listing row is ``{"key": <relative to the listed prefix>, "lastModified": <mc form>}``. The mc form
 is Go RFC 3339 with nanoseconds, in the local time zone, trailing fraction zeros stripped, ``Z`` for

@@ -1,0 +1,80 @@
+services:
+  agent-pad-web:
+    image: nginx:alpine
+    container_name: agent-pad-web
+    restart: unless-stopped
+    volumes:
+      # Live read-only bind-mount — edits deploy on refresh, no rebuild
+      - /home/delorenj/code/33GOD/holocene/apps/agent-pad/dist:/usr/share/nginx/html:ro
+      - /home/delorenj/docker/stacks/websites/agent-pad/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # Agent roster + Telegram avatars, written every 2 min by holocene-pad-roster.timer (holocene/services/pad-roster)
+      - /home/delorenj/.local/share/holocene-auto/pad-roster:/srv/roster:ro
+    networks:
+      - proxy
+    labels:
+      - "traefik.enable=true"
+      # Dual host: agent-pad.delo.sh is what the live container serves today; agents.delo.sh is the
+      # rename target (earshot beacons POST to agents.delo.sh/upload/*). Serving both keeps a
+      # recreate from dropping either name; the Cloudflare record for agents.delo.sh is hand-managed.
+      - "traefik.http.routers.agent-pad.rule=Host(`agent-pad.delo.sh`) || Host(`agents.delo.sh`)"
+      - "traefik.http.routers.agent-pad.entrypoints=websecure"
+      - "traefik.http.routers.agent-pad.tls.certresolver=letsencrypt"
+      - "traefik.http.services.agent-pad.loadbalancer.server.port=80"
+      - "traefik.docker.network=proxy"
+
+  agent-pad-upload:
+    image: python:3.12-slim
+    container_name: agent-pad-upload
+    restart: unless-stopped
+    # tini as PID 1 plus `exec python3` below: SIGTERM reaches the proxy, so a recreate takes ~1 s, not the 10 s stop
+    # timeout (the car and the watcher both wait for the proxy's reply claims while it is down).
+    init: true
+    working_dir: /app
+    volumes:
+      - /home/delorenj/code/33GOD/holocene/services/upload-proxy/upload_proxy.py:/app/upload_proxy.py:ro
+      # HOLOC-12: the proxy refuses an inbox PUT for an agent the gateway cannot route, decided from the pad's own
+      # roster (rewritten every 2 min by holocene-pad-roster.timer). Mounted as a DIRECTORY: a single-file bind
+      # mount pins the inode and never sees the writer's os.replace. Missing/stale roster fails open (accepts).
+      - /home/delorenj/.local/share/holocene-auto/pad-roster:/app/pad-roster:ro
+      - /usr/local/bin/mc:/usr/local/bin/mc:ro
+      # Durable earshot beacon history (one JSON line per accepted beacon) - survives recreation.
+      # `earshot trace|status` read the host side of this mount; docker logs are the fallback.
+      - /home/delorenj/.local/share/earshot/beacons:/var/lib/earshot
+      # Reply claims (who speaks a reply in the cabin, the car or the phone) are written through here and read back at
+      # start, so a restart forgets no hold, start or take. A directory: the proxy replaces the file atomically.
+      - /home/delorenj/.local/share/agent-pad/claims:/var/lib/agent-pad
+    # Local-only door for the inbox watcher's early push (POST /internal/push). Not under /upload/, so Traefik never
+    # routes it; published on loopback only.
+    ports:
+      - "127.0.0.1:8698:8080"
+    environment:
+      - MC_BIN=/usr/local/bin/mc
+      # voice memo journey: the proxy publishes bloodbank.audio.memo.uploaded over raw NATS (host:4222)
+      - NATS_HOST=host.docker.internal
+      - NATS_PORT=4222
+      - EARSHOT_BEACON_JSONL=/var/lib/earshot/beacons.jsonl
+      - MEMO_PAD_ROSTER_DIR=/app/pad-roster
+      - CLAIM_STATE_FILE=/var/lib/agent-pad/claims.json
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Install mc binary at start
+    entrypoint: >
+      sh -c "
+        /usr/local/bin/mc alias set delo http://delodrive:9000 $${S3_ACCESS_KEY} $${S3_SECRET_KEY} &&
+        exec python3 /app/upload_proxy.py
+      "
+    env_file:
+      - /home/delorenj/docker/stacks/websites/agent-pad/s3.env
+    networks:
+      - proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.agent-pad-upload.rule=(Host(`agents.delo.sh`) || Host(`agent-pad.delo.sh`)) && PathPrefix(`/upload/`)"
+      - "traefik.http.routers.agent-pad-upload.entrypoints=websecure"
+      - "traefik.http.routers.agent-pad-upload.tls.certresolver=letsencrypt"
+      - "traefik.http.services.agent-pad-upload.loadbalancer.server.port=8080"
+      - "traefik.docker.network=proxy"
+
+networks:
+  proxy:
+    external: true

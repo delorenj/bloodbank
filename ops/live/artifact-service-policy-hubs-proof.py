@@ -11,15 +11,17 @@ never printed (URLs are shown with the hub file name masked):
 Sequence, each over the real bus and real MinIO:
 
   P   a 2-file page, options.index true -> published; the reply carries `indexes` (both URLs, the
-      deterministic ones); the ANONYMOUS day and project hub bytes equal what the legacy
-      publish.py build_indexes() renders for the current `delo` listing (its upload_bytes is
-      patched to capture); both hubs are served text/html with the store's Cache-Control and list
-      the page; the fact is in Candystore.
+      deterministic ones); both ANONYMOUS hubs are served text/html with the store's Cache-Control
+      and list the page; the fact is in Candystore.
   E   a command holding a `.env` file -> rejected `credential_file`; the would-be URL is 404.
   K   a command whose notes.txt holds a PEM private-key header -> rejected `key_material`; 404.
 
 It prints ids, states and digests only: never a token, a body or a presigned URL.
-Needs nats-py and jsonschema (the mise python has them) and `mc` for the legacy listing.
+Needs nats-py and jsonschema (the mise python has them).
+
+Story 5.5 deleted the legacy `publish.py build_indexes()` and with it this proof's byte comparison against the
+legacy render (`legacy_render`). Story 1.5's evidence, `ops/live/evidence/artifact-service-1-5/`, holds that proof:
+the anonymous hub bytes were equal to the legacy render when it ran.
 """
 from __future__ import annotations
 
@@ -46,8 +48,6 @@ from artifact_service.contract import (  # noqa: E402
     project_artifact_manifest_sha256,
 )
 from core.validate import assert_contract, validate_envelope  # noqa: E402
-
-PUBLISH_PY = Path.home() / "code" / "skillex" / "all-skills" / "artifacts" / "scripts" / "publish.py"
 
 
 def _load(path: Path, name: str):
@@ -165,19 +165,6 @@ class Proof:
                 return reply
         return None
 
-    def legacy_render(self, day: str) -> tuple[bytes, bytes] | None:
-        """What publish.py build_indexes() would write for the current `delo` listing."""
-        if not PUBLISH_PY.exists():
-            print("  legacy publish.py is not on this machine")
-            return None
-        legacy = _load(PUBLISH_PY, "publish_legacy_for_hubs_proof")
-        captured: list[tuple[str, bytes]] = []
-        legacy.upload_bytes = lambda data, key, ctype: captured.append((key, data))
-        if self.token:
-            legacy.hub_token = lambda: self.token
-        legacy.build_indexes(SLUG, day)
-        return captured[0][1], captured[1][1]
-
     async def run(self) -> int:
         if not re.fullmatch(r"[0-9a-f]{12,64}", self.token):
             print("FAIL ARTIFACT_SERVICE_HUB_TOKEN is not set (run under op run)")
@@ -241,13 +228,6 @@ class Proof:
                 self.check(f"P: {label} hub Cache-Control no-cache, no-transform", "no-cache" in cache and "no-transform" in cache)
             self.check(f"P: day hub lists the page ({name})", f'href="{name}/index.html"'.encode() in day_body)
             self.check("P: project hub links today's day hub", f'href="{day}/{hub}"'.encode() in proj_body)
-
-            legacy = await asyncio.to_thread(self.legacy_render, day)
-            if legacy is not None:
-                print(f"  legacy day sha256={hashlib.sha256(legacy[0]).hexdigest()}")
-                print(f"  legacy project sha256={hashlib.sha256(legacy[1]).hexdigest()}")
-                self.check("P: day hub bytes == legacy build_indexes render", day_body == legacy[0])
-                self.check("P: project hub bytes == legacy build_indexes render", proj_body == legacy[1])
 
             event_ids = reply["data"].get("event_ids") or []
             self.check("P: reply carries event_ids[0] == idempotency_key", event_ids[:1] == [env_p["idempotency_key"]])

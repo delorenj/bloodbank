@@ -3,7 +3,7 @@
 
 Makes a 2 s generated clip and runs the skillex client exactly as an agent would:
 
-  ARTIFACTS_VIA_SERVICE=1 python3 <skill>/scripts/video.py clip.mp4 --name artifact-service-3-5-proof --project bloodbank
+  python3 <skill>/scripts/video.py clip.mp4 --name artifact-service-3-5-proof --project bloodbank
 
 against the live bloodbank-artifact-service on this machine (NATS, the artifact-staging bucket, R2
 and the Cloudflare purge are all the real ones). It asserts:
@@ -127,7 +127,7 @@ def main() -> int:
         evidence["clip_tag"] = tag = uuid.uuid4().hex
         make_clip(clip, tag)
         evidence["source_sha256"] = hashlib.sha256(clip.read_bytes()).hexdigest()
-        env = dict(os.environ, ARTIFACTS_VIA_SERVICE="1", ARTIFACTS_COMMAND_SPOOL=str(scratch / "spool"))
+        env = dict(os.environ, ARTIFACTS_COMMAND_SPOOL=str(scratch / "spool"))
         started = time.time()
         run = subprocess.run([sys.executable, str(video_py), str(clip), "--name", NAME, "--project", "bloodbank",
                               "--title", "artifact-service 3.5 proof"],

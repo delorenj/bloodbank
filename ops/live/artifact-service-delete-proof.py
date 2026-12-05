@@ -117,7 +117,7 @@ class Proof:
     # ------------------------------------------------------------------ plumbing
 
     def client(self, script: str, *argv: str, timeout: float = 1900) -> subprocess.CompletedProcess:
-        env = {**os.environ, "ARTIFACTS_VIA_SERVICE": "1", "ARTIFACTS_COMMAND_SPOOL": str(self.spool)}
+        env = {**os.environ, "ARTIFACTS_COMMAND_SPOOL": str(self.spool)}
         return subprocess.run([sys.executable, str(SCRIPTS / script), *argv], capture_output=True, text=True,
                               timeout=timeout, env=env, cwd=str(REPO))
 

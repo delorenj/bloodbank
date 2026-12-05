@@ -1,0 +1,15 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::projects/33god/a88a63b1-830a-5600-9475-23877bff0e0c/g33-ship-board/*"
+      ],
+      "Sid": "ShipBoardWrite"
+    }
+  ],
+  "Version": "2012-10-17"
+}

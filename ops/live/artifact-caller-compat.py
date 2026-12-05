@@ -9,7 +9,7 @@ receipts the artifact-service path prints, and the per-caller proof table is wri
 How it works. For each state in {published, duplicate, superseded, pending, failed, rejected} the harness installs the artifacts
 skill's `receipt_fixture.py` stand-in under a scratch HOME (it runs the real publish.py and replaces only the
 bus round trip; `pending` is real: a refused connect to an unreachable bus and a real spool entry under the
-scratch HOME) and runs each caller with HOME=<scratch> ARTIFACTS_VIA_SERVICE=1. A caller runs either as a whole
+scratch HOME) and runs each caller with HOME=<scratch>. A caller runs either as a whole
 entry point or as the exact block extracted from its CURRENT file by anchors (no parse code is copied here); a
 missing anchor is a row error and the harness exits 1. A row is `ok` when the caller reports the URL and
 succeeds for published, duplicate, superseded and pending, and takes its own failure path (no URL accepted) for
@@ -23,7 +23,7 @@ Callers (the tenth, starship install.sh, was found by the sweep):
 Writes ops/live/evidence/artifact-service-2-4/compat.json and compat.md (the table); exit 1 on any non-ok row.
 --only runs a subset, prints the summary and writes no evidence (exit 1 when no caller matches).
 
---live runs three callers once against the live service with the real HOME and ARTIFACTS_VIA_SERVICE=1:
+--live runs three callers once against the live service with the real HOME:
 atlas hubs --publish, the factory-forge publish block on a copy of a past run's showcase, and `waybill publish`
 of the last traffic waybill. It records state, command_id, URL and an anonymous GET status per receipt in
 live.json, then runs `bus.py --pending`. Run it from a checkout whose artifact-service unit runs the epic 2
@@ -82,7 +82,7 @@ def base_env(home: Path, **extra) -> dict:
     env = {k: v for k, v in os.environ.items()
            if k not in ("XDG_STATE_HOME", "ARTIFACTS_COMMAND_SPOOL", "ARTIFACTS_BUS_SPOOL", "ARTIFACTS_BUS",
                         "WAYBILL_PUBLISH_SCRIPT", "HOLOCENE_PUBLISH_PY")}
-    env.update(HOME=str(home), ARTIFACTS_VIA_SERVICE="1", PYTHONDONTWRITEBYTECODE="1")
+    env.update(HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
     env.update(extra)
     return env
 
@@ -548,7 +548,6 @@ def live() -> bool:
     with tempfile.TemporaryDirectory(prefix="artifact-caller-live-") as tmp:
         root = Path(tmp)
         env = {k: v for k, v in os.environ.items() if k not in ("ARTIFACTS_BUS", "XDG_STATE_HOME")}
-        env["ARTIFACTS_VIA_SERVICE"] = "1"
 
         def record(name: str, proc, spy: SpyPublish, url: str, rc: int):
             receipt = spy.receipt()

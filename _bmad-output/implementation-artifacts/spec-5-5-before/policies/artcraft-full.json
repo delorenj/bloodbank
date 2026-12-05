@@ -1,0 +1,19 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:*"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::artcraft-private/*",
+        "arn:aws:s3:::artcraft-public",
+        "arn:aws:s3:::artcraft-public/*",
+        "arn:aws:s3:::artcraft-gc",
+        "arn:aws:s3:::artcraft-gc/*",
+        "arn:aws:s3:::artcraft-private"
+      ]
+    }
+  ],
+  "Version": "2012-10-17"
+}

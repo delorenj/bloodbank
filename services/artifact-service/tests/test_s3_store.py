@@ -202,11 +202,9 @@ def test_put_writes_bytes_verbatim_with_headers():
     assert png["Body"] == b"\x89PNG\x00\xff"
 
 
-def test_cache_control_matches_publish_py():
-    publish = ROOT.parents[1].parent / "skillex" / "all-skills" / "artifacts" / "scripts" / "publish.py"
-    if not publish.exists():
-        pytest.skip("publish.py not present")
-    assert f'CACHE_CONTROL = "{CACHE_CONTROL}"' in publish.read_text()
+def test_cache_control_is_the_published_literal():
+    """publish.py's CACHE_CONTROL copy was deleted in story 5.5; the service's constant is the only one."""
+    assert CACHE_CONTROL == "no-cache, no-transform"
 
 
 def test_list_follows_every_page():

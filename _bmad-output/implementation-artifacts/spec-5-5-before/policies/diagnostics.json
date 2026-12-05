@@ -1,0 +1,21 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "admin:OBDInfo",
+        "admin:BandwidthMonitor",
+        "admin:Prometheus",
+        "admin:Profiling",
+        "admin:ServerTrace",
+        "admin:ConsoleLog",
+        "admin:ServerInfo",
+        "admin:TopLocksInfo"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::*"
+      ]
+    }
+  ],
+  "Version": "2012-10-17"
+}

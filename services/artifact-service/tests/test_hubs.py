@@ -1,10 +1,8 @@
-"""Hub pages: byte-identical to publish.py build_indexes() for the same listing."""
+"""Hub pages: the canonical renderer, output pinned by the golden fixtures under tests/fixtures/hubs (they matched the legacy render until 5.5 deleted it)."""
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
-import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,27 +12,13 @@ import pytest
 from artifact_service import hubs
 from artifact_service.fake_storage import MemoryStore
 from artifact_service.hubs import HubConfigError, StoreHubs, mc_time, render_day, render_project
-from conftest import PUBLIC, T0, make_command, view_of
+from conftest import PUBLIC, make_command, view_of
 
 FIXTURES = Path(__file__).parent / "fixtures" / "hubs"
-PUBLISH_PY = Path.home() / "code" / "skillex" / "all-skills" / "artifacts" / "scripts" / "publish.py"
 TOKEN = "0123456789abcdef"
 HUB = f"index-{TOKEN}.html"
 EST = timezone(timedelta(hours=-5))
 
-
-def load_publish():
-    spec = importlib.util.spec_from_file_location("publish_legacy_for_hubs", PUBLISH_PY)
-    sys.path.insert(0, str(PUBLISH_PY.parent))
-    try:
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(PUBLISH_PY.parent))
-    return module
-
-
-needs_publish = pytest.mark.skipif(not PUBLISH_PY.exists(), reason="legacy publish.py is not on this machine")
 
 
 # ---------------------------------------------------------------- mc_time
@@ -97,23 +81,13 @@ def test_the_day_page_rows_sort_newest_first_with_stable_ties_and_escape_names()
     assert '<a href="café/index.htm">' in text  # .htm entry when there is no index.html
 
 
-@needs_publish
-def test_page_template_equals_publish_py():
-    assert hubs.PAGE == load_publish().PAGE
-
-
-@needs_publish
-def test_render_equals_publish_py_build_indexes_for_the_fixture_listings():
-    legacy = load_publish()
-    puts = []
+def test_render_equals_the_golden_pages_for_the_fixture_listings():
+    """The hub bytes are pinned by golden files. They were byte-identical to the legacy publish.py build_indexes()
+    render when that code existed (story 1.5); story 5.5 deleted it, so the service's renderer is the only copy and
+    these files are what keeps its output from drifting."""
     day_rows, project_rows = listing("listing_day.json"), listing("listing_project.json")
-    legacy.listing = lambda prefix: day_rows if prefix == "demo/2026-12-04/" else project_rows
-    legacy.hub_token = lambda: TOKEN
-    legacy.upload_bytes = lambda data, key, ctype: puts.append((key, data, ctype))
-    urls = legacy.build_indexes("demo", "2026-12-04")
-    assert puts[0][1] == render_day("demo", "2026-12-04", HUB, day_rows)
-    assert puts[1][1] == render_project("demo", HUB, project_rows)
-    assert urls == (f"{PUBLIC}/projects/demo/2026-12-04/{HUB}", f"{PUBLIC}/projects/demo/{HUB}")
+    assert render_day("demo", "2026-12-04", HUB, day_rows) == (FIXTURES / "golden_day.html").read_bytes()
+    assert render_project("demo", HUB, project_rows) == (FIXTURES / "golden_project.html").read_bytes()
 
 
 # ---------------------------------------------------------------- StoreHubs
@@ -197,28 +171,16 @@ def test_a_malformed_or_missing_token_is_a_config_error_that_never_prints_the_va
     assert TOKEN not in repr(StoreHubs(MemoryStore(), TOKEN, PUBLIC))
 
 
-@needs_publish
-def test_store_hubs_output_equals_publish_py_for_the_same_objects():
-    """The service's StoreHubs and legacy build_indexes() write the same bytes for one store."""
-    legacy = load_publish()
+def test_store_hubs_urls_and_bytes_for_one_store():
+    """StoreHubs writes the day and project hub under the token name and returns their public URLs."""
     store = store_with_artifacts()
-
-    def mc_listing(prefix):
-        rows = []
-        for key, moment in store.list_objects("minio-projects", prefix):
-            rows.append({"key": key[len(prefix):], "lastModified": mc_time(moment, EST)})
-        return rows
-
-    puts = []
-    legacy.listing = mc_listing
-    legacy.hub_token = lambda: TOKEN
-    legacy.upload_bytes = lambda data, key, ctype: puts.append((key, data))
-    legacy_urls = legacy.build_indexes("demo", "2026-12-04")
-
     result = StoreHubs(store, TOKEN, PUBLIC, tz=EST).rewrite(view())
-    assert (result["date_index_url"], result["project_index_url"]) == legacy_urls
-    assert store.get("minio-projects", puts[0][0]) == puts[0][1]
-    assert store.get("minio-projects", puts[1][0]) == puts[1][1]
+    assert (result["date_index_url"], result["project_index_url"]) == (
+        f"{PUBLIC}/projects/demo/2026-12-04/{HUB}", f"{PUBLIC}/projects/demo/{HUB}")
+    day = store.get("minio-projects", f"demo/2026-12-04/{HUB}")
+    project = store.get("minio-projects", f"demo/{HUB}")
+    assert day.startswith(b"<!doctype html>") and project.startswith(b"<!doctype html>")
+    assert b'href="' in day and b'href="2026-12-04/' + HUB.encode() in project
 
 
 # ---------------------------------------------------------------- through the pipeline

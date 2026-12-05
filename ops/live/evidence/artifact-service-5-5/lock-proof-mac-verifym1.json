@@ -1,0 +1,298 @@
+{
+  "tag": "verifym1",
+  "host": "mac",
+  "remote_head": "26fddff2035f",
+  "local_head": "26fddff2035f",
+  "mac": {
+    "publish": {
+      "name": "lock-proof-verifym1",
+      "published": true,
+      "state": "published",
+      "day": "2026-12-05",
+      "command_id": "9ae373e2-b6f3-4cbf-9ff3-6d748a3be4c7",
+      "data_bytes": 731500
+    },
+    "locked": {
+      "aliases": {
+        "artifacts": {
+          "put projects": "AccessDenied",
+          "put share": "AccessDenied",
+          "put artifact-private": "AccessDenied",
+          "rm projects object": "AccessDenied"
+        },
+        "delo": {
+          "put projects": "AccessDenied",
+          "put share": "AccessDenied",
+          "put artifact-private": "AccessDenied",
+          "rm projects object": "AccessDenied"
+        }
+      },
+      "config_aliases": [
+        {
+          "file": "config.json",
+          "alias": "artifacts",
+          "url": "https://s3.delo.sh",
+          "key6": "artifa"
+        },
+        {
+          "file": "config.json",
+          "alias": "artifacts-video",
+          "url": "https://f68a196c5c84014bb85f8ab97b386994.r2.cloudflarestorage.com",
+          "key6": "7ba11d"
+        },
+        {
+          "file": "config.json",
+          "alias": "delo",
+          "url": "https://s3.delo.sh",
+          "key6": "agent-"
+        },
+        {
+          "file": "config.json",
+          "alias": "gcs",
+          "url": "https://storage.googleapis.com",
+          "key6": "YOUR-A"
+        },
+        {
+          "file": "config.json",
+          "alias": "local",
+          "url": "http://localhost:9000",
+          "key6": ""
+        },
+        {
+          "file": "config.json",
+          "alias": "play",
+          "url": "https://play.min.io",
+          "key6": "Q3AM3U"
+        },
+        {
+          "file": "config.json",
+          "alias": "s3",
+          "url": "https://s3.amazonaws.com",
+          "key6": "YOUR-A"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "artifacts",
+          "url": "https://s3.delo.sh",
+          "key6": "artifa"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "artifacts-video",
+          "url": "https://f68a196c5c84014bb85f8ab97b386994.r2.cloudflarestorage.com",
+          "key6": "7ba11d"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "delo",
+          "url": "https://s3.delo.sh",
+          "key6": "agent-"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "gcs",
+          "url": "https://storage.googleapis.com",
+          "key6": "YOUR-A"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "local",
+          "url": "http://localhost:9000",
+          "key6": ""
+        },
+        {
+          "file": "config.json.old",
+          "alias": "play",
+          "url": "https://play.min.io",
+          "key6": "Q3AM3U"
+        },
+        {
+          "file": "config.json.old",
+          "alias": "s3",
+          "url": "https://s3.amazonaws.com",
+          "key6": "YOUR-A"
+        }
+      ]
+    },
+    "others": {
+      "recordings": true,
+      "holocene-auto": true,
+      "earshot": true,
+      "daily-reports": true,
+      "builds": true
+    }
+  },
+  "checks": [
+    {
+      "name": "remote git pull --ff-only",
+      "ok": true,
+      "detail": "Already up to date."
+    },
+    {
+      "name": "remote all-skills HEAD equals local HEAD (mac)",
+      "ok": true,
+      "detail": "remote 26fddff2035f local 26fddff2035f"
+    },
+    {
+      "name": "V mac: --version holds both LOCK_CONTRACTS, path service, alias artifacts",
+      "ok": true,
+      "detail": "publish.py contract bloodbank.project.artifact.create.v1 bloodbank.project.artifact.delete.v1; path service; alias artifacts"
+    },
+    {
+      "name": "P mac: the test tree holds a >600 KiB file",
+      "ok": true,
+      "detail": "731500 bytes"
+    },
+    {
+      "name": "P mac: a staged publish through the command is published, the retired env switches ignored",
+      "ok": true,
+      "detail": "exit=0 state=published stderr="
+    },
+    {
+      "name": "P mac: the URL answers 200 with the source sha256",
+      "ok": true,
+      "detail": "http 200"
+    },
+    {
+      "name": "P mac: the large file answers 200 with the source sha256",
+      "ok": true,
+      "detail": "http 200 731500 bytes"
+    },
+    {
+      "name": "L mac: `deloroot` is not an alias",
+      "ok": true,
+      "detail": "7 aliases"
+    },
+    {
+      "name": "L mac: the machine has `delo` and `artifacts` MinIO aliases",
+      "ok": true,
+      "detail": "artifacts, delo"
+    },
+    {
+      "name": "L mac: `artifacts` put into projects is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L mac: `artifacts` put into share is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L mac: `artifacts` put into artifact-private is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L mac: `artifacts` rm of the published projects object is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L mac: `delo` put into projects is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L mac: `delo` put into share is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L mac: `delo` put into artifact-private is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L mac: `delo` rm of the published projects object is refused",
+      "ok": true,
+      "detail": "AccessDenied"
+    },
+    {
+      "name": "L mac: the object is still served after every refused rm",
+      "ok": true,
+      "detail": "http 200"
+    },
+    {
+      "name": "L mac: config.json and config.json.old were read",
+      "ok": true,
+      "detail": "14 alias rows"
+    },
+    {
+      "name": "L mac: no alias in config.json or config.json.old carries `delorenj` or one of its service accounts",
+      "ok": true,
+      "detail": "7 root keys checked"
+    },
+    {
+      "name": "L mac: publish.py --delete answers deleted",
+      "ok": true,
+      "detail": "exit=0 state=deleted objects=2"
+    },
+    {
+      "name": "L mac: the URL answers 404 afterwards",
+      "ok": true,
+      "detail": "http 404"
+    },
+    {
+      "name": "O mac: `delo` makes a throwaway bucket",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O mac: put into it",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O mac: get from it returns the same bytes",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O mac: remove from it",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O mac: the throwaway bucket is removed",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O mac: `delo` lists recordings",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O mac: `delo` lists holocene-auto",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O mac: `delo` lists earshot",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O mac: `delo` lists daily-reports",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "O mac: `delo` lists builds",
+      "ok": true,
+      "detail": "exit 0"
+    }
+  ],
+  "transcript": [
+    "mac alias=artifacts key=artifa put projects: AccessDenied",
+    "mac alias=artifacts key=artifa put share: AccessDenied",
+    "mac alias=artifacts key=artifa put artifact-private: AccessDenied",
+    "mac alias=artifacts rm projects/bloodbank/2026-12-05/lock-proof-verifym1/...: AccessDenied",
+    "mac alias=delo key=agent- put projects: AccessDenied",
+    "mac alias=delo key=agent- put share: AccessDenied",
+    "mac alias=delo key=agent- put artifact-private: AccessDenied",
+    "mac alias=delo rm projects/bloodbank/2026-12-05/lock-proof-verifym1/...: AccessDenied"
+  ],
+  "ok": true
+}

@@ -4,7 +4,7 @@ epic 3 (video and galleries stage through the same bus.py client).
 
 Default mode drives the real client: it builds a folder over 5 MiB in a temp dir (index.html, a few
 random binaries, one small data file; the bytes are new every run), runs
-``ARTIFACTS_VIA_SERVICE=1 publish.py`` against it with a temp ``ARTIFACTS_COMMAND_SPOOL`` and expects
+``publish.py`` against it with a temp ``ARTIFACTS_COMMAND_SPOOL`` and expects
 
   * exit 0, receipt ``state: published`` with ``staged >= 1`` and the entry URL as the last stdout line,
   * every file's anonymous https sha256 equal to the source file's,
@@ -64,7 +64,7 @@ def anonymous_get(url: str) -> tuple[int, bytes]:
 
 
 def run_publish(folder: Path, spool: Path, name: str, timeout: float) -> tuple[int, dict, str, str]:
-    env = {**os.environ, "ARTIFACTS_VIA_SERVICE": "1", "ARTIFACTS_COMMAND_SPOOL": str(spool),
+    env = {**os.environ, "ARTIFACTS_COMMAND_SPOOL": str(spool),
            "ARTIFACTS_BUS_SPOOL": str(spool.parent / "bus-spool")}
     proc = subprocess.run([sys.executable, str(PUBLISH), str(folder), "--name", name, "--project", "bloodbank"],
                           capture_output=True, text=True, env=env, timeout=timeout)
