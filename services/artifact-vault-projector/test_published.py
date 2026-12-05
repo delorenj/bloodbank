@@ -401,8 +401,6 @@ class HoldTests(PublishedBase):
 
     def test_unsafe_paths_and_names_deadletter_with_nothing_written(self):
         cases = {
-            "dotfile": ({"index.html": b"a", ".env": b"b"}, "probe-page"),
-            "hidden dir": ({"index.html": b"a", ".git/config": b"b"}, "probe-page"),
             "dot segment": ({"index.html": b"a", "a/./b.txt": b"b"}, "probe-page"),
             "empty segment": ({"index.html": b"a", "a//b.txt": b"b"}, "probe-page"),
             "newline in a file name": ({"index.html": b"a", "a\nb.txt": b"b"}, "probe-page"),
@@ -413,7 +411,6 @@ class HoldTests(PublishedBase):
             "hidden name": ({"index.html": b"a"}, ".probe"),
             "dotdot name": ({"index.html": b"a"}, ".."),
             "name with a slash": ({"index.html": b"a"}, "a/b"),
-            "segment over 200 chars": ({"index.html": b"a", "x" * 201 + ".txt": b"b"}, "probe-page"),
         }
         for label, (files, name) in cases.items():
             with self.subTest(label):
@@ -427,6 +424,40 @@ class HoldTests(PublishedBase):
                 self.assertEqual(hold["kind"], "unsafe-path", hold)
                 self.assertEqual(fetcher.calls, [])
                 self.assertEqual(self.tree(), [])
+
+    def test_hidden_and_overlong_files_are_skipped_one_by_one_not_the_whole_fact(self):
+        # `.memlog.md` and `.source.yaml` dead-lettered whole facts (no files, no note) until 2026-12-05.
+        cases = {
+            "dotfile": {"index.html": b"a", ".memlog.md": b"b"},
+            "hidden dir": {"index.html": b"a", ".git/config": b"b"},
+            "nested hidden": {"index.html": b"a", "docs/.source.yaml": b"b"},
+            "over 200 bytes": {"index.html": b"a", "x" * 201 + ".txt": b"b"},
+        }
+        for label, files in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                fact = make_fact(files)
+                fetcher = FakeFetcher(fact, files)
+                proj = self.projector(fetcher)
+                result = proj.handle(fact)
+                self.assertEqual(result["kind"], "projected", result)
+                self.assertEqual((self.folder / "index.html").read_bytes(), b"a")
+                self.assertEqual(proj.state.holds(), [])
+                kept = sorted(p.relative_to(self.folder).as_posix() for p in self.folder.rglob("*") if p.is_file())
+                self.assertEqual(kept, ["index.html"])
+                note = (self.folder.parent / "probe-page.md").read_text()
+                self.assertIn("Not copied", note)
+                self.assertEqual(len(fetcher.calls), 1)  # only what the vault holds is fetched
+
+    def test_a_fact_of_only_hidden_files_still_gets_its_note(self):
+        files = {".memlog.md": b"b", ".source.yaml": b"c"}
+        fact = make_fact(files)
+        proj = self.projector(FakeFetcher(fact, files))
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "projected", result)
+        self.assertTrue((self.folder.parent / "probe-page.md").exists())
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(proj.state.holds(), [])
 
     def test_unsafe_segment_rule_directly(self):
         # `..` and NUL are already refused by the contract validator; the rule must not depend on that.
@@ -634,7 +665,7 @@ class PointerNoteTests(PublishedBase):
         self.folder.parent.mkdir(parents=True)
         self.folder.write_bytes(b"a created-input file")  # a file where the folder goes
         self.assertEqual(proj.handle(fact)["kind"], "projected")
-        sibling = f"probe-page-{fact['data']['artifact']['manifest_sha256'][:8]}"
+        sibling = f"probe-page-{fact['data']['artifact']['artifact_id'].replace('-', '')[:8]}"
         text = (self.folder.parent / "probe-page.md").read_text()
         self.assertIn(f'vault_folder: "{sibling}"', text)
         self.assertEqual(self.rows(proj)[0]["vault_path"], str(self.folder.parent / sibling))
@@ -882,6 +913,98 @@ class PointerNoteTests(PublishedBase):
                 self.assertNotIn("- Link: <", lines[0])
 
 
+class OwnershipTests(PublishedBase):
+    """DW-33 and the republish gate finding: the sink records (vault_path, sha) of every file it
+    writes, replaces an untouched one in place, drops what the new manifest dropped, and keeps a
+    -<sha8> sibling only for a file a human edited. Two artifacts never share a folder."""
+
+    NEW = b"<h1>new bytes</h1>"
+
+    def _republish(self, proj, fetcher, files, **kw):
+        second = make_fact(files, **kw)
+        for path, blob in files.items():
+            fetcher.put(second, path, blob)
+        return second, proj.handle(second)
+
+    def test_republish_replaces_untouched_files_in_place(self):
+        first = make_fact(PAGE)
+        fetcher = FakeFetcher(first, PAGE)
+        proj = self.projector(fetcher)
+        self.assertEqual(proj.handle(first)["kind"], "projected")
+        second, result = self._republish(proj, fetcher, {**PAGE, "index.html": self.NEW})
+        self.assertEqual(result["kind"], "projected", result)
+        self.assertEqual(result["write"], "written")
+        self.assertEqual((self.folder / "index.html").read_bytes(), self.NEW)
+        self.assertEqual(self.tree(self.folder.parent), sorted(
+            ["probe-page.md", "probe-page/assets/style.css", "probe-page/index.html"]))  # no -<sha8> sibling
+
+    def test_republish_removes_files_the_new_manifest_dropped(self):
+        first = make_fact(PAGE)
+        fetcher = FakeFetcher(first, PAGE)
+        proj = self.projector(fetcher)
+        self.assertEqual(proj.handle(first)["kind"], "projected")
+        _, result = self._republish(proj, fetcher, {"index.html": self.NEW})
+        self.assertEqual(result["kind"], "projected", result)
+        self.assertEqual(self.tree(self.folder), ["index.html"])
+        self.assertFalse((self.folder / "assets").exists())  # the emptied directory goes too
+
+    def test_a_hand_edited_file_is_kept_and_the_new_bytes_take_a_sibling(self):
+        first = make_fact(PAGE)
+        fetcher = FakeFetcher(first, PAGE)
+        proj = self.projector(fetcher)
+        self.assertEqual(proj.handle(first)["kind"], "projected")
+        (self.folder / "index.html").write_bytes(b"my own words")
+        _, result = self._republish(proj, fetcher, {**PAGE, "index.html": self.NEW})
+        self.assertEqual(result["kind"], "projected", result)
+        self.assertEqual((self.folder / "index.html").read_bytes(), b"my own words")
+        self.assertEqual((self.folder / f"index-{sha(self.NEW)[:8]}.html").read_bytes(), self.NEW)
+
+    def test_a_hand_edited_dropped_file_is_never_deleted(self):
+        first = make_fact(PAGE)
+        fetcher = FakeFetcher(first, PAGE)
+        proj = self.projector(fetcher)
+        self.assertEqual(proj.handle(first)["kind"], "projected")
+        (self.folder / "assets" / "style.css").write_bytes(b"mine")
+        self._republish(proj, fetcher, {"index.html": PAGE["index.html"]})
+        self.assertEqual((self.folder / "assets" / "style.css").read_bytes(), b"mine")
+
+    def test_the_obsidian_plugin_frontmatter_is_not_an_edit(self):
+        # The plugin prepends `pipeline-status: new` to every new .md: that must neither fork a
+        # -<sha8> sibling on replay nor block a real republish.
+        files = {"index.html": b"<h1>a</h1>", "notes.md": b"# notes\n"}
+        first = make_fact(files)
+        fetcher = FakeFetcher(first, files)
+        proj = self.projector(fetcher)
+        self.assertEqual(proj.handle(first)["kind"], "projected")
+        md = self.folder / "notes.md"
+        md.write_bytes(b"---\npipeline-status: new\n---\n" + files["notes.md"])
+        proj.state._db.execute("DELETE FROM projections")  # crash/replay: the same fact lands again
+        proj.state._db.commit()
+        self.assertEqual(proj.handle(first)["kind"], "projected")
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["index.html", "notes.md"])
+        newer = {**files, "notes.md": b"# notes v2\n"}
+        _, result = self._republish(proj, fetcher, newer)
+        self.assertEqual(result["kind"], "projected", result)
+        self.assertEqual(md.read_bytes(), b"# notes v2\n")
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["index.html", "notes.md"])
+
+    def test_a_second_artifact_of_the_same_name_gets_its_own_folder(self):
+        first = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(first, PAGE))
+        self.assertEqual(proj.handle(first)["kind"], "projected")
+        other = make_fact({"index.html": b"<h1>another</h1>"}, slug="elsewhere")  # a different project, same name+day
+        fetcher = FakeFetcher(other, {"index.html": b"<h1>another</h1>"})
+        proj.fetcher = fetcher
+        proj.writer.mapping["elsewhere"] = "Projects/Bloodbank"  # two slugs, one vault folder
+        result = proj.handle(other)
+        self.assertEqual(result["kind"], "projected", result)
+        token = other["data"]["artifact"]["artifact_id"].replace("-", "")[:8]
+        sibling = self.folder.with_name(f"probe-page-{token}")
+        self.assertEqual((sibling / "index.html").read_bytes(), b"<h1>another</h1>")
+        self.assertEqual((self.folder / "index.html").read_bytes(), PAGE["index.html"])  # the first one is untouched
+        self.assertEqual(len(proj.state.folder_owners(str(self.folder))), 1)
+
+
 class ShareLeakTests(PublishedBase):
     """No share token, share URL or share_token_sha256 in the vault, logs, results or hold/projection rows."""
 
@@ -946,7 +1069,7 @@ class TwoInputTests(PublishedBase):
         self.assertEqual(outcome, "written")
         result = proj.handle(fact)
         self.assertEqual(result["kind"], "projected", result)
-        sibling = self.folder.with_name(f"probe-page-{fact['data']['artifact']['manifest_sha256'][:8]}")
+        sibling = self.folder.with_name(f"probe-page-{fact['data']['artifact']['artifact_id'].replace('-', '')[:8]}")
         self.assertEqual(path.read_bytes(), b"a created-input file")  # untouched
         self.assertEqual((sibling / "index.html").read_bytes(), PAGE["index.html"])
         self.assertEqual((sibling / "assets" / "style.css").read_bytes(), PAGE["assets/style.css"])

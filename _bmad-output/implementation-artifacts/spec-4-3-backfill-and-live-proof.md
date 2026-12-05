@@ -265,3 +265,10 @@ Confirmed 2026-12-05: the external actions this story owed were carried out.
 - Run `python3 ops/live/artifact-parity.py --legs vault --json --no-metrics --no-state` from ~/code/bloodbank-loop and confirm the vault leg reports `missing: 0`.
 
 _Appended by the bmad-loop orchestrator (`bmad-loop confirm`, #335): a human confirmed these external actions out of band, and the story was advanced from `awaiting-operator` to `done`._
+
+## Epic 4 gate amendments (2026-12-05)
+
+- The 7 hidden-path acknowledgments in `ops/live/parity-acknowledged.json` are removed: those facts now project (`--hold-retry`).
+- The parity `vault` leg measures the published input only; the new `vault_created` leg keeps the CREATED input measured until story 5.2 (68 misses at the gate: 63 phonograph holds, now landed, and 5 no_trace conversation_reply_delivered events).
+- `ops/live/evidence/artifact-service-4-3/07-live-publish.txt` had an unredacted hub token; redacted, with a leak test. Rotation is DW-36.
+- The shared checkout was 2 commits behind at the gate; `ops/bmad-loop-landed.sh` must run after operator commits (`bmad-loop confirm`) too, not only after an epic lands.

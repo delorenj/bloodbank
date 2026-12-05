@@ -1819,7 +1819,9 @@ class ProjectorTests(unittest.TestCase):
             decided.append(slug)
             if slug == "bb":
                 return self._decision("bb", "create", "Projects/Bloodbank")
-            return self._decision(slug, "hold", None)
+            held = self._decision(slug, "hold", None)
+            held.jev = {"error": "Jev unreachable"}  # a transient hold: no default landing, the cooldown applies
+            return held
 
         rt = projector_main.Runtime(proj, resolve_mode="auto")
 

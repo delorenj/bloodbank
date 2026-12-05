@@ -14,8 +14,8 @@ $ publish.py /tmp/p43/page --name proof-4-3-live --project bb   (projector runni
   "event_ids": [
     "a3e7c46c-077f-5af9-90fb-a2b68f9a4ffd"
   ],
-  "date_index_url": "https://s3.delo.sh/projects/bb/2026-12-05/index-774cd3e2dfa5c177.html",
-  "project_index_url": "https://s3.delo.sh/projects/bb/index-774cd3e2dfa5c177.html"
+  "date_index_url": "https://s3.delo.sh/projects/bb/2026-12-05/index-<hub-token>.html",
+  "project_index_url": "https://s3.delo.sh/projects/bb/index-<hub-token>.html"
 }
 https://s3.delo.sh/projects/bb/2026-12-05/proof-4-3-live/index.html
 publish call returned after 0.2 s; folder and note present 0.7 s after the publish call started (limit 60 s)

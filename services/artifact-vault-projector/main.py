@@ -19,9 +19,17 @@ one state DB and one VaultWriter:
              allowlist of fact fields: no share token or share URL, ever.
              A sha/length mismatch or a gone object is a durable
              `fetch-mismatch` hold; a transient failure naks; an unsafe path
-             segment is an `unsafe-path` deadletter. When a file and a folder
+             segment (or a control character) is an `unsafe-path` deadletter.
+             A HIDDEN file (leading `.`: `.memlog.md`) or an over-long name is
+             skipped on its own: the rest of the fact and its note land, and
+             the note names what stayed at the link. When a file and a folder
              of one name meet across the two inputs, the later writer takes
-             the deterministic `-<sha8>` sibling.
+             the deterministic `-<sha8>` sibling. A second artifact with the
+             same name on the same day gets a `<name>-<id8>` sibling folder.
+             A republish replaces the files this sink wrote in place (the
+             state records each file's sha256) when nobody touched them, drops
+             files the new manifest dropped, and keeps a `-<sha8>` sibling
+             only for a file a human edited.
 
 Created input: it validates the FULL canonical schema +
 invariants before any write, reads the bytes from the sidecar's
@@ -36,8 +44,11 @@ Safety contract (every point is tested):
     invariants (core.validate.validate_envelope) BEFORE any store read or
     file write; they are dead-lettered (durable row + explicit CLI), not
     acked-and-lost and not retried forever.
-  - Unmapped slugs are durable holds with an explicit resolve CLI. They are
-    never acked-and-lost and never guessed into a shadow directory.
+  - Unmapped slugs are durable holds. The resolver maps one to its folder
+    (an exact folder-name match first, then evidence + Jev); one it cannot
+    place lands in `<$default or Inbox/Artifacts>/<slug>` (recorded as a
+    resolution; `--move-folder` carries it later). Never a guessed shadow
+    directory under Projects/.
   - A mapped project dir that does not exist (vault reorganised) is a
     durable `missing-target` hold, never recreated: the projector only
     creates date folders below an existing project dir. Restore the dir or
@@ -72,7 +83,12 @@ Usage:
   python3 main.py --hold-resolve-map <slug> <vault-dir>
       # record an explicit mapping for a held unmapped slug (writes the
       # mapping file) and project the slug's held envelopes
-  python3 main.py --hold-retry  # re-project missing-target holds whose dir is back
+  python3 main.py --hold-retry  # re-project held facts whose cause is gone (dir back,
+                                # object republished, unsafe-path under the current rules)
+  python3 main.py --move-folder SRC DST [--no-remap] [--no-relink]
+      # move/merge a vault folder, remap its slugs (--no-remap: this batch only)
+  # --hold-resolve-map, --resolve --apply and --hold-retry spend the same
+  # --max-files/--max-bytes/--rate budget as --backfill; the rest stays held.
   python3 main.py --backfill    # dry run: counts of the recorded published facts
                                 # that never reached the vault; writes nothing
   python3 main.py --backfill --apply [--max-files N] [--max-bytes N] [--rate F]
@@ -205,9 +221,29 @@ CREATE TABLE IF NOT EXISTS resolutions (
     decision_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_resolutions_slug ON resolutions(slug, decided_at);
+-- Every file the published input wrote, with the bytes it wrote there: the
+-- sink's own copy is told apart from a hand edit, so a republish replaces an
+-- untouched file in place and removes the files the new manifest dropped,
+-- while an edited file is never touched.
+CREATE TABLE IF NOT EXISTS vault_files (
+    vault_path TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    rel TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    written_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vault_files_folder ON vault_files(folder, artifact_id);
 """
 
 RESOLVABLE_HOLDS = ("unmapped", "missing-target")
+# Where an unmapped slug lands when nothing better is found (the resolver held it, or Jev held it
+# again with unchanged evidence): <DEFAULT_LANDING>/<slug>, recorded as a resolution (decider
+# `default`) that `--move-folder` can carry later. A mapping file key `$default` overrides it.
+DEFAULT_LANDING = "Inbox/Artifacts"
+# The vault editor (an Obsidian plugin) adds this key to every new note's frontmatter within
+# seconds; a note that differs from the sink's bytes only by it is still the sink's own copy.
+_EDITOR_FRONTMATTER_KEYS = ("pipeline-status:",)
 
 _SLUG_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()+,@^-]*$")
@@ -217,6 +253,59 @@ _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 def _env(name: str, default: str) -> str:
     return os.environ.get(name, default)
+
+
+def strip_editor_frontmatter(data: bytes) -> bytes | None:
+    """data without the vault editor's frontmatter additions (`pipeline-status:` lines, and the
+    whole block when that was all it held), or None when there are none."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not text.startswith("---\n"):
+        return None
+    end = text.find("\n---\n", 3)
+    if end < 0:
+        return None
+    lines = text[4:end].split("\n") if end > 4 else []
+    kept = [line for line in lines if not line.startswith(_EDITOR_FRONTMATTER_KEYS)]
+    if len(kept) == len(lines):
+        return None
+    rest = text[end + 5:]
+    if not kept:
+        return rest.encode("utf-8")
+    return ("---\n" + "\n".join(kept) + "\n---\n" + rest).encode("utf-8")
+
+
+def untouched_since_written(existing: bytes, written_sha: str, name: str) -> bool:
+    """True when the file still holds the bytes the sink wrote (a markdown file may also carry
+    the vault editor's own frontmatter key): nobody edited it, so the sink may replace it."""
+    if sha256_bytes(existing) == written_sha:
+        return True
+    if name.lower().endswith(".md"):
+        stripped = strip_editor_frontmatter(existing)
+        return stripped is not None and sha256_bytes(stripped) == written_sha
+    return False
+
+
+def _safe_vault_rel(target: str) -> bool:
+    parts = Path(target).parts
+    return bool(target) and not target.startswith(("/", "\\")) and ".." not in parts and not any(
+        p.startswith(".") for p in parts)
+
+
+def load_default_landing(path: str | None) -> str:
+    """The `$default` key of the mapping file (a vault-relative folder), else DEFAULT_LANDING."""
+    if not path:
+        return DEFAULT_LANDING
+    try:
+        raw = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return DEFAULT_LANDING
+    value = raw.get("$default") if isinstance(raw, dict) else None
+    if isinstance(value, str) and _safe_vault_rel(value.strip("/")):
+        return value.strip("/")
+    return DEFAULT_LANDING
 
 
 def _now() -> str:
@@ -348,6 +437,10 @@ def pointer_note(plan: "PublishedPlan", vault_folder: str | None) -> bytes:
         link_line,
         where,
     ]
+    if plan.skipped:
+        shown = ", ".join(f"`{_TITLE_COLLAPSE_RE.sub(' ', p)}`" for p in plan.skipped[:5])
+        more = f" and {len(plan.skipped) - 5} more" if len(plan.skipped) > 5 else ""
+        body.append(f"- Not copied (hidden or over-long names stay at the link): {shown}{more}")
     return ("\n".join(front) + "\n\n" + "\n".join(body) + "\n").encode("utf-8")
 
 
@@ -402,6 +495,7 @@ class PublishedPlan:
     host: str = ""
     entry_url: str | None = None
     pointer_reason: str | None = None  # set: pointer-only (note only, nothing fetched)
+    skipped: list[str] = field(default_factory=list)  # manifest paths not copied (hidden or over-long segment)
 
 
 @dataclass
@@ -727,11 +821,12 @@ class VaultWriter:
         sha: str,
         subst_from: int | None = None,
         subst_token: str | None = None,
+        owned_sha: str | None = None,
     ) -> tuple[str, Path]:
-        """Write data at path; never overwrite an existing file.
+        """Write data at path; never overwrite a file the sink does not own untouched.
 
         Returns (outcome, actual_path): outcome is 'written' | 'identical' |
-        'kept-new'. A conflicting existing entry (a file with different bytes,
+        'kept-new' | 'replaced' | 'edited'. A conflicting existing entry (a file with different bytes,
         or a DIRECTORY at the file's name) keeps its name; the new bytes go to
         a DETERMINISTIC content-addressed sibling `<stem>-<sha8><suffix>` —
         same content always lands at the same suffix, so a crash between file
@@ -739,6 +834,12 @@ class VaultWriter:
         regular file sitting where a directory is needed (component index >=
         subst_from) gets the deterministic sibling directory
         `<comp>-<subst_token[:8]>`. Refuses symlinks anywhere on the path.
+
+        owned_sha (the published input's record of what it last wrote at this path): when the
+        file still holds exactly those bytes (a markdown file may also carry the vault editor's
+        frontmatter key), nobody edited it, so it is replaced atomically ('replaced'); when the
+        incoming bytes ARE those bytes and the file differs, the edit is kept ('edited'). Any
+        other difference is a hand edit and takes the sibling as above.
         """
         rel = path.relative_to(self.root)
         components = rel.parts[:-1]
@@ -763,6 +864,16 @@ class VaultWriter:
                     raise MappingError(f"vault destination {final_name!r} refused: {exc}") from exc
             if not folder_in_the_way and existing is not None and sha256_bytes(existing) == sha:
                 return "identical", path
+            if not folder_in_the_way and existing is not None and owned_sha is not None:
+                if sha == owned_sha:
+                    # The sink wrote these very bytes here before and someone edited them since:
+                    # the edit wins, and the same bytes again are no new version (no sibling).
+                    return "edited", path
+                if untouched_since_written(existing, owned_sha, final_name) and self._replace_untouched(
+                    dir_fd, final_name, data, owned_sha
+                ):
+                    # The sink's own copy, untouched since: a republish replaces it in place.
+                    return "replaced", path
             if existing is not None:
                 # Deterministic content-addressed sibling; verify an existing
                 # sibling of the same name has OUR bytes (it always should).
@@ -824,6 +935,71 @@ class VaultWriter:
                     pass
         finally:
             os.close(dir_fd)
+
+    def _replace_untouched(self, dir_fd: int, name: str, data: bytes, owned_sha: str) -> bool:
+        """Atomically replace `name` (tmp + fsync + rename) only while it still holds the sink's
+        own untouched bytes; False (nothing replaced) when it changed in the meantime."""
+        tmp = f".tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=dir_fd)
+        try:
+            os.write(tfd, data)
+            os.fsync(tfd)
+        finally:
+            os.close(tfd)
+        try:
+            current = self._read_file_via_fd(dir_fd, name)
+            if current is None or not untouched_since_written(current, owned_sha, name):
+                return False
+            os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            _fsync_dir_by_fd(dir_fd)
+            return True
+        except OSError:
+            return False
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=dir_fd)
+            except OSError:
+                pass
+
+    def remove_if_untouched(self, path: Path, written_sha: str, *, keep: Path) -> str:
+        """Remove the file at path when it still holds the sink's own bytes ('removed'), then any
+        directory the removal emptied, up to but never including `keep`. 'edited' (someone changed
+        it: left alone) | 'gone' (nothing there, or not a regular file). Never follows a symlink."""
+        rel = path.relative_to(self.root)
+        keep_depth = len(keep.relative_to(self.root).parts)
+        try:
+            fds = [_open_dir_nofollow(str(self.root))]
+        except OSError:
+            return "gone"
+        try:
+            for comp in rel.parts[:-1]:
+                try:
+                    fds.append(_open_dir_nofollow(comp, fds[-1]))
+                except OSError:
+                    return "gone"
+            name = rel.parts[-1]
+            if not self._is_regular_entry(fds[-1], name):
+                return "gone"
+            try:
+                current = self._read_file_via_fd(fds[-1], name)
+            except (MappingError, OSError):
+                return "gone"
+            if current is None:
+                return "gone"
+            if not untouched_since_written(current, written_sha, name):
+                return "edited"
+            os.unlink(name, dir_fd=fds[-1])
+            _fsync_dir_by_fd(fds[-1])
+            # fds[i] is the directory rel.parts[i-1]; prune emptied ones below `keep`.
+            for i in range(len(fds) - 1, keep_depth, -1):
+                try:
+                    os.rmdir(rel.parts[i - 1], dir_fd=fds[i - 1])
+                except OSError:
+                    break
+            return "removed"
+        finally:
+            for fd in fds:
+                os.close(fd)
 
 
 class ProjectorState:
@@ -937,14 +1113,55 @@ class ProjectorState:
             )
 
     def rewrite_projection_paths(self, moves: dict[str, str]) -> int:
-        """Point projection rows at files an operator moved (vault_path is informational)."""
+        """Point projection rows (and the sink's owned-file rows) at files an operator moved."""
         n = 0
         with self._db:
             for old, new in moves.items():
                 n += self._db.execute(
                     "UPDATE projections SET vault_path = ? WHERE vault_path = ?", (new, old)
                 ).rowcount
+                row = self._db.execute("SELECT rel FROM vault_files WHERE vault_path = ?", (old,)).fetchone()
+                if row is not None:
+                    rel = row["rel"]
+                    folder = new[: -len(rel) - 1] if new.endswith("/" + rel) else str(Path(new).parent)
+                    self._db.execute(
+                        "UPDATE OR REPLACE vault_files SET vault_path = ?, folder = ? WHERE vault_path = ?",
+                        (new, folder, old),
+                    )
         return n
+
+    # ── the published input's own files ───────────────────────────────────
+
+    def owned_file(self, vault_path: str) -> dict[str, Any] | None:
+        row = self._db.execute("SELECT * FROM vault_files WHERE vault_path = ?", (vault_path,)).fetchone()
+        return dict(row) if row else None
+
+    def own_file(self, *, vault_path: str, artifact_id: str, folder: str, rel: str, sha256: str) -> None:
+        """Record what the sink wrote at vault_path; another artifact's row is never taken over."""
+        with self._db:
+            self._db.execute(
+                "INSERT INTO vault_files (vault_path, artifact_id, folder, rel, sha256, written_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (vault_path) DO UPDATE SET "
+                "sha256 = excluded.sha256, folder = excluded.folder, rel = excluded.rel, "
+                "written_at = excluded.written_at WHERE vault_files.artifact_id = excluded.artifact_id",
+                (vault_path, artifact_id, folder, rel, sha256, _now()),
+            )
+
+    def disown_file(self, vault_path: str) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM vault_files WHERE vault_path = ?", (vault_path,))
+
+    def owned_files_in(self, folder: str, artifact_id: str) -> list[dict[str, Any]]:
+        cur = self._db.execute(
+            "SELECT * FROM vault_files WHERE folder = ? AND artifact_id = ? ORDER BY vault_path",
+            (folder, artifact_id),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+    def folder_owners(self, vault_path: str) -> set[str]:
+        """artifact_ids already projected into this folder (published rows record the folder)."""
+        cur = self._db.execute("SELECT DISTINCT artifact_id FROM projections WHERE vault_path = ?", (vault_path,))
+        return {row["artifact_id"] for row in cur.fetchall()}
 
     def record_operator_mapping(self, slug: str, target: str, *, hold_kind: str, outcome: dict[str, Any]) -> None:
         """An operator's own mapping, recorded like a resolver decision (decider=operator)."""
@@ -1011,6 +1228,7 @@ class Projector:
             else _env("ARTIFACT_VAULT_PROJECTS_BASE_URL", DEFAULT_PROJECTS_BASE_URL)
         )
         self._mapping_stamp = self._stamp()
+        self.default_landing = load_default_landing(str(mapping_path) if mapping_path else None)
 
     def _stamp(self) -> tuple[int, int] | None:
         if self.mapping_path is None:
@@ -1039,25 +1257,32 @@ class Projector:
         if mapping != self.writer.mapping:
             log.info("mapping file changed: %d -> %d slugs", len(self.writer.mapping), len(mapping))
             self.writer.mapping = mapping
+        self.default_landing = load_default_landing(str(self.mapping_path))
         return True
 
-    def move_folder(self, src: str, dst: str, *, rewrite_links: bool = True) -> dict[str, Any]:
+    def move_folder(self, src: str, dst: str, *, rewrite_links: bool = True, remap: bool = True) -> dict[str, Any]:
         """Merge vault folder src into dst and carry everything that pointed at src.
 
         Files move (identical duplicates dropped, conflicts suffixed), every slug
         mapped to src is remapped to dst, projection rows follow their files,
         and vault links into the moved files are rewritten.
+
+        remap=False moves one batch and leaves the slugs where they are (src is kept, empty):
+        the placement of a directory-name slug such as `tmp` or `page`, whose next artifact
+        may belong to another project entirely, is decided per batch, never per slug.
         """
         if self.mapping_path is None:
             raise MappingError("no mapping file configured; cannot remap")
         self.refresh_mapping()
         report = vault_moves.merge_folder(self.writer.root, src, dst)
         moves = report.pop("moves")
-        remapped = sorted(s for s, t in self.writer.mapping.items() if t == src)
+        remapped = sorted(s for s, t in self.writer.mapping.items() if t == src) if remap else []
         for slug in remapped:
             self.write_mapping(slug, dst)
             self.state.record_operator_mapping(slug, dst, hold_kind="moved",
                                                outcome={"moved_from": src})
+        if not remap and any(t == src for t in self.writer.mapping.values()):
+            (self.writer.root / src).mkdir(exist_ok=True)  # its slugs still land there
         report["remapped"] = remapped
         report["projection_rows"] = self.state.rewrite_projection_paths(moves)
         report["relinked_notes"] = vault_moves.rewrite_links(self.writer.root, moves) if rewrite_links else []
@@ -1107,21 +1332,43 @@ class Projector:
 
     @staticmethod
     def _unsafe_segment(segment: str) -> bool:
-        """The published safe-segment rule (NOT _SAFE_NAME_RE, which is the created
-        input's title rule): unsafe is empty, `.`/`..`, hidden (leading `.`), over
-        200 UTF-8 bytes (filesystems cap names in bytes, not characters), containing `/`, a backslash, or any control/format/surrogate/
-        private/unassigned character (unicodedata category C*, so `\\n` and
-        `\\x00` never slip through). `_static`, `_next`, spaces and non-ASCII
-        letters are fine: artifact-service publishes them."""
+        """The published safe-segment rule for the artifact NAME (the folder and note name; NOT
+        _SAFE_NAME_RE, which is the created input's title rule): unsafe is empty, `.`/`..`,
+        hidden (leading `.`), over 200 UTF-8 bytes (filesystems cap names in bytes, not
+        characters), containing `/`, a backslash, or any control/format/surrogate/private/
+        unassigned character (unicodedata category C*, so `\\n` and `\\x00` never slip
+        through). `_static`, `_next`, spaces and non-ASCII letters are fine: artifact-service
+        publishes them. Manifest paths are split by `_path_verdict`."""
+        return Projector._malformed_segment(segment) or Projector._skipped_segment(segment)
+
+    @staticmethod
+    def _malformed_segment(segment: str) -> bool:
+        """A segment no contract-valid fact carries (the validator refuses all of these): empty,
+        `.`/`..`, `/`, a backslash, or any C* character. One of these dead-letters the fact."""
         return (
             not segment
             or segment in (".", "..")
-            or segment.startswith(".")
-            or len(segment.encode("utf-8", "surrogatepass")) > _MAX_SEGMENT_BYTES
             or "/" in segment
             or "\\" in segment
             or any(unicodedata.category(ch).startswith("C") for ch in segment)
         )
+
+    @staticmethod
+    def _skipped_segment(segment: str) -> bool:
+        """A segment the contract allows but the vault does not hold: hidden (a leading `.`:
+        `.memlog.md`, `.well-known/`, `.git/`) or over 200 UTF-8 bytes. That FILE is not copied;
+        the rest of the fact and its note still land, and the note names what stayed at the link."""
+        return segment.startswith(".") or len(segment.encode("utf-8", "surrogatepass")) > _MAX_SEGMENT_BYTES
+
+    @classmethod
+    def _path_verdict(cls, path: str) -> str:
+        """`ok` | `skip` (one hidden or over-long segment) | `malformed` (any malformed segment)."""
+        segments = path.split("/")
+        if any(cls._malformed_segment(seg) for seg in segments):
+            return "malformed"
+        if any(cls._skipped_segment(seg) for seg in segments):
+            return "skip"
+        return "ok"
 
     def prepare_published(
         self, envelope: dict[str, Any], *, record_holds: bool = True
@@ -1191,9 +1438,15 @@ class Projector:
         # not written. Mapping and holds above apply to them like to bytes.
         pointer_reason = pointer_reason_for(artifact)
         bad = [name] if self._unsafe_segment(name) else []
+        skipped: list[str] = []
         if pointer_reason is None:
-            paths = [str(item.get("path")) for item in files]
-            bad += [p for p in paths if any(self._unsafe_segment(seg) for seg in p.split("/"))]
+            for item in files:
+                path = str(item.get("path"))
+                verdict = self._path_verdict(path)
+                if verdict == "malformed":
+                    bad.append(path)
+                elif verdict == "skip":
+                    skipped.append(path)
         if bad or (pointer_reason is None and not files):
             reason = "unsafe or empty path in the fact: " + ", ".join(repr(b) for b in bad[:3]) if bad else "fact has no files"
             ref = self._hold_ref("unsafe-path", reason, event_id, envelope, record_holds)
@@ -1202,6 +1455,9 @@ class Projector:
                 "hold_kind": "unsafe-path",
                 "detail": f"unsafe-path dead-lettered ({ref}): {reason}",
             }, None
+        if pointer_reason is None and len(skipped) == len(files):
+            # Nothing the vault holds: the fact is still findable through its note.
+            pointer_reason = "every file is hidden or has an over-long name"
 
         url_date = artifact.get("url_date")
         if isinstance(url_date, str) and _DATE_RE.match(url_date):
@@ -1226,12 +1482,14 @@ class Projector:
                     url=object_url(self.projects_base_url, slug, str(url_date or date_folder), name, str(item["path"])),
                 )
                 for item in files
+                if str(item["path"]) not in skipped
             ],
             title=str(artifact.get("title") or name),
             kind=str(artifact.get("kind") or ""),
             host=str(artifact.get("host") or ""),
             entry_url=artifact.get("entry_url") if isinstance(artifact.get("entry_url"), str) else None,
             pointer_reason=pointer_reason,
+            skipped=skipped,
         )
         return None, plan
 
@@ -1272,18 +1530,31 @@ class Projector:
 
         project_parts = Path(self.writer.mapping[plan.slug]).parts
         date_dir = self.writer.project_dir_for(plan.slug) / plan.date_folder
+        # One artifact, one folder: the token of a deterministic sibling folder is the artifact,
+        # so every republish of a location lands in the same place.
+        token = plan.artifact_id.replace("-", "")
         folder = date_dir / plan.name
+        owners = self.state.folder_owners(str(folder))
+        if owners and plan.artifact_id not in owners:
+            # Another artifact (two slugs mapped to one project folder, same name and day)
+            # already owns <name>/: never merge two artifacts' files into one folder.
+            folder = date_dir / f"{plan.name}-{token[:8]}"
         subst_from = len(project_parts) + 1  # the artifact folder is the first sibling-able component
         counts: dict[str, int] = {}
         folder_path: Path | None = None
+        written: list[tuple[Path, PublishedFile, str]] = []
         for item, blob in zip(plan.files, outcome.blobs):
+            target = folder.joinpath(*item.path.split("/"))
+            owned = self.state.owned_file(str(target))
+            owned_sha = owned["sha256"] if owned and owned["artifact_id"] == plan.artifact_id else None
             try:
                 write, actual = self.writer.write(
-                    path=folder.joinpath(*item.path.split("/")),
+                    path=target,
                     data=blob,
                     sha=item.sha256,
                     subst_from=subst_from,
-                    subst_token=plan.manifest_sha256,
+                    subst_token=token,
+                    owned_sha=owned_sha,
                 )
             except MappingError as exc:
                 return {"kind": "error", "detail": f"vault write refused: {exc}"}
@@ -1292,6 +1563,24 @@ class Projector:
                 folder_path = actual
                 for _ in item.path.split("/"):
                     folder_path = folder_path.parent
+            written.append((actual, item, write))
+        if folder_path is not None:
+            for actual, item, write in written:
+                if write == "edited":
+                    continue  # the row keeps the bytes the sink wrote; the edit stays as it is
+                self.state.own_file(
+                    vault_path=str(actual), artifact_id=plan.artifact_id, folder=str(folder_path),
+                    rel=str(actual.relative_to(folder_path)), sha256=item.sha256,
+                )
+            # A republish's manifest may drop files: the sink's own untouched copies of them go
+            # (the bucket no longer serves them either); an edited one stays, no longer ours.
+            keep = {str(actual) for actual, _item, _write in written}
+            for row in self.state.owned_files_in(str(folder_path), plan.artifact_id):
+                if row["vault_path"] in keep:
+                    continue
+                gone = self.writer.remove_if_untouched(Path(row["vault_path"]), row["sha256"], keep=folder_path)
+                self.state.disown_file(row["vault_path"])
+                counts[f"dropped-{gone}"] = counts.get(f"dropped-{gone}", 0) + 1
         # The pointer note goes after every file and before the row; each write is
         # idempotent, so a crash anywhere replays to the same paths.
         note = pointer_note(plan, folder_path.name if folder_path is not None else None)
@@ -1311,12 +1600,17 @@ class Projector:
             }
         )
         summary = ", ".join(f"{n} {k}" for k, n in sorted(counts.items()))
-        kind = "written" if counts.get("written") else ("kept-new" if counts.get("kept-new") else "identical")
+        if counts.get("written") or counts.get("replaced"):
+            kind = "written"
+        else:
+            kind = "kept-new" if counts.get("kept-new") else "identical"
         note_rel = note_path.relative_to(self.writer.root)
         if folder_path is None:
             where = f"pointer note at {note_rel}"
         else:
             where = f"{len(plan.files)} files at {folder_path.relative_to(self.writer.root)} + note {note_rel}"
+        if plan.skipped:
+            where += f"; not copied: {len(plan.skipped)} hidden/over-long path(s) ({', '.join(x[:40] for x in plan.skipped[:3])})"
         return {"kind": "projected", "detail": f"{kind}: {where} ({summary})", "write": kind}
 
     def _write_note(self, date_dir: Path, plan: PublishedPlan, note: bytes) -> tuple[str, Path]:
@@ -1504,6 +1798,28 @@ class Projector:
             use_jev=use_jev,
             jev_url=_env("JEV_URL", resolver.DEFAULT_JEV_URL),
             known_fingerprint=known_fingerprint,
+            exclude=(self.default_landing,),
+        )
+
+    def default_landing_decision(self, decision: resolver.Decision, *, registry: dict | None) -> resolver.Decision | None:
+        """The operator-free answer for an unmapped slug the resolver could not place: a folder of
+        its own under the default landing (`Inbox/Artifacts/<slug>`; the mapping file's `$default`
+        key moves the root). Recorded as an ordinary resolution, so `--move-folder` carries the
+        folder (and, without `--no-remap`, the slug) to its real home later. Never offered while a
+        registered relative still has no folder (it is re-asked when that one lands), while the
+        registry or the model is unreachable (transient), or for any hold kind but unmapped."""
+        if decision.hold_kind != "unmapped" or decision.action not in ("hold", "skip"):
+            return None
+        if registry is None or decision.waiting_on:
+            return None
+        if isinstance(decision.jev, dict) and decision.jev.get("error"):
+            return None
+        target = f"{self.default_landing}/{resolver.safe_dir_name(decision.slug)}"
+        return resolver.Decision(
+            decision.slug, decision.hold_kind, "create", target, None, "default-landing",
+            f"no project folder for {decision.slug!r}: landing in {target} "
+            f"(was: {decision.reason}); move it later with --move-folder",
+            decision.candidates, decision.fingerprint, decision.jev,
         )
 
     def known_hold_fingerprint(self, slug: str, *, force: bool = False) -> str | None:
@@ -1562,6 +1878,8 @@ class Projector:
         made = False
         if decision.action == "create":
             parent = path.parent
+            if decision.decider == "default-landing" and not parent.exists() and self._make_landing_root(parent):
+                pass  # the landing root is the sink's own folder: it may create it
             if not parent.is_dir() or parent.is_symlink():
                 return {"applied": False, "detail": f"cannot create {target}: parent missing"}
             try:
@@ -1582,6 +1900,26 @@ class Projector:
             return {"applied": False, "detail": f"mapping write refused: {exc}"}
         return {"applied": True, "target": target, "created": made}
 
+    def _make_landing_root(self, root: Path) -> bool:
+        """mkdir -p the default landing root, refusing any symlink or non-directory on the way."""
+        try:
+            rel = root.relative_to(self.writer.root)
+        except ValueError:
+            return False
+        cur = self.writer.root
+        for part in rel.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return False
+            if not cur.exists():
+                try:
+                    os.mkdir(cur, 0o755)
+                except OSError:
+                    return False
+            elif not cur.is_dir():
+                return False
+        return True
+
     def settle_hold(self, hold_id: str, result: dict[str, Any], meta: dict[str, Any]) -> None:
         """After re-handling a held envelope: resolve the original hold when the
         fact projected, or when it moved to a DIFFERENT durable terminal state
@@ -1597,18 +1935,56 @@ class Projector:
         if new_kind and new_kind != self.state.hold_kind(hold_id):
             self.state.resolve_hold(hold_id, {"superseded_by": new_kind})
 
-    def reproject_iter(self, slug: str, meta: dict[str, Any]):
-        """Re-handle every unresolved resolvable hold of slug; yields each result."""
+    def planned_cost(self, envelope: dict[str, Any]) -> tuple[int, int]:
+        """Planned vault (files, bytes) of re-handling this envelope, from the envelope alone (no
+        fetch, no state): a published fact is the files the vault will hold plus its note, a
+        pointer-only or all-hidden fact is its note, a created fact is its source (+ render) and
+        its note. The same units as backfill.plan_cost."""
+        data = envelope.get("data") or {}
+        artifact = data.get("artifact") or {}
+        try:
+            if envelope.get("type") == PUBLISHED_TYPE:
+                if pointer_reason_for(artifact) is not None:
+                    return 1, 0
+                kept = [f for f in (artifact.get("files") or [])
+                        if self._path_verdict(str(f.get("path"))) == "ok"]
+                if not kept:
+                    return 1, 0
+                return len(kept) + 1, sum(int(f.get("bytes") or 0) for f in kept)
+            render = artifact.get("render") if isinstance(artifact.get("render"), dict) else {}
+            return (3 if render else 2), int(artifact.get("bytes") or 0) + int(render.get("bytes") or 0)
+        except (TypeError, ValueError):
+            return 1, 0
+
+    def reproject_iter(self, slug: str, meta: dict[str, Any], budget: "backfill_mod.Budget | None" = None):
+        """Re-handle every unresolved resolvable hold of slug, within `budget` when given (the one
+        backfill limiter: planned files, planned bytes, files per second). A hold the budget
+        refuses stays held and unresolved; the next pass takes it. Yields each result."""
         for hold_id in self.state.held_for_slug(slug):
             envelope = self.state.hold_envelope(hold_id) or {}
+            if budget is not None:
+                files, size = self.planned_cost(envelope)
+                if not budget.admit(files, size):
+                    return
+                budget.pace(files)
+                budget.charge(files, size)
             result = self.handle(envelope)
             self.settle_hold(hold_id, result, meta)
             yield result
 
-    async def reproject_aiter(self, slug: str, meta: dict[str, Any]):
-        """reproject_iter for the event loop: a published hold's fetch runs in a thread."""
+    async def reproject_aiter(self, slug: str, meta: dict[str, Any], budget: "backfill_mod.Budget | None" = None):
+        """reproject_iter for the event loop: a published hold's fetch runs in a thread, and the
+        budget's pacing sleeps on the loop, never blocking NATS acks."""
         for hold_id in self.state.held_for_slug(slug):
             envelope = self.state.hold_envelope(hold_id) or {}
+            if budget is not None:
+                files, size = self.planned_cost(envelope)
+                if not budget.admit(files, size):
+                    return
+                wait = budget.delay(files)
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                budget.charge(files, size)
             result = await self.handle_async(envelope)
             self.settle_hold(hold_id, result, meta)
             yield result
@@ -1625,35 +2001,41 @@ class Projector:
                 out["errors"] += 1
         return out
 
-    def apply_decision(self, decision: resolver.Decision) -> dict[str, Any]:
-        """Synchronous apply (CLI, tests): prepare, then re-project held envelopes."""
+    def apply_decision(self, decision: resolver.Decision,
+                       budget: "backfill_mod.Budget | None" = None) -> dict[str, Any]:
+        """Synchronous apply (CLI, tests): prepare, then re-project held envelopes within `budget`."""
         prep = self.prepare_decision(decision)
         if not prep.get("applied"):
             return prep
         meta = {"resolved_by": "resolver", "target": prep["target"],
                 "decider": decision.decider, "confidence": decision.confidence}
-        counts = self._tally(self.reproject_iter(decision.slug, meta))
+        counts = self._tally(self.reproject_iter(decision.slug, meta, budget))
         log.info("resolved %r -> %s (%s, %s): %s", decision.slug, prep["target"],
                  decision.decider, decision.confidence, counts)
         return {**prep, **counts}
 
     def resolve(self, slug: str, *, registry: dict | None, apply: bool,
-                use_jev: bool = True, force: bool = False) -> dict[str, Any]:
+                use_jev: bool = True, force: bool = False,
+                budget: "backfill_mod.Budget | None" = None) -> dict[str, Any]:
         """Decide (skipping an unchanged real Jev hold) and optionally apply."""
         kind = self.current_hold_kind(slug)
         if kind is None:
             # Already mapped to a live folder: leftovers only need re-projection.
             counts = self._tally(self.reproject_iter(
-                slug, {"resolved_by": "mapping", "target": self.writer.mapping[slug]})) if apply else None
+                slug, {"resolved_by": "mapping", "target": self.writer.mapping[slug]}, budget)) if apply else None
             return {"slug": slug, "action": "reproject", "target": self.writer.mapping[slug], "outcome": counts}
         decision = self.decide(slug, kind, registry=registry, use_jev=use_jev,
                                known_fingerprint=self.known_hold_fingerprint(slug, force=force))
-        return self.finish_resolution(decision, apply=apply)
+        landing = self.default_landing_decision(decision, registry=registry)
+        if landing is not None:
+            decision = landing
+        return self.finish_resolution(decision, apply=apply, budget=budget)
 
-    def finish_resolution(self, decision: resolver.Decision, *, apply: bool) -> dict[str, Any]:
+    def finish_resolution(self, decision: resolver.Decision, *, apply: bool,
+                          budget: "backfill_mod.Budget | None" = None) -> dict[str, Any]:
         if decision.action == "skip":
             return {"slug": decision.slug, "action": "skip", "detail": decision.reason}
-        outcome = self.apply_decision(decision) if apply else None
+        outcome = self.apply_decision(decision, budget) if apply else None
         self.state.record_resolution(decision.to_json(), applied=bool(outcome and outcome.get("applied")),
                                      outcome=outcome)
         return {**decision.to_json(), "outcome": outcome}
@@ -1710,18 +2092,43 @@ class Runtime:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    def new_budget(self) -> "backfill_mod.Budget":
+        """A fresh per-pass vault-write budget: the backfill defaults (500 planned files, 256 MiB,
+        10 files/s), overridable by ARTIFACT_VAULT_REPROJECT_{MAX_FILES,MAX_BYTES,RATE}."""
+        return backfill_mod.Budget(
+            int(_env("ARTIFACT_VAULT_REPROJECT_MAX_FILES", str(backfill_mod.DEFAULT_MAX_FILES))),
+            int(_env("ARTIFACT_VAULT_REPROJECT_MAX_BYTES", str(backfill_mod.DEFAULT_MAX_BYTES))),
+            float(_env("ARTIFACT_VAULT_REPROJECT_RATE", str(backfill_mod.DEFAULT_RATE))),
+        )
+
     async def _reproject(self, slug: str, meta: dict[str, Any]) -> dict[str, int]:
-        """Re-projection that yields to the loop (NATS acks, SIGTERM) every 20 holds."""
+        """Re-projection under the one budget (caps + pacing), yielding to the loop (NATS acks,
+        SIGTERM) every 20 holds. A pass the caps stopped leaves the rest held and schedules the
+        next pass of this slug (`ARTIFACT_VAULT_REPROJECT_CONTINUE_S`, default 60 s)."""
         results = []
         i = 0
-        async for result in self.projector.reproject_aiter(slug, meta):
+        budget = self.new_budget()
+        async for result in self.projector.reproject_aiter(slug, meta, budget):
             results.append(result)
             if i % 20 == 19:
                 await asyncio.sleep(0)
                 if self._stop.is_set():
                     break  # resumable: the slug maps live, so the next start re-projects
             i += 1
+        if budget.stopped_by and not self._stop.is_set():
+            log.info("re-projection of %r stopped by %s after %d files; the rest stays held for the next pass",
+                     slug, budget.stopped_by, budget.files)
+            self._schedule_continuation(slug)
         return Projector._tally(results)
+
+    def _schedule_continuation(self, slug: str) -> None:
+        delay = float(_env("ARTIFACT_VAULT_REPROJECT_CONTINUE_S", "60"))
+
+        def again() -> None:
+            self._last_hold_at.pop(slug, None)
+            self.schedule_resolution(slug)
+
+        asyncio.get_running_loop().call_later(delay, again)
 
     async def _resolve(self, slug: str) -> None:
         applied = False
@@ -1743,6 +2150,10 @@ class Runtime:
                     proj.decide, slug, kind, registry=registry,
                     known_fingerprint=proj.known_hold_fingerprint(slug),
                 )
+                if self.resolve_mode == "auto":
+                    landing = proj.default_landing_decision(decision, registry=registry)
+                    if landing is not None:
+                        decision = landing
                 if decision.action == "skip":
                     return
                 outcome = None
@@ -2015,17 +2426,19 @@ async def amain(args: argparse.Namespace) -> int:
             # alone left the artifact out of the vault forever — the durable
             # already acked it).
             hold_kind = projector.state.held_slugs().get(slug, "none")
-            projected = list(projector.reproject_iter(slug, {"mapped_to": vault_dir}))
+            budget = cli_budget(args)
+            projected = list(projector.reproject_iter(slug, {"mapped_to": vault_dir}, budget))
             resolved = sum(1 for r in projected if r["kind"] in ("projected", "duplicate"))
             state.record_operator_mapping(slug, vault_dir, hold_kind=hold_kind,
                                           outcome=projector._tally(projected))
             print(json.dumps({"mapping_file": str(projector.mapping_path), "resolved_holds": resolved,
-                              "projections": projected}))
+                              "projections": projected, "budget": budget.report()}))
             return 0
         if getattr(args, "move_folder", None):
             src, dst = args.move_folder
             try:
-                report = projector.move_folder(src, dst, rewrite_links=not getattr(args, "no_relink", False))
+                report = projector.move_folder(src, dst, rewrite_links=not getattr(args, "no_relink", False),
+                                               remap=not getattr(args, "no_remap", False))
             except (vault_moves.MoveError, MappingError) as exc:
                 print(f"move refused: {exc}", file=sys.stderr)
                 return 2
@@ -2042,27 +2455,33 @@ async def amain(args: argparse.Namespace) -> int:
             held = state.held_slugs()
             slugs = args.resolve or resolver.order_slugs(list(held), registry)
             out = []
+            budget = cli_budget(args)  # one budget for the whole run, not one per slug
             for slug in slugs:
                 if getattr(args, "apply", False):
                     out.append(projector.resolve(slug, registry=registry, apply=True,
-                                                 force=getattr(args, "force", False)))
+                                                 force=getattr(args, "force", False), budget=budget))
                     continue
                 kind = projector.current_hold_kind(slug)
                 if kind is None:
                     out.append({"slug": slug, "action": "reproject", "target": writer.mapping[slug]})
                 else:
                     out.append(projector.decide(slug, kind, registry=registry).to_json())
-            print(json.dumps(out, indent=2, default=str))
+            print(json.dumps(out if not getattr(args, "apply", False) else {"results": out, "budget": budget.report()},
+                             indent=2, default=str))
             return 0
         if args.hold_retry:
             # Re-project every missing-target hold whose project dir is back
             # (restored, or remapped in the mapping file), and every published
             # fetch-mismatch or retry-exhausted hold (it re-fetches: the object
-            # may be republished with the manifest's bytes, or MinIO is back). Still-missing ones stay held; nothing
-            # is ever created at the project level.
+            # may be republished with the manifest's bytes, or MinIO is back), and every
+            # unsafe-path hold (the safe-path rules loosen: a hidden file is skipped now, not fatal).
+            # Still-missing ones stay held; nothing is ever created at the project level.
+            # One budget for the whole run (same caps and pacing as --backfill); a hold it refuses
+            # stays held for the next --hold-retry.
             retried = []
+            budget = cli_budget(args)
             for hold in state.holds():
-                if hold["kind"] not in ("missing-target", "fetch-mismatch", "retry-exhausted"):
+                if hold["kind"] not in ("missing-target", "fetch-mismatch", "retry-exhausted", "unsafe-path"):
                     continue
                 envelope = state.hold_envelope(hold["hold_id"]) or {}
                 held_slug = ((envelope.get("data") or {}).get("project") or {}).get("slug")
@@ -2070,10 +2489,15 @@ async def amain(args: argparse.Namespace) -> int:
                     continue
                 if writer.project_dir_missing(held_slug):
                     continue
+                files, size = projector.planned_cost(envelope)
+                if not budget.admit(files, size):
+                    break
+                budget.pace(files)
+                budget.charge(files, size)
                 result = projector.handle(envelope)
                 projector.settle_hold(hold["hold_id"], result, {"retried_to": writer.mapping[held_slug]})
                 retried.append({"hold_id": hold["hold_id"], "slug": held_slug, **result})
-            print(json.dumps({"retried": retried}, indent=2))
+            print(json.dumps({"retried": retried, "budget": budget.report()}, indent=2))
             return 0
         if args.status:
             holds = state.holds()
@@ -2095,7 +2519,13 @@ async def amain(args: argparse.Namespace) -> int:
                 "rules": [
                     "full canonical schema+invariants validated before any write",
                     "date folder = origin.created_at (source event time) in " + tz,
-                    "explicit mapping only; unmapped slug -> durable hold, no shadow dirs",
+                    "explicit mapping only; unmapped slug -> durable hold; the resolver maps it (exact folder name first), "
+                    "else it lands in " + projector.default_landing + "/<slug> (mapping key $default moves the root)",
+                    "hidden (leading .) or over-200-byte files are skipped per file, never the whole fact; the note lists them",
+                    "republish: files this sink wrote are replaced in place when untouched (sha recorded), dropped files "
+                    "removed when untouched, a hand-edited file keeps a -<sha8> sibling; two artifacts of one name+day never share a folder",
+                    "re-projecting held facts (--hold-retry, --resolve --apply, --hold-resolve-map, the live resolver) obeys the "
+                    "backfill budget: --max-files/--max-bytes/--rate",
                     "mapped project dir must already exist; missing -> durable missing-target hold, never recreated",
                     "malformed envelope -> durable deadletter hold",
                     "existing files never overwritten; deterministic -<sha8> suffix; actual path recorded",
@@ -2107,7 +2537,7 @@ async def amain(args: argparse.Namespace) -> int:
                     "checked against the fact BEFORE anything is written; layout <project dir>/<url_date>/<name>/<path>",
                     "published date folder = data.artifact.url_date, else origin.published_at in " + tz,
                     "published sha/length mismatch or gone object (403/404/410) -> durable fetch-mismatch hold; "
-                    "timeout/5xx -> nak; unsafe path segment -> durable unsafe-path deadletter",
+                    "timeout/5xx -> nak; malformed path (empty, .., slash, control char) -> durable unsafe-path deadletter",
                     "every accepted published fact gets a <date>/<name>.md pointer note (no-clobber, -<sha8>); "
                     "pointer-only facts (host not minio-projects, over 64 MiB, a null sha256) get only the note, "
                     "never fetched, one row whose vault_path is the note, and are held when unmapped like bytes",
@@ -2147,6 +2577,16 @@ async def amain(args: argparse.Namespace) -> int:
         state.close()
 
 
+def cli_budget(args: argparse.Namespace) -> "backfill_mod.Budget":
+    """The operator-run budget: the backfill's --max-files/--max-bytes/--rate, for every command
+    that re-projects held facts (--hold-resolve-map, --resolve --apply, --hold-retry)."""
+    return backfill_mod.Budget(
+        getattr(args, "max_files", backfill_mod.DEFAULT_MAX_FILES),
+        getattr(args, "max_bytes", backfill_mod.DEFAULT_MAX_BYTES),
+        getattr(args, "rate", backfill_mod.DEFAULT_RATE),
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Project bloodbank.project.artifact.created and .published into the vault"
@@ -2162,6 +2602,11 @@ def main() -> int:
     )
     parser.add_argument("--no-relink", action="store_true", help="with --move-folder: leave note links alone")
     parser.add_argument(
+        "--no-remap", action="store_true",
+        help=("with --move-folder: move this batch only. The slug keeps its mapping (a directory-name slug "
+              "such as `tmp` keeps landing in its own folder; the moved files are re-homed, future ones are not)"),
+    )
+    parser.add_argument(
         "--resolve", nargs="*", metavar="SLUG",
         help="ask the resolver (evidence + Jev) where held slugs belong; dry run unless --apply",
     )
@@ -2170,7 +2615,9 @@ def main() -> int:
     parser.add_argument("--resolutions", action="store_true", help="list recent resolver decisions")
     parser.add_argument(
         "--hold-retry", action="store_true",
-        help="re-project missing-target holds whose project dir exists again",
+        help=("re-project held facts whose cause is gone: missing-target holds whose project dir exists "
+              "again, fetch-mismatch and retry-exhausted holds (re-fetch), and unsafe-path holds "
+              "(re-validated under the current path rules); within --max-files/--max-bytes/--rate"),
     )
     parser.add_argument(
         "--backfill", action="store_true",
@@ -2178,11 +2625,11 @@ def main() -> int:
     )
     parser.add_argument("--facts-file", metavar="PATH", help="with --backfill: read facts from a JSONL file, not Candystore")
     parser.add_argument("--max-files", type=int, default=backfill_mod.DEFAULT_MAX_FILES,
-                        help="with --backfill --apply: planned vault files per run (default %(default)s)")
+                        help="per-run budget of planned vault files for --backfill --apply, --hold-retry, --hold-resolve-map and --resolve --apply (default %(default)s)")
     parser.add_argument("--max-bytes", type=int, default=backfill_mod.DEFAULT_MAX_BYTES,
-                        help="with --backfill --apply: planned vault bytes per run (default 256 MiB)")
+                        help="per-run budget of planned vault bytes, same commands (default 256 MiB)")
     parser.add_argument("--rate", type=float, default=backfill_mod.DEFAULT_RATE,
-                        help="with --backfill --apply: planned vault files per second (default %(default)s)")
+                        help="planned vault files per second, same commands (default %(default)s)")
     parser.add_argument("--once", action="store_true", help="drain the pending backlog, then exit")
     parser.add_argument("--mapping", help="path to explicit slug->dir mapping JSON")
     parser.add_argument("--vault-root", help="vault root directory")

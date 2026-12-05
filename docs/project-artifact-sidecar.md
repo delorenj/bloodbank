@@ -302,7 +302,8 @@ dbs chmod 0600.
   refused (observable skipped dispositions), never silently dropped.
 - **No mermaid RENDERING**: a render twin travels only when a real producer
   supplies one.
-- The projector consumes `bloodbank.evt.project.artifact.created` only; the
+- The vault projector consumes two inputs, `bloodbank.evt.project.artifact.created`
+  (until story 5.2 retires it) and `bloodbank.evt.project.artifact.published`; the
   sidecar consumes tool/turn events only; no loop.
 - Registry refresh is bounded-periodic in the sidecar runtime
   (`ARTIFACT_SIDECAR_REGISTRY_REFRESH_S`, default 300s, last-good kept on

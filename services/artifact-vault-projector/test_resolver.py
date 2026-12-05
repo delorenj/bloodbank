@@ -111,14 +111,55 @@ class ResolverTests(unittest.TestCase):
 
     # ── Jev policy ────────────────────────────────────────────────────────
 
-    def test_strong_candidate_suppresses_create(self):
+    def test_exact_folder_name_is_taken_without_asking_jev(self):
+        # Jev once sent heyma and green-in-between elsewhere, over their own folders.
         self.folder("TowerOfLostThings")
         post = fake_jev("create:Projects/Tower of Lost Things", 0.99)
         d = self.decide("tower-of-lost-things", key_fn=lambda: "k", post=post)
+        self.assertEqual(post.calls, [])
+        self.assertEqual((d.action, d.target, d.decider), ("map", "Projects/TowerOfLostThings", "deterministic"))
+
+    def test_exact_name_with_a_rival_still_goes_to_jev(self):
+        self.folder("Milkshake")
+        self.folder("milk-shake")  # a second exact-name folder: ambiguous
+        post = fake_jev("Projects/Milkshake", 0.9)
+        d = self.decide("milkshake", key_fn=lambda: "k", post=post)
+        self.assertEqual(len(post.calls), 1)
+        self.assertEqual(d.decider, "jev")
+
+    def test_strong_candidate_suppresses_create(self):
+        self.folder("TowerOfLostThings")
+        post = fake_jev("create:Projects/Tower of Lost Things", 0.99)
+        d = self.decide("tolt", key_fn=lambda: "k", post=post)
         criteria = post.calls[0]["questions"]["target"]["criteria"]
         self.assertFalse(any(k.startswith("create:") for k in criteria))
         # Jev's (now invalid) create answer falls back to the unambiguous match:
         self.assertEqual((d.action, d.target), ("map", "Projects/TowerOfLostThings"))
+
+    def test_default_landing_folders_are_never_evidence(self):
+        landing = self.vault / "Inbox" / "Artifacts" / "milkshake"
+        landing.mkdir(parents=True)
+        mapping = {"other": "Inbox/Artifacts/milkshake"}
+        d = self.decide("milkshake", mapping=mapping, exclude=("Inbox/Artifacts",))
+        self.assertFalse(any(c["target"].startswith("Inbox/") for c in d.candidates))
+
+    def test_unregistered_former_id_does_not_block_a_create(self):
+        # phonograph held 63 facts waiting on `dubplate`, an old id no project carries.
+        self.registry["phonograph"] = {"slug": "phonograph", "name": "Phonograph",
+                                       "repo_path": str(self.code / "phonograph"),
+                                       "renamed_from": [{"project_id": "dubplate"}]}
+        d = self.decide("phonograph", key_fn=lambda: "k", post=fake_jev("create:Projects/Phonograph", 0.9))
+        self.assertEqual(d.waiting_on, [])
+        self.assertEqual((d.action, d.target), ("create", "Projects/Phonograph"))
+
+    def test_registered_unmapped_relative_still_waits(self):
+        self.registry["phonograph"] = {"slug": "phonograph", "name": "Phonograph",
+                                       "repo_path": str(self.code / "phonograph"),
+                                       "renamed_from": [{"project_id": "milkshake"}]}
+        post = fake_jev("create:Projects/Phonograph", 0.9)
+        d = self.decide("phonograph", key_fn=lambda: "k", post=post)
+        self.assertEqual(d.waiting_on, ["milkshake"])
+        self.assertEqual(d.action, "hold")  # the create option is withheld while a registered relative waits
 
     def test_create_for_registered_project_without_folder(self):
         d = self.decide("earshot", key_fn=lambda: "k", post=fake_jev("create:Projects/Earshot", 0.9))
@@ -132,22 +173,22 @@ class ResolverTests(unittest.TestCase):
                              for k in post.calls[0]["questions"]["target"]["criteria"]))
 
     def test_low_confidence_disagreeing_choice_holds(self):
-        self.folder("Milkshake")
+        self.folder("Milkshakes")
         self.folder("MilkshakeArchive")
         d = self.decide("milkshake", key_fn=lambda: "k", post=fake_jev("Projects/MilkshakeArchive", 0.5))
         self.assertEqual(d.action, "hold")
 
     def test_low_confidence_agreeing_choice_maps(self):
-        self.folder("Milkshake")
-        d = self.decide("milkshake", key_fn=lambda: "k", post=fake_jev("Projects/Milkshake", 0.45))
+        self.folder("Milkshakes")
+        d = self.decide("milkshake", key_fn=lambda: "k", post=fake_jev("Projects/Milkshakes", 0.45))
         self.assertEqual((d.action, d.decider), ("map", "jev"))
 
     def test_jev_failure_falls_back_to_deterministic(self):
-        self.folder("Milkshake")
+        self.folder("TowerOfLostThings")
 
         def boom(*a, **k):
             raise TimeoutError("jev down")
-        d = self.decide("milkshake", key_fn=lambda: "k", post=boom)
+        d = self.decide("tolt", key_fn=lambda: "k", post=boom)
         self.assertEqual((d.action, d.decider), ("map", "deterministic"))
         self.assertIn("error", d.jev)
 

@@ -26,6 +26,9 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
              (`superseded`, counted in the detail); ids listed under `vault_facts` in
              parity-acknowledged.json (facts that can never project) are reported as
              `acknowledged`, never a miss. The sink's sqlite is opened read only.
+  vault_created  the same sink's CREATED input, still live until story 5.2: artifact.created facts
+             (older than grace) with no projection, split like `vault`; ids under
+             `vault_created_facts` in parity-acknowledged.json are `acknowledged`.
   hook       write-family agent.tool.requested with no agent.tool.completed (paired by
              tool_call_id) in the last --hook-hours (24), per actor.cli.
   command    the artifact.create command door (artifact-service, I-16): ledger rows that are
@@ -87,7 +90,7 @@ NTFY_ALERT = HOME / ".local/bin/ntfy-alert"
 # each with the reason. Tracked in git so an acknowledgment is reviewed, never an invisible local file.
 ACKNOWLEDGED = Path(__file__).resolve().parent / "parity-acknowledged.json"
 
-ALL_LEGS = ("published", "sidecar", "vault", "hook", "command")
+ALL_LEGS = ("published", "sidecar", "vault", "vault_created", "hook", "command")
 PUBLISHED_TYPE = "bloodbank.project.artifact.published"
 CREATED_TYPE = "bloodbank.project.artifact.created"
 OUTBOX_MAX_ATTEMPTS = 20  # services/artifact-sidecar/sidecar.py OUTBOX_MAX_ATTEMPTS
@@ -593,6 +596,61 @@ def leg_vault(src: Sources, now: dt.datetime, a) -> dict:
     return finish_leg(leg, misses, a.max_list)
 
 
+# ----------------------------------------------------------------------------- leg: vault_created
+
+def leg_vault_created(src: Sources, now: dt.datetime, a) -> dict:
+    """The vault sink's CREATED input, still live until story 5.2 retires it: every recorded
+    `artifact.created` fact older than grace must be projected or carry a hold. The `vault` leg
+    measures the published input only (since 2026-12-05), so this one keeps the created input
+    measured: a created fact that vanished, or sits in an unresolved hold, is a miss here."""
+    leg = new_leg("vault_created")
+    grace = now - dt.timedelta(minutes=a.grace_minutes)
+    try:
+        with contextlib.closing(src.sqlite_ro(a.vault_db)) as conn:
+            projected = {str(r[0]).lower() for r in conn.execute("select event_id from projections")}
+            holds = {str(r["event_id"]).lower(): dict(r) for r in conn.execute(
+                "select event_id, kind, reason, held_at, resolution from holds")}
+        acknowledged = {k.lower(): v for k, v in load_acknowledged(a.acknowledged, "vault_created_facts").items()}
+        events = src.psql_rows(
+            "select row_to_json(t) from (select id::text as id, time, data->'project'->>'slug' as project, "
+            "data->'origin'->>'basis' as basis from events "
+            f"where type = {sql_str(CREATED_TYPE)} and time < {sql_str(grace.isoformat())}) t")
+    except (SourceError, sqlite3.Error) as exc:
+        return errored("vault_created", exc)
+
+    misses, by_class = [], Counter()
+    stage_ages: dict[str, list[int]] = defaultdict(list)
+    acked: dict[str, str] = {}
+    for ev in events:
+        eid = str(ev["id"]).lower()
+        if eid in projected:
+            continue
+        if eid in acknowledged:
+            acked[eid] = acknowledged[eid]
+            continue
+        hold = holds.get(eid)
+        etime = parse_ts(ev.get("time"))
+        if hold and hold["resolution"] is None:
+            cls = "unresolved_hold"
+            stage = "vault_created_hold_" + re.sub(r"[^a-z0-9_]", "_", (hold["kind"] or "other").lower())
+            since = parse_ts(hold["held_at"]) or etime
+        elif hold:
+            cls, stage, since = "resolved_hold_unprojected", "vault_created_untraced", etime
+        else:
+            cls, stage, since = "no_trace", "vault_created_untraced", etime
+        by_class[cls] += 1
+        stage_ages[stage].append(age_s(since, now) or 0)
+        misses.append({"id": f"vault_created:{eid}", "age_s": age_s(since, now), "class": cls,
+                       "project": ev.get("project"), "basis": ev.get("basis"),
+                       "reason": (hold or {}).get("reason", "")[:90] or None})
+    leg["expected"] = len(events)
+    leg["stages"] = {k: {"count": len(v), "oldest_age_seconds": max(v)} for k, v in stage_ages.items()}
+    leg["detail"] = {"created_events_before_grace": len(events), "projections": len(projected),
+                     "acknowledged": len(acked), "acknowledged_facts": acked,
+                     "missing_by_class": dict(by_class)}
+    return finish_leg(leg, misses, a.max_list)
+
+
 # ----------------------------------------------------------------------------- leg: hook
 
 def leg_hook(src: Sources, now: dt.datetime, a) -> dict:
@@ -675,7 +733,8 @@ def load_acknowledged(path: Path, section: str = "command_ledger") -> dict:
     """{id: reason} for one section of the acknowledgment file: `command_ledger` (command ids, the command
     leg) or `vault_facts` (fact ids that can never project, the vault leg). A missing file is empty; a
     malformed one is an error, never silently ignored (that would hide every acknowledgment and every
-    real miss behind it). `command_ledger` must be present once the file exists; `vault_facts` is optional."""
+    real miss behind it). `command_ledger` must be present once the file exists; `vault_facts` and `vault_created_facts` (the
+    created input's own list) are optional."""
     try:
         doc = json.loads(Path(path).read_text())
     except FileNotFoundError:
@@ -683,7 +742,7 @@ def load_acknowledged(path: Path, section: str = "command_ledger") -> dict:
     except (OSError, ValueError) as exc:
         raise SourceError(f"acknowledgment file {path} unreadable: {exc}") from exc
     rows = doc.get(section) if isinstance(doc, dict) else None
-    if rows is None and section == "vault_facts" and isinstance(doc, dict):
+    if rows is None and section in ("vault_facts", "vault_created_facts") and isinstance(doc, dict):
         return {}
     if not isinstance(rows, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip()
                                              for k, v in rows.items()):
@@ -769,8 +828,8 @@ def leg_command(src: Sources, now: dt.datetime, a) -> dict:
     return finish_leg(leg, misses, a.max_list)
 
 
-LEG_FUNCS = {"published": leg_published, "sidecar": leg_sidecar, "vault": leg_vault, "hook": leg_hook,
-             "command": leg_command}
+LEG_FUNCS = {"published": leg_published, "sidecar": leg_sidecar, "vault": leg_vault,
+             "vault_created": leg_vault_created, "hook": leg_hook, "command": leg_command}
 
 
 # ----------------------------------------------------------------------------- report / metrics

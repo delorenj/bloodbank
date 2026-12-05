@@ -37,10 +37,11 @@ def iso(minutes_ago: float) -> str:
 
 class FakeSources(ap.Sources):
     def __init__(self, tmp: Path, mc=None, share=None, videos=None, events=None, created=0, vault_events=None,
-                 hook_rows=None, holds=(), outbox=(), vault_holds=(), projections=()):
+                 hook_rows=None, holds=(), outbox=(), vault_holds=(), projections=(), created_events=None):
         self.mc, self.share, self.videos = mc or [], share or [], videos or []
         self.events, self.created = events or [], created
         self.vault_events, self.hook_rows = vault_events or [], hook_rows or []
+        self.created_events = created_events or []
         self.sidecar, self.vault = tmp / "sidecar.sqlite3", tmp / "vault.sqlite3"
         self.sidecar.unlink(missing_ok=True); self.vault.unlink(missing_ok=True)
         c = sqlite3.connect(self.sidecar)
@@ -70,6 +71,8 @@ class FakeSources(ap.Sources):
             return self.vault_events
         if "count(*)" in sql:
             return [{"n": self.created}]
+        if "project.artifact.created" in sql:  # the vault_created leg's query
+            return self.created_events
         if "project.artifact.published" in sql:
             return self.events
         return self.vault_events
@@ -226,6 +229,43 @@ class SidecarVaultHook(unittest.TestCase):
         self.assertIn("'bloodbank.project.artifact.published'", sql)
         self.assertNotIn("artifact.created", sql)
         self.assertTrue(sql.lstrip().lower().startswith("select"))
+
+    def test_vault_created_keeps_the_created_input_measured(self):
+        # The created input is live until story 5.2; the vault leg stopped measuring it on 2026-12-05.
+        created = [self.fact("c-ok"), self.fact("c-hold", project="phono"), self.fact("c-gone"), self.fact("c-ack")]  # the grace cut is the SQL's (see the query test)
+        src = FakeSources(self.tmp, created_events=created, projections=["c-ok"],
+                          vault_holds=[("c-hold", "unmapped", "no mapping", iso(800), None)])
+        path = self.ack({"vault_created_facts": {"c-ack": "a created fact that was never recorded in the sidecar"}})
+        leg = ap.leg_vault_created(src, NOW, args(self.tmp, acknowledged=path))
+        self.assertEqual({m["id"]: m["class"] for m in leg["misses"]},
+                         {"vault_created:c-hold": "unresolved_hold", "vault_created:c-gone": "no_trace"})
+        self.assertEqual(leg["stages"]["vault_created_hold_unmapped"]["count"], 1)
+        self.assertEqual(leg["detail"]["acknowledged"], 1)
+        self.assertEqual(leg["detail"]["missing_by_class"], {"unresolved_hold": 1, "no_trace": 1})
+
+    def test_vault_created_asks_candystore_for_created_facts_older_than_grace(self):
+        queries = []
+
+        class Spy(FakeSources):
+            def psql_rows(self, sql):
+                queries.append(sql)
+                return super().psql_rows(sql)
+
+        ap.leg_vault_created(Spy(self.tmp), NOW, args(self.tmp))
+        [sql] = queries
+        self.assertIn("'bloodbank.project.artifact.created'", sql)
+        self.assertNotIn("artifact.published", sql)
+        self.assertIn("time <", sql)
+
+    def test_vault_created_is_in_the_default_legs_and_errors_loudly(self):
+        self.assertIn("vault_created", ap.ALL_LEGS)
+        self.assertIn("vault_created", ap.LEG_FUNCS)
+
+        class NoCandystore(FakeSources):
+            def psql_rows(self, sql):
+                raise ap.SourceError("candystore down")
+
+        self.assertEqual(ap.leg_vault_created(NoCandystore(self.tmp), NOW, args(self.tmp))["status"], "error")
 
     def test_a_newer_projected_fact_of_the_same_artifact_covers_the_older_ones(self):
         same = "loc-1"

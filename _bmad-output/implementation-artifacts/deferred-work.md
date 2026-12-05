@@ -260,7 +260,7 @@ location: services/artifact-vault-projector/main.py Projector.commit_published /
 source_spec: `spec-4-1-projector-consumes-published.md`
 severity: medium
 reason: The no-clobber and deterministic -<sha8> rules apply unchanged by epic AC3 and AD-16, so the sink never replaces its own earlier projection. The created input has always behaved this way for revisions. Owner decision needed: keep it, use a whole-folder <name>-<manifest8> sibling when any file conflicts, or let the sink replace files it wrote itself (tracked in projections).
-status: open
+status: resolved (epic 4 gate, 2026-12-05: the projector records (vault_path, sha256) of every file it writes in `vault_files`; a republish replaces an untouched owned file atomically in place, removes owned files the new manifest dropped, and keeps a -<sha8> sibling only for a file a human edited or one the sink never owned. The Obsidian plugin's `pipeline-status` frontmatter does not count as an edit. Files projected before the gate carry no ownership row, so their FIRST republish still takes a sibling: DW-37)
 
 ### DW-34: Nested file-where-a-directory-is-needed substitution (a regular file named `assets` inside the artifact folder sends `assets/style.css` to `assets-<sha8>/style.css`) has no test; only the
 origin: spec-deferred caebf791d21c
@@ -276,4 +276,28 @@ location: ~/.config/systemd/user/bloodbank-artifact-vault-projector.service
 source_spec: `spec-4-3-backfill-and-live-proof.md`
 severity: medium
 reason: systemctl --user cat bloodbank-artifact-vault-projector: ExecStart runs ~/code/33GOD/bloodbank/services/artifact-vault-projector/main.py; that checkout is at 142d4fe (epic 3) and has no published input. The live proof (07/08) ran a projector from this clone, which is no longer running. Code defaults ARTIFACT_VAULT_INPUTS to created,published, so pulling the landed epic into the shared checkout and restarting the unit closes it. Loop mode forbids pushing from this story, so the cut-over belongs to the epic landing/gate. Facts published meanwhile wait on the durable (7-day max_age) and stay in Candystore for --backfill.
+status: resolved (epic 4 gate, 2026-12-05: the shared checkout was pulled and the unit restarted; the parity vault leg then read the real backlog)
+
+### DW-36: The hub token that artifact-service 4.3 evidence committed (index-<token>.html) is still valid and still in git history of a public repo.
+origin: epic-4-gate finding H
+location: ops/live/evidence/artifact-service-4-3/07-live-publish.txt (history before the epic 4 gate commit)
+source_spec: `spec-4-3-backfill-and-live-proof.md`
+severity: medium
+reason: The file is redacted to `index-<hub-token>.html` and `services/artifact-service/tests/test_evidence_redaction.py` fails on any such token under ops/live/evidence. Rotating the bb project hub token is a credential change and rewriting a public repo's history is a force-push: both are Jarad's call, not an agent's. The token only makes a browse page of already-public objects unguessable; the objects themselves are public.
+status: open (Needs Jarad: rotate the bb hub token, decide on a history rewrite)
+
+### DW-37: Files the vault projector wrote before the epic 4 gate have no `vault_files` ownership row, and six live folders already merge two artifacts into one.
+origin: epic-4-gate findings F and G
+location: ~/.local/state/artifact-vault-projector/state.sqlite3; DeLoDocs Projects/*/<date>/<name>/
+source_spec: `spec-4-1-projector-consumes-published.md`
+severity: low
+reason: Ownership is recorded from the gate on. A pre-gate file therefore behaves as before on its first republish (a -<sha8> sibling), then is owned and replaced in place. Folders that two artifacts already share are not split: the new rule only stops a NEW artifact from joining an owned folder. Splitting means choosing which files belong to which artifact, and the vault is a Syncthing-synced Obsidian vault that is never committed to, so an operator does it with --move-folder when one is noticed.
+status: open
+
+### DW-38: The epic 1-3 proof scripts leave their probe artifacts in MinIO, R2 and the vault.
+origin: epic-4-gate finding J
+location: ops/live/*proof*.sh and evidence readmes
+source_spec: `spec-4-3-backfill-and-live-proof.md`
+severity: low
+reason: The probe notes and folders in DeLoDocs were removed by hand at the epic 4 gate. The service has no delete command (the artifact skill's delete path is operator-only), so a self-cleaning proof needs a delete door first. Epic 4's own live proof removes its probe note and artifact by hand and says so in its evidence.
 status: open

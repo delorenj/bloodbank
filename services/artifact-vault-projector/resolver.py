@@ -104,6 +104,7 @@ class Decision:
     candidates: list[dict[str, Any]]
     fingerprint: str
     jev: dict[str, Any] | None = None
+    waiting_on: list[str] = field(default_factory=list)  # registered relatives with no folder yet
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -248,8 +249,14 @@ def _child_names(path: Path, depth: int = 2) -> list[str]:
     return names
 
 
-def vault_folders(vault_root: Path, projects_dir: str, mapping: dict[str, str]) -> list[str]:
-    """Vault-relative candidate folders: Projects/* plus every mapped target."""
+def _under(folder: str, roots: tuple[str, ...]) -> bool:
+    return any(folder == r or folder.startswith(r.rstrip("/") + "/") for r in roots if r)
+
+
+def vault_folders(vault_root: Path, projects_dir: str, mapping: dict[str, str],
+                  exclude: tuple[str, ...] = ()) -> list[str]:
+    """Vault-relative candidate folders: Projects/* plus every mapped target, except any folder at
+    or under an `exclude` root (the default landing is a waiting room, never evidence)."""
     out: set[str] = set()
     base = vault_root / projects_dir
     try:
@@ -263,7 +270,7 @@ def vault_folders(vault_root: Path, projects_dir: str, mapping: dict[str, str]) 
         p = vault_root / target
         if p.is_dir() and not p.is_symlink():
             out.add(target)
-    return sorted(out)
+    return sorted(f for f in out if not _under(f, exclude))
 
 
 def find_moved(vault_root: Path, basename: str, max_depth: int = 4) -> list[str]:
@@ -296,6 +303,7 @@ def score_candidates(
     projects_dir: str,
     mapping: dict[str, str],
     registry: dict[str, dict[str, Any]] | None,
+    exclude: tuple[str, ...] = (),
 ) -> list[Candidate]:
     own = _alias_set(subject, registry, [subject.slug]) | {joined(a) for a in subject.aliases}
     own = {a for a in own if a}
@@ -323,7 +331,7 @@ def score_candidates(
         if reason not in c.reasons:
             c.reasons.append(reason)
 
-    for folder in vault_folders(vault_root, projects_dir, mapping):
+    for folder in vault_folders(vault_root, projects_dir, mapping, exclude):
         if subject.current_target and folder == subject.current_target:
             continue
         name = Path(folder).name
@@ -580,15 +588,19 @@ def decide(
     post: Callable[..., dict] | None = None,
     known_fingerprint: str | None = None,
     git_search: bool = True,
+    exclude: tuple[str, ...] = (),
 ) -> Decision:
     subject = build_subject(slug, hold_kind, mapping, registry, git_search=git_search)
-    candidates = score_candidates(subject, vault_root, projects_dir, mapping, registry)
+    candidates = score_candidates(subject, vault_root, projects_dir, mapping, registry, exclude)
     create = create_option(subject, projects_dir, vault_root)
     if create and any(c.score >= STRONG for c in candidates):
         # A strong existing home exists: never offer a sibling duplicate.
         create = None
+    # A relative only blocks a creation when it is a REAL project that has no folder yet. A former
+    # id that no registered project carries (an old name like `dubplate`) can never get a folder,
+    # so waiting on it held a slug forever.
     waiting_on = [s for s in subject.parents[:1] + subject.renamed_from + subject.renamed_to
-                  if s not in mapping and s != slug]
+                  if s not in mapping and s != slug and registry is not None and s in registry]
     if create and waiting_on:
         # The parent / renamed relative has no folder yet; once it does, this
         # slug is re-asked (Runtime re-schedules relatives), so wait instead
@@ -598,21 +610,30 @@ def decide(
     if known_fingerprint and known_fingerprint == fp:
         # Same evidence as the last "hold": asking again would only repeat it.
         return Decision(slug, hold_kind, "skip", None, None, "none",
-                        "evidence unchanged since the last hold", [], fp)
+                        "evidence unchanged since the last hold", [], fp, waiting_on=waiting_on)
     cand_json = [asdict(c) for c in candidates]
     if create:
         cand_json.append({"target": create, "score": None, "reasons": ["registered project, no existing folder"]})
 
     def hold(reason: str, decider: str, conf: float | None = None, jev: dict | None = None) -> Decision:
-        return Decision(slug, hold_kind, "hold", None, conf, decider, reason, cand_json, fp, jev)
+        return Decision(slug, hold_kind, "hold", None, conf, decider, reason, cand_json, fp, jev,
+                        waiting_on=waiting_on)
 
     def take(target: str, decider: str, conf: float | None, reason: str, jev: dict | None = None) -> Decision:
         if target.startswith(CREATE_PREFIX):
-            return Decision(slug, hold_kind, "create", target[len(CREATE_PREFIX):], conf, decider, reason, cand_json, fp, jev)
-        return Decision(slug, hold_kind, "map", target, conf, decider, reason, cand_json, fp, jev)
+            return Decision(slug, hold_kind, "create", target[len(CREATE_PREFIX):], conf, decider, reason,
+                            cand_json, fp, jev, waiting_on=waiting_on)
+        return Decision(slug, hold_kind, "map", target, conf, decider, reason, cand_json, fp, jev,
+                        waiting_on=waiting_on)
 
     if registry is None and not candidates:
         return hold("registry unreachable and no vault evidence", "none")
+
+    exact = _exact_name(candidates)
+    if exact:
+        # A folder named exactly like the slug is the answer; the model is never asked to second-guess
+        # it (Jev once sent heyma and green-in-between elsewhere, over their own folders).
+        return take(exact.target, "deterministic", exact.score, f"unambiguous match: {'; '.join(exact.reasons)}")
 
     key = key_fn() if use_jev else None
     if key:
@@ -653,6 +674,17 @@ def decide(
     if det:
         return take(det[0], "deterministic", det[1], det[2])
     return hold("no Jev key and no unambiguous deterministic match", "none")
+
+
+def _exact_name(candidates: list[Candidate]) -> Candidate | None:
+    """The one folder whose name IS the slug (or its registered name), clear of every rival."""
+    if not candidates:
+        return None
+    top = candidates[0]
+    runner = candidates[1].score if len(candidates) > 1 else 0.0
+    if top.score >= 1.0 and any(r.startswith("folder name matches") for r in top.reasons) and runner < 0.9:
+        return top
+    return None
 
 
 def _deterministic(

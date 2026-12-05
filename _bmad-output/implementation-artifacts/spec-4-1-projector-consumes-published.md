@@ -428,3 +428,9 @@ $ (same env) python3 services/artifact-vault-projector/main.py --status   # full
 rc=1
 ```
 
+## Epic 4 gate amendments (2026-12-05)
+
+- **Hidden and over-long files are skipped per file, not dead-lettered per fact.** The matrix row "Unsafe path ... hidden" is superseded: a leading `.` segment (`.memlog.md`, `.source.yaml`, `.git/`) or a segment over 200 UTF-8 bytes is not copied; the rest of the fact and its pointer note land and the note lists what stayed at the link. A fact with ONLY such files gets its note and no folder. `unsafe-path` is now reserved for malformed paths (empty, `.`/`..`, `/`, backslash, any C* character) and a malformed artifact NAME (a hidden or over-long name too, since it names the folder and the note). `--hold-retry` re-projects `unsafe-path` holds under these rules.
+- **Republish.** The sink records (vault_path, sha256) of every file it writes (`vault_files`). A republish replaces an untouched owned file in place (tmp + fsync + rename), removes owned files the new manifest dropped, and keeps a `-<sha8>` sibling only for a file a human edited. The Obsidian plugin's `pipeline-status:` frontmatter (prepended to new .md files) is not an edit. Closes DW-33.
+- **One folder, one artifact.** A second artifact whose folder is owned by another artifact lands in `<name>-<id8>` (the artifact id, so a republish of that artifact finds the same sibling).
+- **Re-projection obeys the backfill budget** (`--max-files`, `--max-bytes`, `--rate`): `--hold-resolve-map`, `--resolve --apply`, `--hold-retry` and the live resolver (`ARTIFACT_VAULT_REPROJECT_*`, continued every 60 s) never release a hold backlog in one burst.

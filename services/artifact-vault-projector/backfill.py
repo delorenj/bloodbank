@@ -16,6 +16,12 @@ run()   plan, then process candidates oldest first within the per-run caps
 Idempotent: a fact already projected, or carrying an unresolved hold, is not a
 candidate (holds belong to the --resolve / --hold-retry workflow), so a second
 run after completion processes 0 facts and writes nothing.
+
+`Budget` is the one per-run vault-write budget (planned files, planned bytes,
+files per second). The backfill spends it, and so does every path that
+re-projects held facts (`--hold-resolve-map`, `--resolve --apply`,
+`--hold-retry`, the live resolver): a released hold backlog reaches the
+Syncthing-synced vault at the same pace as history, never in one burst.
 """
 from __future__ import annotations
 
@@ -30,6 +36,71 @@ log = logging.getLogger("artifact-vault-projector")
 DEFAULT_MAX_FILES = 500
 DEFAULT_MAX_BYTES = 256 * 1024 * 1024
 DEFAULT_RATE = 10.0  # planned vault files per second
+
+
+def plan_cost(plan: Any) -> tuple[int, int]:
+    """Planned vault (files, bytes) of a published plan: a fetchable fact is its files plus
+    one note; a pointer-only fact is one note and no bytes; no plan (it holds) is nothing."""
+    if plan is None:
+        return 0, 0
+    if plan.files:
+        return len(plan.files) + 1, sum(f.bytes for f in plan.files)
+    return 1, 0
+
+
+class Budget:
+    """One run's vault-write budget: at most max_files planned files and max_bytes planned bytes,
+    paced at `rate` planned files per second from the start of the run. The first planned item of
+    a run always goes (progress is guaranteed); an item with no planned files costs nothing.
+    `stopped_by` names the cap that stopped the run (`max-files` | `max-bytes`), else None."""
+
+    def __init__(
+        self,
+        max_files: int = DEFAULT_MAX_FILES,
+        max_bytes: int = DEFAULT_MAX_BYTES,
+        rate: float = DEFAULT_RATE,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        self.max_files = max_files
+        self.max_bytes = max_bytes
+        self.rate = rate
+        self.clock = clock
+        self.sleep = sleep
+        self.start = clock()
+        self.files = 0
+        self.bytes = 0
+        self.stopped_by: str | None = None
+
+    def admit(self, files: int, size: int) -> bool:
+        if not files or not self.files:
+            return True
+        if self.files + files > self.max_files:
+            self.stopped_by = "max-files"
+            return False
+        if self.bytes + size > self.max_bytes:
+            self.stopped_by = "max-bytes"
+            return False
+        return True
+
+    def delay(self, files: int) -> float:
+        """Seconds to wait before an item with `files` planned files may go."""
+        if not files or not self.files or not self.rate > 0:
+            return 0.0
+        return max(0.0, self.start + self.files / self.rate - self.clock())
+
+    def pace(self, files: int) -> None:
+        wait = self.delay(files)
+        if wait > 0:
+            self.sleep(wait)
+
+    def charge(self, files: int, size: int) -> None:
+        self.files += files
+        self.bytes += size
+
+    def report(self) -> dict[str, Any]:
+        return {"files": self.files, "bytes": self.bytes, "stopped_by": self.stopped_by}
 
 
 class Backfill:
@@ -70,15 +141,7 @@ class Backfill:
         result, plan = self.projector.prepare_published(envelope, record_holds=False)
         return "candidate", result, plan
 
-    @staticmethod
-    def _cost(plan: Any) -> tuple[int, int]:
-        """Planned vault (files, bytes) of a plan: a fetchable fact is its files plus
-        one note; a pointer-only fact is one note and no bytes."""
-        if plan is None:
-            return 0, 0
-        if plan.files:
-            return len(plan.files) + 1, sum(f.bytes for f in plan.files)
-        return 1, 0
+    _cost = staticmethod(plan_cost)
 
     def plan(self) -> dict[str, Any]:
         """The dry-run report. Writes nothing."""
@@ -133,25 +196,16 @@ class Backfill:
 
         results: dict[str, int] = {}
         hold_kinds: dict[str, int] = {}
-        processed = files_used = bytes_used = 0
-        stopped_by: str | None = None
-        start = self.clock()
+        processed = 0
+        budget = Budget(self.max_files, self.max_bytes, self.rate, clock=self.clock, sleep=self.sleep)
         index = 0
         while index < len(candidates):
             env = candidates[index]
             result, plan = self.projector.prepare_published(env, record_holds=False)
             files, size = self._cost(plan)
-            if files and files_used:  # the first planned fact of a run always goes (progress is guaranteed)
-                if files_used + files > self.max_files:
-                    stopped_by = "max-files"
-                    break
-                if bytes_used + size > self.max_bytes:
-                    stopped_by = "max-bytes"
-                    break
-            if files and files_used and self.rate > 0:
-                wait = start + files_used / self.rate - self.clock()
-                if wait > 0:
-                    self.sleep(wait)
+            if not budget.admit(files, size):
+                break
+            budget.pace(files)
             try:
                 outcome = self.projector.handle(env)
                 kind = str(outcome.get("kind"))
@@ -162,9 +216,9 @@ class Backfill:
                 kind = "error"
             results[kind] = results.get(kind, 0) + 1
             processed += 1
-            files_used += files  # planned, whatever the outcome: the fetch and the pacing happened either way
-            bytes_used += size
+            budget.charge(files, size)  # planned, whatever the outcome: the fetch and the pacing happened either way
             index += 1
+        files_used, bytes_used, stopped_by = budget.files, budget.bytes, budget.stopped_by
         run: dict[str, Any] = {
             "processed": processed,
             "results": results,
