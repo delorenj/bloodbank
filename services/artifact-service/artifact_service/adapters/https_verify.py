@@ -15,7 +15,7 @@ from typing import Any, Callable, Mapping
 from ..pipeline import Refusal
 from .s3_store import BUCKETS
 
-__all__ = ["HttpsVerifier"]
+__all__ = ["HttpsVerifier", "HttpsVideoCheck", "VideoCheckError"]
 
 _CHUNK = 1 << 16
 
@@ -62,3 +62,51 @@ class HttpsVerifier:
                 if not chunk:
                     return digest.hexdigest()
                 digest.update(chunk)
+
+
+class VideoCheckError(Exception):
+    """The public https read did not return what the service wrote (the pipeline naks and retries)."""
+
+
+class HttpsVideoCheck:
+    """The anonymous https check for a video object (AD-10, story 3.3): the page is read in full
+    and hashed (it is small and it is what players load); media is not downloaded, a HEAD must be
+    200 with ``Content-Length`` equal to the bytes written. Sent with ``Cache-Control: no-cache``,
+    and never any credential. Anything but a match raises ``VideoCheckError``."""
+
+    def __init__(
+        self,
+        opener: Callable[..., Any] = urllib.request.urlopen,
+        timeout: float = 60,
+    ) -> None:
+        self._opener = opener
+        self._timeout = timeout
+
+    def check(self, url: str, sha256: str, size: int, full: bool) -> None:
+        headers = {"Cache-Control": "no-cache", "User-Agent": "artifact-service/1"}
+        request = urllib.request.Request(url, headers=headers, method="GET" if full else "HEAD")
+        try:
+            response = self._opener(request, timeout=self._timeout)
+        except urllib.error.HTTPError as exc:
+            raise VideoCheckError(f"public check: HTTP {exc.code}") from None
+        with response:
+            status = getattr(response, "status", None)
+            if status is None:
+                status = response.getcode()
+            if status != 200:
+                raise VideoCheckError(f"public check: HTTP {status}")
+            if not full:
+                length = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
+                if length is None or str(length).strip() != str(int(size)):
+                    raise VideoCheckError("public check: Content-Length differs from the bytes written")
+                return
+            digest = hashlib.sha256()
+            total = 0
+            while True:
+                chunk = response.read(_CHUNK)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                total += len(chunk)
+        if digest.hexdigest() != sha256 or total != int(size):
+            raise VideoCheckError("public check: the served bytes differ from the bytes written")

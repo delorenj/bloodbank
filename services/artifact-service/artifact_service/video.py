@@ -93,6 +93,7 @@ SIGNAL_EXITS = frozenset({129, 130, 131, 134, 137, 139, 143})  # HUP INT QUIT AB
 _HEAVY_AUTO = object()  # heavy=<auto>: shutil.which("heavy"), else ~/.local/bin/heavy, else none
 _ABS_PATH = re.compile(r"(?<![\w.>])/(?:[\w.@+~-]+/)*[\w.@+~-]+")
 _SAFE_SUFFIX = re.compile(r"\.[a-z0-9]{1,8}")
+_TOKEN_DIR = re.compile(r"[0-9a-f]{16,64}")
 
 
 # --------------------------------------------------------------------------- errors
@@ -864,7 +865,7 @@ class LocalVideoSink:
             raise ValueError("an unsafe sink key")
         return self.root.joinpath(*parts)
 
-    def put_file(self, key: str, path: Path, content_type: str, cache_control: str) -> None:
+    def put_file(self, key: str, path: Path, content_type: str, cache_control: str, sha256: str) -> None:
         target = self._path(key)
         target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_name(f".{target.name}.part")
@@ -896,6 +897,24 @@ class LocalVideoSink:
             except OSError:
                 break
             parent = parent.parent
+
+    def find_token(self, name: str) -> str | None:
+        """The token directory that holds a page called ``name``; the newest when several do."""
+        found: list[tuple[float, str]] = []
+        try:
+            entries = list(self.root.iterdir())
+        except OSError:
+            return None
+        for entry in entries:
+            if not entry.is_dir() or not _TOKEN_DIR.fullmatch(entry.name):
+                continue
+            try:
+                page = entry / name
+                if page.is_file():
+                    found.append((page.stat().st_mtime, entry.name))
+            except OSError:
+                continue
+        return max(found)[1] if found else None
 
     def sha256(self, key: str) -> str | None:
         try:

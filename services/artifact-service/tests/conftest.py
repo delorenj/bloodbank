@@ -283,23 +283,37 @@ class FakeStaging:
 
 
 class FakeVideoSink:
-    """The ``VideoSink`` port over a dict: key -> (bytes, content type, cache control)."""
+    """The ``VideoSink`` port over a dict: key -> (bytes, content type, cache control). Like R2 it
+    stores the sha256 it was given with the object and answers ``sha256(key)`` from it."""
 
     def __init__(self, log=None, chaos=None):
         self.log = log if log is not None else []
         self.chaos = chaos or Chaos()
         self.objects: dict[str, tuple[bytes, str, str]] = {}
+        self.shas: dict[str, str] = {}
+        self.stamps: dict[str, int] = {}
+        self.put_keys: list[str] = []
         self.put_count = 0
+        self.put_delay = 0.0  # seconds a put blocks (a slow upload)
         self.deletes: list[str] = []
         self.fail_put: Exception | None = None
+        self.fail_put_key = None  # a predicate on the key: only matching puts raise ``fail_put``
+        self.fail_find: Exception | None = None
+        self.find_calls = 0
+        self.find_barrier: threading.Barrier | None = None  # passes only if resolvers overlap
         self.corrupt = False
 
-    def put_file(self, key, path, content_type, cache_control):
+    def put_file(self, key, path, content_type, cache_control, sha256):
         self.log.append("vput")
         self.chaos.hit("vput")
-        if self.fail_put is not None:
+        if self.put_delay:
+            threading.Event().wait(self.put_delay)
+        if self.fail_put is not None and (self.fail_put_key is None or self.fail_put_key(key)):
             raise self.fail_put
         self.objects[key] = (Path(path).read_bytes(), content_type, cache_control)
+        self.shas[key] = sha256
+        self.stamps[key] = len(self.put_keys) + 1
+        self.put_keys.append(key)
         self.put_count += 1
 
     def list_keys(self, prefix):
@@ -310,16 +324,78 @@ class FakeVideoSink:
         self.log.append("vdelete")
         self.deletes.append(key)
         self.objects.pop(key, None)
+        self.shas.pop(key, None)
 
     def sha256(self, key):
         self.log.append("vverify")
         found = self.objects.get(key)
         if found is None:
             return None
-        return "0" * 64 if self.corrupt else hashlib.sha256(found[0]).hexdigest()
+        if self.corrupt:
+            return "0" * 64
+        return self.shas.get(key) or hashlib.sha256(found[0]).hexdigest()
+
+    def find_token(self, name):
+        self.log.append("vfind")
+        self.find_calls += 1
+        if self.fail_find is not None:
+            raise self.fail_find
+        if self.find_barrier is not None:
+            self.find_barrier.wait(5)
+        hits = []
+        for key in self.objects:
+            token, _, rest = key.partition("/")
+            if rest == name and len(token) >= 16:
+                hits.append((self.stamps.get(key, 0), token))
+        return max(hits)[1] if hits else None
 
     def keys(self):
         return sorted(self.objects)
+
+
+class FakePurger:
+    """The ``Purger`` port: records every call's URL list; ``fail_when`` (a predicate on the URL list)
+    makes the matching calls raise."""
+
+    def __init__(self, log=None):
+        self.log = log if log is not None else []
+        self.calls: list[list[str]] = []
+        self.fail_when = None
+
+    def purge(self, urls):
+        self.log.append("purge")
+        self.calls.append(list(urls))
+        if self.fail_when is not None and self.fail_when(list(urls)):
+            raise RuntimeError("purge failed")
+
+
+class FakeVideoCheck:
+    """The ``VideoCheck`` port: reads the public URL from the sink's own objects (so a hash or a
+    length that differs from the bytes written raises), and records every call."""
+
+    def __init__(self, sink, base="https://v.delo.sh", log=None):
+        self.sink = sink
+        self.base = base
+        self.log = log if log is not None else []
+        self.calls: list[tuple[str, str, int, bool]] = []
+        self.fail: Exception | None = None
+        self.fail_when = None  # a predicate on (url, full): only those checks raise
+
+    def check(self, url, sha256, size, full):
+        import urllib.parse
+
+        self.log.append("vcheck")
+        self.calls.append((url, sha256, size, full))
+        if self.fail is not None and (self.fail_when is None or self.fail_when(url, full)):
+            raise self.fail
+        key = urllib.parse.unquote(url[len(self.base) + 1 :])
+        found = self.sink.objects.get(key)
+        if found is None:
+            raise RuntimeError("public check: HTTP 404")
+        if len(found[0]) != size:
+            raise RuntimeError("public check: Content-Length differs")
+        if full and hashlib.sha256(found[0]).hexdigest() != sha256:
+            raise RuntimeError("public check: bytes differ")
 
 
 def probe_json(*, vcodec="hevc", pix_fmt="yuv420p10le", width=3840, height=2160, acodec="aac",
@@ -584,6 +660,8 @@ class Rig:
         self.video = video
         self.work_root = tmp_path / "work"
         self.vsink = FakeVideoSink(self.log, self.chaos) if video else None
+        self.purger = FakePurger(self.log) if video else None
+        self.vcheck = FakeVideoCheck(self.vsink, log=self.log) if video else None
         self.runner = FakeRunner(self.log, self.chaos) if video else None
         self.free = [10**13]  # bytes the fake disk reports free
         self.encoder = None
@@ -617,6 +695,8 @@ class Rig:
             clock=lambda: T0,
             video=self.vsink,
             encoder=self.encoder,
+            purger=self.purger,
+            video_check=self.vcheck,
         )
         self.pipeline = Pipeline(self.ledger, ports, public_base=PUBLIC)
         return self.pipeline

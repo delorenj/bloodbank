@@ -47,12 +47,14 @@ __all__ = [
     "Pipeline",
     "Policy",
     "Ports",
+    "Purger",
     "Refusal",
     "StagedBlobMissing",
     "Staging",
     "Store",
     "TransientError",
     "Verifier",
+    "VideoCheck",
     "VideoSink",
     "nak_delay",
 ]
@@ -161,13 +163,31 @@ class Staging(Protocol):
 
 
 class VideoSink(Protocol):
-    """Where a video's encoded objects go; keys are ``<token>/<path>``. Story 3.2 ships a local
-    directory (``video.LocalVideoSink``); story 3.3 adds R2."""
+    """Where a video's encoded objects go; keys are ``<token>/<path>``. A local directory
+    (``video.LocalVideoSink``) or R2 (``adapters.r2_store.R2VideoSink``, story 3.3). ``put_file``
+    stores ``sha256`` with the object and ``sha256(key)`` answers from it (R2: ``head_object``
+    metadata), so a duplicate check or a verify never reads video bytes back."""
 
-    def put_file(self, key: str, path: Path, content_type: str, cache_control: str) -> None: ...
+    def put_file(self, key: str, path: Path, content_type: str, cache_control: str, sha256: str) -> None: ...
     def list_keys(self, prefix: str) -> list[str]: ...
     def delete(self, key: str) -> None: ...
     def sha256(self, key: str) -> str | None: ...
+    def find_token(self, name: str) -> str | None:
+        """The token of the page ``<token>/<name>`` (the newest when several), else None."""
+        ...
+
+
+class Purger(Protocol):
+    """Evicts URLs from the CDN edge (Cloudflare in 3.3). Raises when the purge failed."""
+
+    def purge(self, urls: list[str]) -> None: ...
+
+
+class VideoCheck(Protocol):
+    """The anonymous public read of a published video object (AD-10). Raises when the bytes served
+    are not the bytes written: ``full`` hashes the whole body, otherwise a HEAD checks the length."""
+
+    def check(self, url: str, sha256: str, size: int, full: bool) -> None: ...
 
 
 @contextmanager
@@ -220,6 +240,10 @@ class Ports:
     # Kind ``video`` is served only when BOTH are set (story 3.2); gallery never is (story 3.4).
     video: VideoSink | None = None
     encoder: VideoEncoder | None = None
+    # Optional (story 3.3): without a purger nothing is evicted and the prune is not gated on it;
+    # without a check the public read is skipped. The live unit wires both with R2.
+    purger: Purger | None = None
+    video_check: VideoCheck | None = None
 
 
 @dataclass(frozen=True)
@@ -551,25 +575,38 @@ class Pipeline:
     # ------------------------------------------------------------------ video
 
     def _process_video(self, delivery: Delivery, view: CommandView, ws: Workspace) -> Outcome:
-        """The heavy-lane path for ``kind: video`` (story 3.2). Order: final-row replay, accepted,
-        location lock, head (duplicate / superseded), resume-or-(disk, materialize, policy, encode),
-        build the fact, sink put (media, then the page), verify, prune, ONE commit, reply, ack."""
+        """The heavy-lane path for ``kind: video`` (stories 3.2, 3.3). Order: final-row replay, token
+        resolution (read-only), accepted, location lock, token binding, head (duplicate / superseded),
+        resume-or-(disk, materialize, policy, encode), build the fact, sink put (media, then the
+        page), verify, purge, public check, prune, ONE commit, reply, ack."""
         ports = self.ports
         delivery.progress()
 
         stored = self.ledger.final_reply(view.command_id)
         if stored is not None:
             return self._replay(delivery, stored)  # no accepted, no encode, no put
-        self._announce(delivery, view)
+        sent = view.video["token"]  # type: ignore[index]
+        token, basis = self._resolve_token(delivery, view)
+        view = self._with_token(view, token)
+        self._announce(delivery, view, url_changed=token != sent)
 
         with self._location(view.location, delivery):
             delivery.progress()
+            # The binding is the atomic decision for one name: the first to bind wins, whatever
+            # the pre-lock resolution saw (a concurrent first publish of one name from two machines).
+            now = ports.clock()
+            bound, _ = self.ledger.bind_video_token(view.name, token, basis, view.command_id, contract.iso(now))
+            if bound != token:
+                view = self._with_token(view, bound)
+            changed = bound != sent
+            if changed:
+                self._record_override(view, sent, bound, now)
             head = self.ledger.head(view.location)
             now = ports.clock()
 
             fact_id = self._video_duplicate(delivery, view, head)
             if fact_id is not None:
-                reply = self._video_reply(view, "duplicate", now, event_ids=[fact_id])
+                reply = self._video_reply(view, "duplicate", now, url_changed=changed, event_ids=[fact_id])
                 return self._commit_and_answer(
                     delivery, view, reply, final=True, now=now,
                     location=self._location_row(delivery, view, head),
@@ -581,7 +618,13 @@ class Pipeline:
                 reply = self._video_reply(view, "superseded", now)
                 return self._commit_and_answer(delivery, view, reply, final=True, now=now)
 
-            self._check_token(delivery, view)
+            try:
+                self._check_token(delivery, view)
+            except Refusal:
+                # Refused before anything was written: the name must not stay tied to a token whose
+                # prefix holds another video (it would be refused on every later publish).
+                self.ledger.release_video_token(view.name, view.command_id)
+                raise
             encoded = ws.finished()  # a finished encode is reused: no second ffmpeg run
             if encoded is None:
                 encoded = self._encode(delivery, view, ws)
@@ -591,7 +634,7 @@ class Pipeline:
             fact = contract.build_fact(
                 view, now=now, public_base=self.public_base, video_base=self.video_base, outputs=outputs
             )
-            reply = self._video_reply(view, "published", now, event_ids=[fact["id"]])
+            reply = self._video_reply(view, "published", now, url_changed=changed, event_ids=[fact["id"]])
             self._video_publish(delivery, view, encoded)
 
             location = self._location_row(delivery, view, head)
@@ -599,6 +642,34 @@ class Pipeline:
             return self._commit_and_answer(
                 delivery, view, reply, final=True, now=now, outbox=outbox, location=location
             )
+
+    # -- token authority (story 3.3)
+
+    def _resolve_token(self, delivery: Delivery, view: CommandView) -> tuple[str, str]:
+        """The token this name is published under, read-only: the ledger binding, else the newest
+        R2 page for the name (a video published before the service existed), else the token the
+        client sent. Returns ``(token, basis)``."""
+        bound = self.ledger.video_token(view.name)
+        if bound is not None:
+            return bound, "ledger"
+        delivery.progress()
+        with _heartbeat(delivery):
+            found = self.ports.video.find_token(view.name)  # type: ignore[union-attr]
+        if found is not None:
+            return found, "sink"
+        return view.video["token"], "sent"  # type: ignore[index]
+
+    @staticmethod
+    def _with_token(view: CommandView, token: str) -> CommandView:
+        """``view`` addressed under ``token``: its sink prefix and the ``video.token`` the page, the
+        fact and every reply are built from. The ids (artifact_id, idempotency_key) are untouched."""
+        if view.video is not None and view.video.get("token") == token:
+            return view
+        return replace(view, prefix=f"{token}/", video={**(view.video or {}), "token": token})
+
+    def _record_override(self, view: CommandView, sent: str, kept: str, now: datetime) -> None:
+        self.ledger.record_token_override(view.command_id, view.name, sent, kept, contract.iso(now))
+        log.info("video token kept for %s: the service replaced the sent token (command %s)", view.name, view.command_id)
 
     def _video_reply(self, view: CommandView, state: str, now: datetime, **extra) -> dict:
         return contract.build_reply(
@@ -611,11 +682,11 @@ class Pipeline:
             **extra,
         )
 
-    def _announce(self, delivery: Delivery, view: CommandView) -> None:
+    def _announce(self, delivery: Delivery, view: CommandView, url_changed: bool = False) -> None:
         """The interim ``accepted`` reply: not ledgered, best effort (the client keeps waiting for
         the terminal reply either way)."""
         try:
-            reply = self._video_reply(view, "accepted", self.ports.clock())
+            reply = self._video_reply(view, "accepted", self.ports.clock(), url_changed=url_changed)
             self.ports.bus.publish_reply(contract.dumps(reply).encode("utf-8"), reply["id"])
         except Exception as exc:
             log.warning("accepted reply for %s was not sent (%s)", view.command_id, type(exc).__name__)
@@ -652,7 +723,9 @@ class Pipeline:
         """One token is one video: another name's page under this prefix would be deleted by the
         prune, so refuse before anything is written."""
         delivery.progress()
-        for key in self.ports.video.list_keys(view.prefix):  # type: ignore[union-attr]
+        with _heartbeat(delivery):
+            held = self.ports.video.list_keys(view.prefix)  # type: ignore[union-attr]
+        for key in held:
             rest = key[len(view.prefix):] if key.startswith(view.prefix) else ""
             if rest != view.name and not re.fullmatch(re.escape(view.name) + r"-[0-9a-f]{10}\.(mp4|jpg|vtt)", rest):
                 raise Refusal(
@@ -703,15 +776,26 @@ class Pipeline:
             items.append(Material(spec, data))
         return items
 
+    def _video_url(self, key: str) -> str:
+        return contract.video_object_url(self.video_base, key)
+
     def _video_publish(self, delivery: Delivery, view: CommandView, encoded: Encoded) -> None:
-        """Media first, the page last, then verify every object and prune the rest of the token."""
-        sink = self.ports.video
+        """Media first, the page last (a key the sink already holds with the same sha256 is not put
+        again, so a redelivery after a partial upload uploads nothing twice), then verify every
+        object from the sink's stored sha256, purge the page, check it over https, prune the rest of
+        the token (only after the page purge: no cached page may point at deleted media) and purge
+        what was pruned. Puts, verify, purge, check and prune run under the heartbeat."""
+        ports = self.ports
+        sink = ports.video
         ordered = sorted(encoded.outputs, key=lambda o: o.path == view.name)  # stable: the page is last
         for output in ordered:
+            key = view.prefix + output.path
             delivery.progress()
             with _heartbeat(delivery):
+                if sink.sha256(key) == output.sha256:  # type: ignore[union-attr]
+                    continue
                 sink.put_file(  # type: ignore[union-attr]
-                    view.prefix + output.path, encoded.path_of(output), output.content_type, output.cache_control
+                    key, encoded.path_of(output), output.content_type, output.cache_control, output.sha256
                 )
         for output in ordered:
             delivery.progress()
@@ -719,12 +803,42 @@ class Pipeline:
                 got = sink.sha256(view.prefix + output.path)  # type: ignore[union-attr]
             if got != output.sha256:
                 raise TransientError("an object did not verify after write")
+
+        page_purged = True
+        if ports.purger is not None:
+            delivery.progress()
+            with _heartbeat(delivery):
+                try:
+                    ports.purger.purge([self._video_url(view.prefix + view.name)])
+                except Exception as exc:  # best effort: the 60 s page cache expires on its own
+                    page_purged = False
+                    log.warning("page cache purge failed for %s (%s)", view.command_id, type(exc).__name__)
+        if ports.video_check is not None:
+            for output in ordered:
+                delivery.progress()
+                with _heartbeat(delivery):
+                    ports.video_check.check(
+                        self._video_url(view.prefix + output.path),
+                        output.sha256,
+                        output.bytes,
+                        output.path == view.name,
+                    )
+        if not page_purged:
+            return  # the old media stays until the next publish of the name
+
         delivery.progress()
         keep = {view.prefix + o.path for o in encoded.outputs}
-        for key in sink.list_keys(view.prefix):  # type: ignore[union-attr]
-            if key.startswith(view.prefix) and key not in keep:
-                delivery.progress()
-                sink.delete(key)  # type: ignore[union-attr]
+        pruned: list[str] = []
+        with _heartbeat(delivery):
+            for key in sink.list_keys(view.prefix):  # type: ignore[union-attr]
+                if key.startswith(view.prefix) and key not in keep:
+                    sink.delete(key)  # type: ignore[union-attr]
+                    pruned.append(key)
+            if pruned and ports.purger is not None:
+                try:
+                    ports.purger.purge([self._video_url(key) for key in pruned])
+                except Exception as exc:
+                    log.warning("pruned-object cache purge failed for %s (%s)", view.command_id, type(exc).__name__)
 
     # ------------------------------------------------------------------ steps
 

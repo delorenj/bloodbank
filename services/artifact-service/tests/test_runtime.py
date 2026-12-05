@@ -332,3 +332,24 @@ def test_fake_storage_objects_are_verified_by_hash():
     assert store.list_keys("minio-projects", "p/") == ["p/2026-12-04/n/index.html"]
     store.delete("minio-projects", "p/2026-12-04/n/index.html")
     assert store.list_keys("minio-projects", "p/") == []
+
+
+# ---------------------------------------------------------------- video settings (story 3.3)
+
+
+def test_video_settings_default_and_read_the_env(tmp_path):
+    default = runtime.Settings.from_env({})
+    assert default.video_base == "https://v.delo.sh" and default.video_work_root is None
+    custom = runtime.Settings.from_env(
+        {"ARTIFACT_SERVICE_VIDEO_BASE": "https://videos.example.test", "ARTIFACT_SERVICE_VIDEO_WORK": str(tmp_path / "w")}
+    )
+    assert custom.video_base == "https://videos.example.test" and custom.video_work_root == tmp_path / "w"
+    assert custom.resolved_video_work_root() == tmp_path / "w"
+
+
+def test_the_video_work_root_defaults_beside_the_state_file(tmp_path):
+    state = tmp_path / "st" / "state.sqlite3"
+    assert runtime.Settings.from_env({}, state=state).resolved_video_work_root() == tmp_path / "st" / "video-work"
+    fake = runtime.Settings.from_env({}, fake_storage=True)
+    assert fake.resolved_video_work_root().name == "video-work"
+    assert fake.resolved_video_work_root().parent == fake.resolved_state_path().parent

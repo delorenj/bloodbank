@@ -11,10 +11,10 @@ from pathlib import Path
 import pytest
 
 from artifact_service import ledger as ledger_mod
-from artifact_service.__main__ import _log_level, main
+from artifact_service.__main__ import VideoPorts, _log_level, build_video_ports, main
 from artifact_service.runtime import Settings
 from artifact_service.pipeline import MAX_DELIVER
-from artifact_service.adapters import s3_store
+from artifact_service.adapters import r2_store, s3_store
 from artifact_service.adapters.https_verify import HttpsVerifier
 from artifact_service.adapters.s3_store import S3Staging, S3Store
 from artifact_service.fake_storage import MemoryStore, MemoryVerifier
@@ -164,6 +164,15 @@ def test_from_env_textfile_honours_the_injected_env_not_os_environ(tmp_path, mon
 
 # ---------------------------------------------------------------- the wiring of `run`
 
+VIDEO_ENV = (
+    r2_store.R2_ACCESS_KEY_ENV,
+    r2_store.R2_SECRET_KEY_ENV,
+    r2_store.R2_ENDPOINT_ENV,
+    r2_store.CF_PURGE_TOKEN_ENV,
+    r2_store.CF_ZONE_ID_ENV,
+)
+VIDEO_VALUES = dict(zip(VIDEO_ENV, ("r2-ak", "r2-sk", "https://acct.r2.example", "cf-token", "cf-zone")))
+
 ENV_OP = ROOT.parents[1] / "ops" / "systemd" / "artifact-service" / "artifact-service.env.op"
 
 
@@ -180,9 +189,10 @@ def wired(tmp_path, monkeypatch):
         return sentinel
 
     class FakeRuntime:
-        def __init__(self, settings, ledger, store, verifier, policy, hubs=None, staging=None):
+        def __init__(self, settings, ledger, store, verifier, policy, hubs=None, staging=None, **video):
             seen["runtime"] = types.SimpleNamespace(
-                settings=settings, store=store, verifier=verifier, policy=policy, hubs=hubs, staging=staging
+                settings=settings, store=store, verifier=verifier, policy=policy, hubs=hubs, staging=staging,
+                video=video,
             )
 
         async def run(self):
@@ -195,6 +205,8 @@ def wired(tmp_path, monkeypatch):
     monkeypatch.setenv("ARTIFACT_SERVICE_STATE", str(tmp_path / "state.sqlite3"))
     monkeypatch.delenv("ARTIFACT_SERVICE_FAKE_STORAGE", raising=False)
     monkeypatch.delenv(HUB_TOKEN_ENV, raising=False)
+    for name in VIDEO_ENV:
+        monkeypatch.delenv(name, raising=False)
     seen["client"] = sentinel
     return seen
 
@@ -307,3 +319,110 @@ def test_env_file_carries_the_env_names_the_code_reads():
     assert values[s3_store.SECRET_KEY_ENV].startswith("op://DeLoSecrets/")
     assert values[s3_store.ENDPOINT_ENV]
     assert values[HUB_TOKEN_ENV] == "op://DeLoSecrets/osv2ikrkqowlquv6vkyn3xx6au/credential"
+    for name in VIDEO_ENV:
+        assert values[name].startswith("op://DeLoSecrets/yd5qvshbstx2kfn2gualwm2jwa/")
+    assert values[r2_store.R2_ACCESS_KEY_ENV].endswith("/access_key_id")
+    assert values[r2_store.R2_SECRET_KEY_ENV].endswith("/secret_access_key")
+    assert values[r2_store.R2_ENDPOINT_ENV].endswith("/endpoint")
+    assert values[r2_store.CF_PURGE_TOKEN_ENV].endswith("/purge_token")
+    assert values[r2_store.CF_ZONE_ID_ENV].endswith("/zone_id")
+    assert values["ARTIFACT_SERVICE_VIDEO_BASE"] == "https://v.delo.sh"
+
+
+# ---------------------------------------------------------------- video wiring (story 3.3)
+
+
+def _video_settings(tmp_path, **kw):
+    return Settings.from_env({"ARTIFACT_SERVICE_STATE": str(tmp_path / "s.sqlite3"), **kw})
+
+
+def test_video_settings_read_the_env_with_defaults(tmp_path):
+    base = Settings.from_env({"ARTIFACT_SERVICE_STATE": str(tmp_path / "s.sqlite3")})
+    assert base.video_base == "https://v.delo.sh"
+    assert base.resolved_video_work_root() == tmp_path / "video-work"
+    custom = Settings.from_env(
+        {"ARTIFACT_SERVICE_VIDEO_BASE": "https://v.example", "ARTIFACT_SERVICE_VIDEO_WORK": str(tmp_path / "w")}
+    )
+    assert custom.video_base == "https://v.example" and custom.resolved_video_work_root() == tmp_path / "w"
+
+
+def test_all_five_values_wire_the_four_video_ports(tmp_path):
+    from artifact_service.adapters.https_verify import HttpsVideoCheck
+    from artifact_service.adapters.r2_store import CloudflarePurge, R2VideoSink
+    from artifact_service.video import VideoEncoder
+
+    client = object()
+    seen = []
+    ports = build_video_ports(_video_settings(tmp_path), VIDEO_VALUES, client_factory=lambda env: (seen.append(dict(env)), client)[1])
+    assert isinstance(ports, VideoPorts)
+    assert isinstance(ports.video, R2VideoSink) and ports.video._client is client and ports.video.bucket == "video"
+    assert isinstance(ports.encoder, VideoEncoder)
+    assert isinstance(ports.purger, CloudflarePurge)
+    assert isinstance(ports.video_check, HttpsVideoCheck)
+    assert seen == [VIDEO_VALUES]
+
+
+@pytest.mark.parametrize("missing", VIDEO_ENV)
+def test_any_missing_value_leaves_video_unwired_without_exiting(tmp_path, caplog, missing):
+    env = {k: v for k, v in VIDEO_VALUES.items() if k != missing}
+    with caplog.at_level("INFO", logger="artifact_service"):
+        assert build_video_ports(_video_settings(tmp_path), env, client_factory=lambda e: object() if all(
+            e.get(n) for n in VIDEO_ENV[:3]) else r2_store.make_r2_client(e)) is None
+    assert "video=off" in caplog.text
+    assert "r2-sk" not in caplog.text and "cf-token" not in caplog.text
+
+
+def test_nothing_configured_is_one_info_line(tmp_path, caplog):
+    with caplog.at_level("INFO", logger="artifact_service"):
+        assert build_video_ports(_video_settings(tmp_path), {}) is None
+    (rec,) = [r for r in caplog.records if "video=off" in r.getMessage()]
+    assert rec.levelname == "INFO"
+
+
+def test_a_partial_set_is_an_error_log_not_an_exit(tmp_path, caplog):
+    for env in ({k: v for k, v in VIDEO_VALUES.items() if k != r2_store.R2_SECRET_KEY_ENV},
+                {k: v for k, v in VIDEO_VALUES.items() if k != r2_store.CF_ZONE_ID_ENV}):
+        caplog.clear()
+        with caplog.at_level("INFO", logger="artifact_service"):
+            assert build_video_ports(_video_settings(tmp_path), env) is None
+        assert any(r.levelname == "ERROR" and "video=off" in r.getMessage() for r in caplog.records)
+
+
+def test_fake_storage_never_wires_video(tmp_path):
+    settings = Settings.from_env({"ARTIFACT_SERVICE_FAKE_STORAGE": "1", "ARTIFACT_SERVICE_STATE": str(tmp_path / "s")})
+    assert build_video_ports(settings, VIDEO_VALUES, client_factory=lambda e: object()) is None
+
+
+def test_run_with_the_five_values_passes_the_video_ports_to_the_runtime(wired, monkeypatch):
+    from artifact_service.adapters.r2_store import CloudflarePurge, R2VideoSink
+
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_ACCESS_KEY", "ak")
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_SECRET_KEY", "sk")
+    monkeypatch.setenv(HUB_TOKEN_ENV, HUB_TOKEN)
+    for name, value in VIDEO_VALUES.items():
+        monkeypatch.setenv(name, value)
+    made = object()
+    monkeypatch.setattr(r2_store, "make_r2_client", lambda env: made)
+    assert main(["run"]) == 0
+    video = wired["runtime"].video
+    assert set(video) == {"video", "encoder", "purger", "video_check"}
+    assert isinstance(video["video"], R2VideoSink) and video["video"]._client is made
+    assert isinstance(video["purger"], CloudflarePurge)
+
+
+def test_run_without_video_values_passes_no_video_ports(wired, monkeypatch):
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_ACCESS_KEY", "ak")
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_SECRET_KEY", "sk")
+    monkeypatch.setenv(HUB_TOKEN_ENV, HUB_TOKEN)
+    assert main(["run"]) == 0
+    assert wired["runtime"].video == {}
+
+
+def test_run_with_a_partial_video_set_still_serves_page_and_file(wired, monkeypatch, capsys):
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_ACCESS_KEY", "ak")
+    monkeypatch.setenv("ARTIFACT_SERVICE_S3_SECRET_KEY", "sk")
+    monkeypatch.setenv(HUB_TOKEN_ENV, HUB_TOKEN)
+    monkeypatch.setenv(r2_store.R2_ACCESS_KEY_ENV, "only-this")
+    assert main(["run"]) == 0
+    assert wired["runtime"].video == {}
+    assert "only-this" not in capsys.readouterr().err

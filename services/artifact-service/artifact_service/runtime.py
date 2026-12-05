@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import ledger as ledger_mod
-from .contract import COMMAND_TYPE, DEFAULT_PUBLIC_BASE
+from .contract import COMMAND_TYPE, DEFAULT_PUBLIC_BASE, DEFAULT_VIDEO_BASE
 from .metrics import default_textfile_path
 from .pipeline import MAX_DELIVER
 
@@ -87,6 +87,8 @@ class Settings:
     textfile: Path | None = None
     public_base: str = DEFAULT_PUBLIC_BASE
     s3_endpoint: str = "https://s3.delo.sh"  # credentials are never settings: they stay in the env
+    video_base: str = DEFAULT_VIDEO_BASE  # where r2-video pages are served (the entry URL)
+    video_work_root: Path | None = None  # encode scratch space; default <state dir>/video-work
 
     @classmethod
     def from_env(
@@ -109,6 +111,12 @@ class Settings:
             textfile=default_textfile_path(env),
             public_base=env.get("ARTIFACT_SERVICE_PUBLIC_BASE") or DEFAULT_PUBLIC_BASE,
             s3_endpoint=env.get("ARTIFACT_SERVICE_S3_ENDPOINT") or cls.s3_endpoint,
+            video_base=env.get("ARTIFACT_SERVICE_VIDEO_BASE") or DEFAULT_VIDEO_BASE,
+            video_work_root=(
+                Path(env["ARTIFACT_SERVICE_VIDEO_WORK"]).expanduser()
+                if env.get("ARTIFACT_SERVICE_VIDEO_WORK")
+                else None
+            ),
         )
 
     def resolved_state_path(self) -> Path:
@@ -116,6 +124,12 @@ class Settings:
         if self.state_path is not None:
             return self.state_path
         return ledger_mod.fake_storage_path() if self.fake_storage else ledger_mod.default_path()
+
+    def resolved_video_work_root(self) -> Path:
+        """An explicit path wins; else ``video-work`` beside the ledger."""
+        if self.video_work_root is not None:
+            return self.video_work_root
+        return self.resolved_state_path().parent / "video-work"
 
 
 # --------------------------------------------------------------------------- consumer

@@ -18,6 +18,8 @@ COLUMNS = {
         "share_token_sha256", "head_seq",
     ],
     "outbox": ["event_id", "command_id", "envelope_json", "created_at", "published_at"],
+    "video_token": ["name", "token", "basis", "command_id", "decided_at"],
+    "video_token_override": ["command_id", "name", "sent_token", "kept_token", "decided_at"],
     "dead_letter": [
         "id", "command_id", "idempotency_key", "artifact_id", "error_code", "error", "deliveries",
         "created_at",
@@ -242,5 +244,66 @@ def test_head_seq_only_moves_forward(tmp_path):
         commit(ledger, location=loc)
         commit(ledger, location={**loc, "head_seq": 4}, command_id="00000000-0000-4000-8000-000000000002")
         assert ledger.head("L")["head_seq"] == 9
+    finally:
+        ledger.close()
+
+
+# ---------------------------------------------------------------- video token authority (story 3.3)
+
+
+def test_the_first_binding_of_a_name_is_final(tmp_path):
+    ledger = Ledger(tmp_path / "state.sqlite3")
+    try:
+        assert ledger.video_token("clip") is None
+        assert ledger.bind_video_token("clip", "a" * 16, "sink", "c1", NOW) == ("a" * 16, True)
+        assert ledger.bind_video_token("clip", "b" * 16, "sent", "c2", NOW) == ("a" * 16, False)
+        assert ledger.video_token("clip") == "a" * 16
+        assert ledger.bind_video_token("other", "b" * 16, "sent", "c3", NOW) == ("b" * 16, True)
+    finally:
+        ledger.close()
+
+
+def test_a_command_releases_only_its_own_binding(tmp_path):
+    ledger = Ledger(tmp_path / "state.sqlite3")
+    try:
+        ledger.bind_video_token("clip", "a" * 16, "sent", "c1", NOW)
+        ledger.release_video_token("clip", "someone-else")
+        assert ledger.video_token("clip") == "a" * 16
+        ledger.release_video_token("clip", "c1")
+        assert ledger.video_token("clip") is None
+    finally:
+        ledger.close()
+
+
+def test_overrides_are_recorded_once_per_command_and_listed_in_order(tmp_path):
+    ledger = Ledger(tmp_path / "state.sqlite3")
+    try:
+        ledger.record_token_override("c1", "clip", "s" * 16, "k" * 16, "2026-12-04T16:00:00Z")
+        ledger.record_token_override("c1", "clip", "x" * 16, "y" * 16, "2026-12-04T17:00:00Z")  # a redelivery
+        ledger.record_token_override("c2", "clip", "t" * 16, "k" * 16, "2026-12-04T16:30:00Z")
+        assert ledger.token_overrides() == [
+            {"command_id": "c1", "name": "clip", "sent_token": "s" * 16, "kept_token": "k" * 16,
+             "decided_at": "2026-12-04T16:00:00Z"},
+            {"command_id": "c2", "name": "clip", "sent_token": "t" * 16, "kept_token": "k" * 16,
+             "decided_at": "2026-12-04T16:30:00Z"},
+        ]
+    finally:
+        ledger.close()
+
+
+def test_a_ledger_from_before_story_3_3_gains_the_token_tables(tmp_path):
+    path = tmp_path / "state.sqlite3"
+    first = Ledger(path)
+    commit(first)
+    first.close()
+    db = sqlite3.connect(path)
+    db.execute("DROP TABLE video_token")
+    db.execute("DROP TABLE video_token_override")
+    db.commit()
+    db.close()
+    ledger = Ledger(path)
+    try:
+        assert ledger.video_token("clip") is None and ledger.token_overrides() == []
+        assert ledger.row("c1")["state"] == "published"  # the old rows are untouched
     finally:
         ledger.close()

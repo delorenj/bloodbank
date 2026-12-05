@@ -72,6 +72,7 @@ __all__ = [
     "parse_time",
     "recover_ids",
     "validate_command",
+    "video_object_url",
 ]
 
 COMMAND_TYPE = "bloodbank.project.artifact.create"
@@ -144,6 +145,11 @@ def content_type_for(media_type: str) -> str:
     if bare.startswith("text/") or bare in _TEXT_TYPES or bare.endswith(("+json", "+xml")):
         return f"{bare}; charset=utf-8"
     return bare
+
+
+def video_object_url(video_base: str, key: str) -> str:
+    """Public URL of an r2-video object key (``<token>/<path>``) under ``video_base``."""
+    return f"{video_base.rstrip('/')}/" + "/".join(urllib.parse.quote(p) for p in key.split("/"))
 
 
 def entry_url(
@@ -259,11 +265,18 @@ class CommandView:
         # For a share that is token + name: the storage prefix has no slug, so `--share-token T`
         # from another project is the same URL and must be ordered against the same head. The wire
         # ids (artifact_id, idempotency_key) keep the AD-5 formula, slug included.
-        location = f"minio-share|{token_sha}|{artifact['name']}" if host == "minio-share" else wire_location
+        # The same holds for r2-video (story 3.3): one name is one URL under token authority, so
+        # the slug must not split its head and two slugs sending one name serialize on one lock.
+        if host == "minio-share":
+            location = f"minio-share|{token_sha}|{artifact['name']}"
+        elif host == PROJECT_ARTIFACT_CREATE_VIDEO_HOST:
+            location = f"{PROJECT_ARTIFACT_CREATE_VIDEO_HOST}|{artifact['name']}"
+        else:
+            location = wire_location
         if host == "minio-projects":
             prefix = f"{slug}/{url_date}/{artifact['name']}/"
         elif host == PROJECT_ARTIFACT_CREATE_VIDEO_HOST:
-            prefix = f"{artifact['video']['token']}/"  # R2 video/<token>/<name>; the location is the wire one
+            prefix = f"{artifact['video']['token']}/"  # R2 video/<token>/<name>
         else:
             prefix = f"{token}/{artifact['name']}/"
         files = []
@@ -438,8 +451,12 @@ def build_reply(
     error: dict | None = None,
     secrets: tuple[str, ...] = (),
     video_base: str = DEFAULT_VIDEO_BASE,
+    url_changed: bool = False,
 ) -> dict:
     """A reply envelope, validated before it is returned.
+
+    ``url_changed`` (story 3.3) says the service kept a different video token than the command
+    sent; it is carried only by a reply that has an r2-video artifact.
 
     A rejected/failed reply whose detailed message fails validation (a path or share link in
     the text) falls back to a generic message instead of raising: the client must still get
@@ -455,6 +472,8 @@ def build_reply(
         if view is None:
             raise ValueError(f"a {state!r} reply needs the command view")
         data["artifact"] = _reply_artifact(view, public_base, video_base)
+        if url_changed and view.host == VIDEO_HOST:
+            data["url_changed"] = True
     if event_ids:
         data["event_ids"] = list(event_ids)
     if indexes:

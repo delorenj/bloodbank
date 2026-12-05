@@ -122,7 +122,9 @@ def test_happy_path_accepted_then_published_and_the_sink_holds_the_outputs(v):
     assert v.work_dirs() == []
     # the order: accepted reply, then encode, then the sink writes, page last, then one commit
     log = v.log
-    assert log.index("reply") < log.index("run") < log.index("vput") < log.index("vverify")
+    last = lambda tag: len(log) - 1 - log[::-1].index(tag)  # noqa: E731
+    assert log.index("reply") < log.index("run") < log.index("vput") < last("vverify")
+    assert last("vput") < last("vverify") < log.index("purge") < log.index("vcheck")  # put, verify, purge, public check
     assert v.vsink.put_count == 4
     assert v.ledger.pending_outbox() == [] and len(v.bus.facts_by_id) == 1  # the outbox drained the fact
 
@@ -138,7 +140,7 @@ def test_page_is_the_last_put_and_nothing_reaches_the_sink_before_the_fact_is_bu
     monkeypatch.setattr(contract, "build_fact", spy)
     order = []
     real_put = v.vsink.put_file
-    v.vsink.put_file = lambda key, path, ct, cc: (order.append(key.rsplit("/", 1)[-1]), real_put(key, path, ct, cc))[1]
+    v.vsink.put_file = lambda key, path, ct, cc, sha: (order.append(key.rsplit("/", 1)[-1]), real_put(key, path, ct, cc, sha))[1]
     v.deliver(make_video_command(v))
     assert seen[-1] == ("fact", 0)
     assert order[-1] == NAME and len(order) == 4
@@ -889,9 +891,10 @@ def test_local_sink_round_trip(tmp_path):
     sink = LocalVideoSink(tmp_path / "out")
     src = tmp_path / "f.bin"
     src.write_bytes(b"hello")
-    sink.put_file("tok/name-1.mp4", src, "video/mp4", "x")
-    sink.put_file("tok/name", src, "text/html", "x")
-    sink.put_file("other/name", src, "text/html", "x")
+    sha = hashlib.sha256(b"hello").hexdigest()
+    sink.put_file("tok/name-1.mp4", src, "video/mp4", "x", sha)
+    sink.put_file("tok/name", src, "text/html", "x", sha)
+    sink.put_file("other/name", src, "text/html", "x", sha)
     assert sink.list_keys("tok/") == ["tok/name", "tok/name-1.mp4"]
     assert sink.sha256("tok/name") == hashlib.sha256(b"hello").hexdigest()
     assert sink.sha256("tok/missing") is None
@@ -902,11 +905,32 @@ def test_local_sink_round_trip(tmp_path):
     sink.delete("tok/never-there")
 
 
+def test_local_sink_find_token_picks_the_newest_hex_directory_holding_the_page(tmp_path):
+    import os
+
+    sink = LocalVideoSink(tmp_path)
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"x")
+    sha = hashlib.sha256(b"x").hexdigest()
+    old, new = "a" * 16, "b" * 32
+    sink.put_file(f"{old}/clip", src, "text/html", "c", sha)
+    sink.put_file(f"{new}/clip", src, "text/html", "c", sha)
+    sink.put_file(f"{old}/only-old", src, "text/html", "c", sha)
+    sink.put_file(f"{old}/media-0123456789.mp4", src, "video/mp4", "c", sha)
+    sink.put_file("not-a-token/clip", src, "text/html", "c", sha)
+    os.utime(tmp_path / old / "clip", (1000, 1000))
+    os.utime(tmp_path / new / "clip", (2000, 2000))
+    assert sink.find_token("clip") == new
+    assert sink.find_token("only-old") == old
+    assert sink.find_token("absent") is None
+    assert LocalVideoSink(tmp_path / "missing-root").find_token("clip") is None
+
+
 @pytest.mark.parametrize("key", ["", "/abs", "../x", "a/../b", "a//b", ".hidden/x", "a/.x"])
 def test_local_sink_refuses_unsafe_keys(tmp_path, key):
     sink = LocalVideoSink(tmp_path)
     with pytest.raises(ValueError):
-        sink.put_file(key, tmp_path, "x", "y")
+        sink.put_file(key, tmp_path, "x", "y", "0" * 64)
     assert sink.sha256(key) is None
 
 
@@ -1037,6 +1061,7 @@ def test_the_published_page_is_the_rendered_page_with_this_commands_urls(v):
 def test_a_custom_video_base_moves_the_entry_url_and_the_og_tags(rig):
     r = rig(video=True)
     r.pipeline.video_base = "https://videos.example.test"
+    r.vcheck.base = "https://videos.example.test"
     r.deliver(make_video_command(r))
     assert replies(r)[-1]["data"]["artifact"]["entry_url"].startswith("https://videos.example.test/")
     assert fact_of(r)["data"]["artifact"]["entry_url"].startswith("https://videos.example.test/")

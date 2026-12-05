@@ -794,7 +794,8 @@ def test_a_valid_video_command_is_rejected_kind_not_served_and_stores_nothing(r,
     env = json.loads((FIXTURES / f"project.artifact.create.{fixture_name}.json").read_text())
     view = contract.validate_command(env)
     assert (view.host, view.kind) == ("r2-video", kind)
-    assert view.location == f"r2-video|bloodbank||{env['data']['artifact']['name']}"
+    # story 3.3: one name is one URL, so the ordering location is the name alone (no slug)
+    assert view.location == f"r2-video|{env['data']['artifact']['name']}"
     assert view.prefix == env["data"]["artifact"]["video"]["token"] + "/"
 
     outcome, delivery = r.deliver(env)

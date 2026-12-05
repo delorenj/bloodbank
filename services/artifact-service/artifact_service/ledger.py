@@ -41,6 +41,20 @@ CREATE TABLE IF NOT EXISTS outbox (
     created_at    TEXT NOT NULL,
     published_at  TEXT
 );
+CREATE TABLE IF NOT EXISTS video_token (
+    name        TEXT PRIMARY KEY,
+    token       TEXT NOT NULL,
+    basis       TEXT NOT NULL,
+    command_id  TEXT NOT NULL,
+    decided_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS video_token_override (
+    command_id  TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    sent_token  TEXT NOT NULL,
+    kept_token  TEXT NOT NULL,
+    decided_at  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS dead_letter (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     command_id      TEXT NOT NULL,
@@ -218,6 +232,21 @@ class Ledger:
             ).fetchone()
         return found[0] if found else None
 
+    def video_token(self, name: str) -> str | None:
+        """The token the service bound to a video name (story 3.3), else None."""
+        with self._lock:
+            found = self._db.execute("SELECT token FROM video_token WHERE name = ?", (name,)).fetchone()
+        return found[0] if found else None
+
+    def token_overrides(self) -> list[dict]:
+        """Every command whose sent token the service replaced with the name's own, oldest first."""
+        keys = ("command_id", "name", "sent_token", "kept_token", "decided_at")
+        with self._lock:
+            cur = self._db.execute(
+                f"SELECT {', '.join(keys)} FROM video_token_override ORDER BY decided_at, rowid"
+            )
+            return [dict(zip(keys, row)) for row in cur.fetchall()]
+
     def pending_outbox(self, limit: int = 100) -> list[tuple[str, str, str]]:
         """``(event_id, command_id, envelope_json)`` of facts not yet acknowledged by the bus."""
         with self._lock:
@@ -332,6 +361,36 @@ class Ledger:
                 raise
             self._secure()
             return True
+
+    def bind_video_token(self, name: str, token: str, basis: str, command_id: str, now: str) -> tuple[str, bool]:
+        """Bind ``name`` to ``token`` unless it is already bound, then read the binding back: the
+        bound token is final (token authority, story 3.3). Returns ``(token, created)``."""
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO video_token(name, token, basis, command_id, decided_at) "
+                "VALUES(?,?,?,?,?)",
+                (name, token, basis, command_id, now),
+            )
+            created = cur.rowcount > 0
+            (bound,) = self._db.execute("SELECT token FROM video_token WHERE name = ?", (name,)).fetchone()
+        return bound, created
+
+    def release_video_token(self, name: str, command_id: str) -> None:
+        """Drop the binding ``command_id`` made for ``name`` (its command was refused before any
+        object was written, so the name must stay free to take another token)."""
+        with self._lock:
+            self._db.execute("DELETE FROM video_token WHERE name = ? AND command_id = ?", (name, command_id))
+
+    def record_token_override(
+        self, command_id: str, name: str, sent_token: str, kept_token: str, now: str
+    ) -> None:
+        """Record that the service kept ``kept_token`` for a command that sent ``sent_token``."""
+        with self._lock:
+            self._db.execute(
+                "INSERT OR IGNORE INTO video_token_override(command_id, name, sent_token, kept_token, decided_at) "
+                "VALUES(?,?,?,?,?)",
+                (command_id, name, sent_token, kept_token, now),
+            )
 
     def mark_published(self, event_id: str, now: str) -> None:
         with self._lock:

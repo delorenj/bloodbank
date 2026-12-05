@@ -10,6 +10,11 @@ Exit codes of ``run``: 0 clean stop; 1 transient failure (restartable: NATS down
 consumer update failed); 2 storage not configured: S3 credentials or the hub token missing or
 malformed (permanent); 3 another durable's filter overlaps ours (permanent). The unit sets
 ``RestartPreventExitStatus=2 3``.
+
+Video (story 3.3) is served only with R2 (``ARTIFACT_SERVICE_R2_ACCESS_KEY`` / ``_SECRET_KEY`` /
+``_ENDPOINT``) AND the Cloudflare purge (``ARTIFACT_SERVICE_CF_PURGE_TOKEN`` / ``_ZONE_ID``) all set,
+on real storage. Without them, or with only part of them (an error is logged), ``kind: video`` answers
+``kind_not_served`` and page, file and folder keep serving: a missing video credential never exits 2.
 """
 from __future__ import annotations
 
@@ -19,6 +24,7 @@ import json
 import logging
 import os
 import sys
+from typing import Any, Callable, Mapping, NamedTuple
 
 from . import hubs as hubs_mod
 from . import ledger as ledger_mod
@@ -66,6 +72,51 @@ def _report(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+class VideoPorts(NamedTuple):
+    """The four ports that make kind ``video`` served (``Pipeline`` needs all of them)."""
+
+    video: Any
+    encoder: Any
+    purger: Any
+    video_check: Any
+
+
+def build_video_ports(
+    settings: Settings,
+    env: Mapping[str, str],
+    client_factory: Callable[[Mapping[str, str]], Any] | None = None,
+) -> VideoPorts | None:
+    """The video sink (R2), encoder, purger and public check, or None when video is not wired
+    (one log line says why). Never raises for configuration: a partial R2/purge set is the same
+    unwired state with an error log, so page/file keep serving."""
+    from .adapters.https_verify import HttpsVideoCheck
+    from .adapters.r2_store import R2VideoSink, make_r2_client, purge_from_env
+    from .adapters.s3_store import StorageConfigError
+    from .video import SubprocessRunner, VideoEncoder
+
+    log = logging.getLogger("artifact_service")
+    if settings.fake_storage:
+        log.info("video=off (fake storage)")
+        return None
+    try:
+        client = (client_factory or make_r2_client)(env)
+        purger = purge_from_env(env)
+    except StorageConfigError as exc:
+        log.error("video=off: %s; kind video answers kind_not_served", exc)
+        return None
+    if client is None and purger is None:
+        log.info("video=off (R2 and the Cloudflare purge are not configured)")
+        return None
+    if client is None or purger is None:
+        absent = "R2" if client is None else "the Cloudflare purge"
+        log.error("video=off: %s is not configured but the other half is; kind video answers kind_not_served", absent)
+        return None
+    encoder = VideoEncoder(settings.resolved_video_work_root(), runner=SubprocessRunner())
+    sink = R2VideoSink(client)
+    log.info("video=on bucket=%s base=%s", sink.bucket, settings.video_base)
+    return VideoPorts(sink, encoder, purger, HttpsVideoCheck())
+
+
 def _run(settings: Settings) -> int:
     from .adapters import s3_store  # boto3-free until make_client has checked the credentials
 
@@ -111,7 +162,17 @@ def _run(settings: Settings) -> int:
     logging.getLogger("artifact_service").info(
         "staging=%s", staging.bucket if staging is not None else "off"
     )
-    runtime = Runtime(settings, ledger, store, verifier, ContentPolicy(), hubs=hubs, staging=staging)
+    video = build_video_ports(settings, os.environ)
+    runtime = Runtime(
+        settings,
+        ledger,
+        store,
+        verifier,
+        ContentPolicy(),
+        hubs=hubs,
+        staging=staging,
+        **(video._asdict() if video is not None else {}),
+    )
     try:
         return asyncio.run(runtime.run())
     except RuntimeRefused as exc:

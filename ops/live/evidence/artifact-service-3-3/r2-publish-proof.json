@@ -1,0 +1,155 @@
+{
+  "story": "3.3",
+  "when": "2026-12-05T05:02:33+00:00",
+  "name": "artifact-service-3-3-proof",
+  "base": "https://v.delo.sh",
+  "tokens": {
+    "first": "cb7d695e8d2941ba",
+    "second": "5c8c11e17c084eb5"
+  },
+  "publishes": [
+    {
+      "command_id": "36bfbd59-fd64-4533-91cd-ce4e543ae6ed",
+      "sent_token": "cb7d695e8d2941ba",
+      "outcome": "published",
+      "states": [
+        "accepted",
+        "published"
+      ],
+      "acked": 1,
+      "naks": 0
+    },
+    {
+      "command_id": "5b61b964-8eb5-4df6-8a5e-a810222be11b",
+      "sent_token": "5c8c11e17c084eb5",
+      "outcome": "published",
+      "states": [
+        "accepted",
+        "published"
+      ],
+      "acked": 1,
+      "naks": 0
+    }
+  ],
+  "entry_urls": [
+    "https://v.delo.sh/cb7d695e8d2941ba/artifact-service-3-3-proof",
+    "https://v.delo.sh/cb7d695e8d2941ba/artifact-service-3-3-proof"
+  ],
+  "overrides": [
+    {
+      "command_id": "5b61b964-8eb5-4df6-8a5e-a810222be11b",
+      "name": "artifact-service-3-3-proof",
+      "sent_token": "5c8c11e17c084eb5",
+      "kept_token": "cb7d695e8d2941ba",
+      "decided_at": "2026-12-05T05:02:29Z"
+    }
+  ],
+  "outputs": [
+    {
+      "path": "artifact-service-3-3-proof",
+      "sha256": "1cf272e567091ef1809a9a320ea42c758573608b08911c2c010ffa917173825d",
+      "bytes": 3375,
+      "media_type": "text/html"
+    },
+    {
+      "path": "artifact-service-3-3-proof-412a2b6ffe.mp4",
+      "sha256": "412a2b6ffeb03883c222d43950a176e4bee4797540487eac71d28d3ac6190296",
+      "bytes": 61566,
+      "media_type": "video/mp4"
+    },
+    {
+      "path": "artifact-service-3-3-proof-73d6ac1ee2.jpg",
+      "sha256": "73d6ac1ee23d314d81523af6fae8ecb7b67679a682c9cad7dfee690ec8e886f5",
+      "bytes": 11239,
+      "media_type": "image/jpeg"
+    }
+  ],
+  "left_in_place": false,
+  "checks": [
+    {
+      "check": "publish 1: accepted then published",
+      "ok": true,
+      "detail": "['accepted', 'published']"
+    },
+    {
+      "check": "publish 1: delivery acked, never naked",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "publish 2: accepted then published",
+      "ok": true,
+      "detail": "['accepted', 'published']"
+    },
+    {
+      "check": "publish 2: delivery acked, never naked",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "first publish lands at <base>/<token>/<name>",
+      "ok": true,
+      "detail": "https://v.delo.sh/cb7d695e8d2941ba/artifact-service-3-3-proof"
+    },
+    {
+      "check": "first publish does not report url_changed",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "second publish reports url_changed",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "second publish keeps the first URL",
+      "ok": true,
+      "detail": "https://v.delo.sh/cb7d695e8d2941ba/artifact-service-3-3-proof"
+    },
+    {
+      "check": "the ledger binds the name to the first token",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "one override row (sent token to kept token)",
+      "ok": true,
+      "detail": "1"
+    },
+    {
+      "check": "R2 keys under the first token equal the second publish's outputs",
+      "ok": true,
+      "detail": "3 keys"
+    },
+    {
+      "check": "the second token holds nothing",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "fact host is r2-video and every output sha matches its R2 metadata",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "public page is text/html",
+      "ok": true,
+      "detail": "200 text/html; charset=utf-8"
+    },
+    {
+      "check": "public page carries the second publish's title",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "the video behind <video src> decodes end to end",
+      "ok": true,
+      "detail": "200 video/mp4 streams=['h264', 'aac']"
+    },
+    {
+      "check": "cleanup removed every proof object",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

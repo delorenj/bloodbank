@@ -169,7 +169,10 @@ def test_bridge_cancels_the_coroutine_on_timeout(nb, loop_thread, monkeypatch):
 # ---------------------------------------------------------------- run loop
 
 
-def _runtime(nb, tmp_path, sub, *, stream_state=None, published=None, hubs=None, policy=None, staging=None):
+def _runtime(
+    nb, tmp_path, sub, *, stream_state=None, published=None, hubs=None, policy=None, staging=None,
+    settings_kw=None, **runtime_kw,
+):
     from artifact_service.fake_storage import AllowAllPolicy, MemoryStore, MemoryVerifier
     from artifact_service.ledger import Ledger
 
@@ -206,11 +209,14 @@ def _runtime(nb, tmp_path, sub, *, stream_state=None, published=None, hubs=None,
         return Nc()
 
     nb.nats.connect = connect
-    settings = Settings(fake_storage=True, textfile=tmp_path / "artifact-service.prom")
+    settings = Settings(fake_storage=True, textfile=tmp_path / "artifact-service.prom", **(settings_kw or {}))
     store = MemoryStore()
     ledger = Ledger(tmp_path / "s.sqlite3")
     policy = policy or AllowAllPolicy()
-    return nb.Runtime(settings, ledger, store, MemoryVerifier(store), policy, hubs=hubs, staging=staging), ledger, settings
+    runtime_ = nb.Runtime(
+        settings, ledger, store, MemoryVerifier(store), policy, hubs=hubs, staging=staging, **runtime_kw
+    )
+    return runtime_, ledger, settings
 
 
 def test_fetch_that_keeps_failing_exits_after_15_in_a_row(nb, tmp_path, monkeypatch):
@@ -285,6 +291,35 @@ def test_runtime_forwards_staging_to_the_pipeline_ports(nb, tmp_path, monkeypatc
         finally:
             ledger.close()
         assert rt.pipeline.ports.staging is given
+
+
+def test_runtime_forwards_the_video_ports_and_the_video_base_to_the_pipeline(nb, tmp_path, monkeypatch):
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    ports = dict(video=object(), encoder=object(), purger=object(), video_check=object())
+    current = []
+
+    class Sub:
+        async def fetch(self, n, timeout=None):
+            current[-1].stop()
+            return []
+
+    def run(**kw):
+        rt, ledger, _ = _runtime(nb, tmp_path, Sub(), **kw)
+        current.append(rt)
+        try:
+            assert asyncio.run(rt.run()) == 0
+        finally:
+            ledger.close()
+        return rt.pipeline
+
+    wired = run(settings_kw={"video_base": "https://videos.example.test"}, **ports)
+    got = wired.ports
+    assert (got.video, got.encoder, got.purger, got.video_check) == tuple(ports.values())
+    assert wired.video_base == "https://videos.example.test"
+    # an unwired unit passes none of them: kind video is then kind_not_served
+    bare = run()
+    assert (bare.ports.video, bare.ports.encoder, bare.ports.purger, bare.ports.video_check) == (None,) * 4
+    assert bare.video_base == "https://v.delo.sh"
 
 
 def test_a_bare_asyncio_timeout_is_an_empty_batch_too(nb, tmp_path, monkeypatch):

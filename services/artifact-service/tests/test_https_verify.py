@@ -107,3 +107,73 @@ def test_share_url_is_the_share_bucket_with_the_token_path():
     HttpsVerifier(BASE, opener=rec).sha256("minio-share", "0123456789abcdef0123456789abcdef/n/a b.html")
     (request,) = rec.requests
     assert request.full_url == f"{BASE}/share/0123456789abcdef0123456789abcdef/n/a%20b.html"
+
+
+# ---------------------------------------------------------------- the video check (story 3.3)
+
+from artifact_service.adapters.https_verify import HttpsVideoCheck, VideoCheckError  # noqa: E402
+
+VIDEO_URL = "https://v.delo.sh/" + "a" * 16 + "/clip"
+
+
+class HeadResp(Resp):
+    def __init__(self, length=None, status=200):
+        super().__init__(b"", status)
+        self.headers = {} if length is None else {"Content-Length": str(length)}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class ContextResp(Resp):
+    headers = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_the_page_is_read_in_full_with_no_cache_and_hashed():
+    body = b"<html>player</html>"
+    rec = Recorder(ContextResp(body))
+    HttpsVideoCheck(opener=rec).check(VIDEO_URL, hashlib.sha256(body).hexdigest(), len(body), full=True)
+    (request,) = rec.requests
+    assert request.get_method() == "GET" and request.full_url == VIDEO_URL
+    assert request.get_header("Cache-control") == "no-cache"
+    assert request.get_header("Authorization") is None  # anonymous
+
+
+@pytest.mark.parametrize("served", [b"<html>other</html>", b"<html>player</html> and more"])
+def test_a_page_that_differs_from_what_was_written_is_refused(served):
+    body = b"<html>player</html>"
+    with pytest.raises(VideoCheckError):
+        HttpsVideoCheck(opener=Recorder(ContextResp(served))).check(
+            VIDEO_URL, hashlib.sha256(body).hexdigest(), len(body), full=True
+        )
+
+
+def test_media_is_a_head_whose_content_length_equals_the_bytes_written():
+    rec = Recorder(HeadResp(length=123_456))
+    HttpsVideoCheck(opener=rec).check(VIDEO_URL + ".mp4", "0" * 64, 123_456, full=False)
+    assert rec.requests[0].get_method() == "HEAD"
+    for bad in (HeadResp(length=123_455), HeadResp(length=None), HeadResp(length=123_456, status=206)):
+        with pytest.raises(VideoCheckError):
+            HttpsVideoCheck(opener=Recorder(bad)).check(VIDEO_URL + ".mp4", "0" * 64, 123_456, full=False)
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_a_missing_or_failing_object_is_refused(full):
+    for code in (404, 500, 403):
+        err = urllib.error.HTTPError(VIDEO_URL, code, "x", {}, None)
+        with pytest.raises(VideoCheckError, match=str(code)):
+            HttpsVideoCheck(opener=Recorder(error=err)).check(VIDEO_URL, "0" * 64, 1, full=full)
+
+
+def test_a_network_error_propagates_as_a_transient():
+    with pytest.raises(urllib.error.URLError):
+        HttpsVideoCheck(opener=Recorder(error=urllib.error.URLError("down"))).check(VIDEO_URL, "0" * 64, 1, full=True)

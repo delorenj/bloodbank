@@ -170,11 +170,17 @@ class Runtime:
         policy: Any,
         hubs: Any = None,
         staging: Any = None,
+        video: Any = None,
+        encoder: Any = None,
+        purger: Any = None,
+        video_check: Any = None,
     ) -> None:
         self.settings = settings
         self.ledger = ledger
         self._store, self._verifier, self._policy, self._hubs = store, verifier, policy, hubs
         self._staging = staging
+        # Kind video is served only with all four (story 3.3); with none the unit answers kind_not_served.
+        self._video, self._encoder, self._purger, self._video_check = video, encoder, purger, video_check
         self.stats = metrics.CommandStats()
         self._stop = asyncio.Event()
         self.pipeline: Pipeline | None = None
@@ -206,8 +212,17 @@ class Runtime:
                 policy=self._policy,
                 hubs=self._hubs,
                 staging=self._staging,
+                video=self._video,
+                encoder=self._encoder,
+                purger=self._purger,
+                video_check=self._video_check,
             )
-            self.pipeline = Pipeline(self.ledger, ports, public_base=self.settings.public_base)
+            self.pipeline = Pipeline(
+                self.ledger,
+                ports,
+                public_base=self.settings.public_base,
+                video_base=self.settings.video_base,
+            )
             lanes = Lanes(self._handle)
             log.info("artifact-service running (fake_storage=%s)", self.settings.fake_storage)
 

@@ -27,7 +27,8 @@ through this service (story 1.6); the hourly parity reconciler has a `command` l
 | `artifact_service/runtime.py` | stdlib: canonical durable config, `/jsz` overlap preflight, consumer plan, lane classification, `Lanes`, `ProgressThrottle` |
 | `artifact_service/adapters/nats_bus.py` | the only nats-py module: `JsDelivery`, `JsBus`, `ensure_consumer`, `Runtime.run()` |
 | `artifact_service/adapters/s3_store.py` | boto3 `Store` (lazy import): host -> bucket map (`minio-projects` -> `projects`), `Content-Type` + `Cache-Control`, paged listing, `make_client(env)` |
-| `artifact_service/adapters/https_verify.py` | stdlib `Verifier`: anonymous https GET of `<public_base>/<bucket>/<key>`, sha256 of the body |
+| `artifact_service/adapters/https_verify.py` | stdlib `Verifier`: anonymous https GET of `<public_base>/<bucket>/<key>`, sha256 of the body; `HttpsVideoCheck` (story 3.3) for v.delo.sh pages and media |
+| `artifact_service/adapters/r2_store.py` | story 3.3: `R2VideoSink` (bucket `video`, sha256 in object metadata, multipart from 64 MiB), `CloudflarePurge`, `make_r2_client`/`purge_from_env` (boto3 lazy) |
 | `artifact_service/policy.py` | stdlib: `ContentPolicy` over an ordered rule tuple (`credential_file`, `key_material`); same patterns as `publish.py` `guard()` |
 | `artifact_service/hubs.py` | stdlib: `PAGE`, `render_day`/`render_project` (byte-identical to `publish.py build_indexes()`), `mc_time`, `StoreHubs` over any store with `list_objects` |
 | `artifact_service/video.py` | stdlib: the one encoder (story 3.2): probe, encode/remux, audiogram, poster, captions and the player page behind a `Runner` port; `VideoEncoder`, `Workspace`, `SubprocessRunner`, `LocalVideoSink` |
@@ -171,10 +172,11 @@ ref): `ops/live/artifact-service-staging-proof.py`, evidence `ops/live/evidence/
 
 A `kind: video` command is encoded by the service on the heavy lane (concurrency 1), so an agent's CPU never
 encodes again. It is **served only when `Ports.video` (a `VideoSink`) and `Ports.encoder` (a `VideoEncoder`) are
-both set**; otherwise, and for `gallery` always (story 3.4), the reply is `rejected` `kind_not_served` with no
-`accepted`. **The live unit wires neither until story 3.3 adds the R2 sink, so it still answers
-`kind_not_served`**: a fact must never name a `v.delo.sh` URL whose bytes were not written there. 3.2 ships a
-local-directory sink (`video.LocalVideoSink`) for the proof and tests.
+both set** (story 3.3 adds `Ports.purger` and `Ports.video_check`; the live wiring supplies all four together);
+otherwise, and for `gallery` always (story 3.4), the reply is `rejected` `kind_not_served` with no `accepted`. A
+fact must never name a `v.delo.sh` URL whose bytes were not written there. `video.LocalVideoSink` is the
+local-directory sink for the 3.2 proof and the tests; the live unit uses the R2 sink (see "R2 publish and token
+authority (story 3.3)").
 
 Order for a served command: final-row replay, then one interim `accepted` reply (not ledgered, best effort),
 the location lock, the head (duplicate or superseded, as for pages), then resume-or-(free-disk check, stream
@@ -213,6 +215,60 @@ Live proof (real ffmpeg and `heavy`, a local sink served over http, the video fu
 `~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-video-encode-proof.py`,
 evidence `ops/live/evidence/artifact-service-3-2/`.
 
+## R2 publish and token authority (story 3.3)
+
+The live unit serves video. `adapters/r2_store.py` is the one R2 writer: `R2VideoSink` (bucket `video`, keys
+`<token>/<name>` for the page and `<token>/<name>-<sha10>.<ext>` for media, no key prefix, the legacy `video.py`
+layout) and `CloudflarePurge`. Every put sets `ContentType`, `CacheControl`, `ContentDisposition: inline` and the
+object metadata `sha256`; a file of 64 MiB or more goes multipart (64 MiB parts, 4 workers). `sha256(key)` answers
+from `head_object` metadata and never reads bytes back, so an object written without that metadata (a legacy
+one) is simply put again. boto3 is imported lazily inside `make_r2_client` and nowhere else.
+
+**One name, one URL.** Before `accepted` the pipeline resolves the token read-only: the ledger binding for the
+name (`video_token`), else the newest R2 page for the name (`sink.find_token`, a bucket listing, so it also
+covers names published by legacy `video.py`), else the token the command sent. Inside the location lock the
+binding is written with `INSERT OR IGNORE` and re-read: the bound token is final and wins over the pre-lock
+resolution, so two machines publishing one new name cannot mint two URLs. When the final token differs from the
+sent one the replies that carry the artifact (accepted, published, duplicate) add `url_changed: true`, the
+ledger records an override row (`video_token_override`: command, name, sent token, kept token, time) and one INFO
+line says so (no paths). A `token_conflict` rejection releases the binding it just made. A resend carrying the
+bound token is a new idempotency key and re-encodes once.
+
+The r2-video ordering location is `r2-video|<name>` (the slug is dropped, like share), so two projects sending one
+name serialize on one head. `artifact_id` still derives from the wire location, which includes the slug.
+
+**Publish order** (inside the heartbeat, so a slow put never trips the ack wait): put each output, media first and
+the page last, skipping a key whose stored sha256 already equals the output's (a redelivery after a partial
+upload re-puts nothing it already wrote) -> verify from the metadata -> purge the page URL -> anonymous https
+check (the page is fetched with `Cache-Control: no-cache` and hashed; media is a HEAD with `200` and
+`Content-Length` equal to the bytes) -> prune keys not in the new set -> purge the pruned URLs -> commit.
+Purge is best effort: a failed page purge is logged and the prune is skipped this time (old media stays until the
+next publish of the name, so no cached page ever points at deleted media); a failed pruned-URL purge is logged.
+An https-check mismatch or error is transient (nak with backoff, `failed` at exhaustion). The purge is
+`POST /client/v4/zones/<zone>/purge_cache` with a bearer token, at most 30 URLs per call, every batch tried; an
+empty list makes no call.
+
+**Wiring.** Video is served only when all five values are set and storage is real:
+
+| Setting (env) | Source in `ops/systemd/artifact-service/artifact-service.env.op` |
+| --- | --- |
+| `ARTIFACT_SERVICE_R2_ACCESS_KEY`, `_R2_SECRET_KEY`, `_R2_ENDPOINT` | `op://DeLoSecrets/yd5qvshbstx2kfn2gualwm2jwa/{access_key_id,secret_access_key,endpoint}` |
+| `ARTIFACT_SERVICE_CF_PURGE_TOKEN`, `_CF_ZONE_ID` | the same item, fields `purge_token`, `zone_id` |
+| `ARTIFACT_SERVICE_VIDEO_BASE` (default `https://v.delo.sh`) | plain setting, `Settings.video_base` |
+| `ARTIFACT_SERVICE_VIDEO_WORK` (default `<state dir>/video-work`) | plain setting, `Settings.video_work_root` |
+
+With none of the five set, or with fake storage, video stays `kind_not_served` and one INFO line says so. A
+partial set (R2 without the purge, or the other way round, or R2 with only some values) is the same unwired
+state with an ERROR line naming the missing variable; it never exits 2, so page and file keep serving. The
+credentials live only in the boto3 client and the purge object, never in `Settings`, logs or errors.
+`__main__.build_video_ports` builds the four ports; boto3 must be installed in the unit's python.
+A running unit needs a restart to pick the wiring up.
+
+Live proof (real R2, purge, https check and ffmpeg; publishes a 2 s clip twice with two minted tokens and a new
+title, expects `url_changed` and one URL, decodes the video from `https://v.delo.sh`, then removes its objects):
+`op run --env-file=ops/systemd/artifact-service/artifact-service.env.op -- ~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-r2-publish-proof.py`
+(`--keep` leaves the objects), evidence `ops/live/evidence/artifact-service-3-3/`.
+
 ## Ports
 
 `Delivery` (one message: payload, `num_delivered`, headers, `ack`/`nak`/`progress`), `Store`
@@ -220,7 +276,9 @@ evidence `ops/live/evidence/artifact-service-3-2/`.
 `Policy` (`check` returns a `Refusal` or None; `ContentPolicy` is the service's), `Hubs` (optional; `StoreHubs` rewrites the day and project pages), `Staging` (optional,
 `fetch`, and `fetch_to(sha256, dest)` to stream a large blob to a file; `S3Staging` has both), `VideoSink` and
 `VideoEncoder` (optional, together: kind video, story 3.2; the `Runner` behind the encoder runs ffprobe, ffmpeg
-and `heavy`), and a clock. An adapter plugs into one port; the pipeline never changes.
+and `heavy`; `VideoSink` also answers `find_token(name)`, and `put_file` takes the output's sha256), `Purger`
+(`purge(urls)`) and `VideoCheck` (`check(url, sha256, size, full)`), both optional and wired with the R2 sink
+(story 3.3), and a clock. An adapter plugs into one port; the pipeline never changes.
 
 ## Tests
 
