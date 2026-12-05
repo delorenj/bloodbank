@@ -1104,6 +1104,7 @@ class Server:
                                    "present": socket_present, "activated": self.socket_activated},
                         "publish_enabled": PUBLISH_ENABLED, "async_running": len(self.background),
                         "accountability": {**getattr(self, "accountability", {}),
+                                           "journal": (self.store.write_stats() if getattr(self, "store", None) else {}),
                                            "unrecorded_outcomes": sum(1 for v in getattr(self, "inflight", {}).values() if v is not None),
                                            "handlers_owned": len(getattr(self, "inflight", {}))},
                         "observation_delivery": observation_delivery,

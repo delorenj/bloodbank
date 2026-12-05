@@ -236,11 +236,25 @@ day's log.
 
 - **The journal stopped timing out against itself.** Each journal call opened
   and closed its own SQLite connection; the last close checkpoints the whole WAL
-  into the 400 MB file under an exclusive lock (~10 ms a call against ~1 ms on a
+  into the 400 MB database file under an exclusive lock (~10 ms a call against ~1 ms on a
   kept connection), and up to 32 executor threads raced for the file lock with
   SQLite's unfair 2 s busy poll. The store now keeps one connection per thread,
   serializes in-process writers on a mutex, and reads without it. The busy
   timeout (`HOOK_HUB_JOURNAL_BUSY_TIMEOUT`) only waits for another process.
+- **The mutex has headroom and a bound.** A hook is about six journal commits.
+  At `synchronous=FULL` each paid an fsync (4.4 ms measured on the live disk;
+  0.5 ms without), so the serialized writer topped out near 180 writes/s against
+  a measured live peak of 165. The journal now runs WAL with `synchronous=NORMAL`
+  (`HOOK_HUB_JOURNAL_SYNC`): an application crash loses nothing, and only an OS
+  crash or power loss can roll back the last few commits, which startup
+  `recover()` and the reconciler already treat as unfinished work. Against a
+  copy of the live journal, 32 threads sustained 174 hooks/s (about 1,000
+  writes/s) where FULL gave 27-55 under the same load. A writer that cannot get
+  the mutex within `HOOK_HUB_JOURNAL_QUEUE_TIMEOUT` (3 s) raises `JournalBusy`,
+  so a stall can no longer park every dispatch, sync guards included, at `claim`:
+  the dispatch runs unjournaled, a refused outcome is rewritten later. Pressure
+  is visible as `hub.accountability.journal` (`writes`, `wait_p50_ms`,
+  `wait_p99_ms`, `wait_max_ms`, `queue_timeouts`) in `/v1/hooks/status`.
 - **A refused journal write never skips the work.** `started` failing still runs
   the handler; a refused terminal outcome is kept in memory and rewritten by the
   reconciler; a refused `select_all` (one transaction for all of a hook's
@@ -763,6 +777,8 @@ terminating the remaining process group. Status reports `draining` while it runs
 | `HOOK_HUB_SHUTDOWN_GRACE` | `2.0` | Shutdown drain, capped at two seconds |
 | `HOOK_HUB_RECEIPTS` | `$XDG_STATE_HOME/33god/hook-hub/receipts.sqlite3` | Receipt database |
 | `HOOK_HUB_JOURNAL_BUSY_TIMEOUT` | `2.0` | Seconds a journal statement waits for another process's lock |
+| `HOOK_HUB_JOURNAL_SYNC` | `NORMAL` | SQLite `synchronous` level of the journal (`FULL` fsyncs every commit) |
+| `HOOK_HUB_JOURNAL_QUEUE_TIMEOUT` | `3.0` | Seconds a journal write queues behind other in-process writers before it is refused |
 | `HOOK_HUB_RECONCILE_INTERVAL` | `30` | Seconds between receipt reconciler passes |
 | `HOOK_HUB_ORPHAN_GRACE` | `120` | Age, seconds, after which an unowned pending execution is recorded `hub_orphaned` |
 | `HOOK_HUB_LOG` | `$XDG_STATE_HOME/33god/hook-hub/hub.log` | Rotating diagnostic log |

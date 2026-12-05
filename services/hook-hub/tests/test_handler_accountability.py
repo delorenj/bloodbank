@@ -342,3 +342,89 @@ def test_hub_runs_handlers_while_another_process_holds_the_journal(tmp_path):
         log = hub.log.read_text()
         assert "unjournaled" in log and reply["invocation_id"] in log
         assert "dispatch:OperationalError" not in log
+
+
+# --------------------------------------------------------------------------
+# Review of the DW-55 fix: write capacity and a bounded queue
+# --------------------------------------------------------------------------
+
+def _claim(store, iid):
+    return store.claim({"invocation_id": iid, "cli": "claude", "native": "PostToolUse",
+                        "role": "post_tool", "event_type": None, "session_id": "s",
+                        "identity_kind": "tool_call", "received_at": now_iso()})
+
+
+def test_the_journal_does_not_fsync_every_commit(tmp_path):
+    """A hook is ~6 journal commits. At synchronous=FULL each paid an fsync (~4 ms on
+    the live disk against ~0.5 ms without), so the serialized writer topped out near
+    180 writes/s against a measured live peak of 165. WAL with NORMAL syncs at
+    checkpoints: an app crash loses nothing; only an OS crash can roll back the tail
+    of the journal, and the journal is repaired by recovery either way."""
+    store = ReceiptStore(tmp_path / "receipts.sqlite3")
+    with store.reader() as db:
+        assert db.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
+
+
+def test_the_sync_level_is_configurable(tmp_path):
+    store = ReceiptStore(tmp_path / "receipts.sqlite3", sync="FULL")
+    with store.reader() as db:
+        assert db.execute("PRAGMA synchronous").fetchone()[0] == 2
+    with pytest.raises(ValueError):
+        ReceiptStore(tmp_path / "other.sqlite3", sync="1; DROP TABLE x")
+
+
+def test_a_write_queue_that_never_drains_is_bounded(tmp_path):
+    """Writers queue on one mutex. With no bound, a stall (a long checkpoint, another
+    process holding the file) parked every dispatch at `claim`, sync PreToolUse guards
+    included, for as long as it lasted. The wait is capped: past it the write raises
+    JournalBusy, which hub.py already turns into 'dispatch unjournaled' / 'rewrite
+    later', and the refusal is counted."""
+    store = ReceiptStore(tmp_path / "receipts.sqlite3", queue_timeout=0.2)
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with store.connect():
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(5)
+    started = time.monotonic()
+    try:
+        with pytest.raises(receipts.JournalBusy):
+            _claim(store, "queued")
+        waited = time.monotonic() - started
+    finally:
+        release.set()
+        holder.join(5)
+    assert 0.15 <= waited < 2.0
+    assert isinstance(receipts.JournalBusy("x"), sqlite3.OperationalError)
+    stats = store.write_stats()
+    assert stats["queue_timeouts"] == 1
+    # The mutex is free again and the store is healthy.
+    assert _claim(store, "after") is True
+
+
+def test_write_stats_report_how_long_writers_wait(tmp_path):
+    store = ReceiptStore(tmp_path / "receipts.sqlite3")
+    for n in range(20):
+        _claim(store, f"i{n}")
+    stats = store.write_stats()
+    assert stats["writes"] >= 20
+    assert stats["queue_timeouts"] == 0
+    assert 0.0 <= stats["wait_p50_ms"] <= stats["wait_p99_ms"] <= stats["wait_max_ms"]
+
+
+def test_the_hub_status_exposes_journal_write_pressure(hub_module, tmp_path):
+    hub = hub_module
+
+    async def scenario():
+        server = make_server(hub, tmp_path, registry_rows(tmp_path))
+        await server.dispatch(post_tool())
+        await settle(server)
+        return await server.status()
+
+    status = asyncio.run(scenario())
+    journal = status["hub"]["accountability"]["journal"]
+    assert journal["writes"] > 0 and "wait_p99_ms" in journal and "queue_timeouts" in journal

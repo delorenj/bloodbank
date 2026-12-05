@@ -13,6 +13,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +28,18 @@ PENDING_EXECUTION = frozenset({"selected", "started"})
 # How long one statement waits for ANOTHER process's lock. In-process writers
 # never reach it: they queue on ReceiptStore's write mutex instead.
 BUSY_TIMEOUT = max(0.0, float(os.environ.get("HOOK_HUB_JOURNAL_BUSY_TIMEOUT", "2.0")))
+# How long a writer queues behind the other in-process writers before the write
+# is refused (JournalBusy) instead of parking its dispatch indefinitely.
+QUEUE_TIMEOUT = max(0.0, float(os.environ.get("HOOK_HUB_JOURNAL_QUEUE_TIMEOUT", "3.0")))
+# WAL + NORMAL fsyncs at checkpoints, not at every commit (FULL cost ~4 ms a
+# commit, six commits a hook).
+SYNC_LEVELS = {"OFF", "NORMAL", "FULL", "EXTRA"}
+SYNC_LEVEL = os.environ.get("HOOK_HUB_JOURNAL_SYNC", "NORMAL").upper()
+WAIT_SAMPLES = 1024
+
+
+class JournalBusy(sqlite3.OperationalError):
+    """The in-process write queue did not drain within its bound."""
 
 
 def now_iso() -> str:
@@ -100,11 +113,21 @@ def invocation_identity(req: dict[str, Any]) -> tuple[str, str]:
 
 class ReceiptStore:
     def __init__(self, path: Path, *, debounce: float = 0.0, max_delay: float = 10.0,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, sync: str | None = None,
+                 queue_timeout: float | None = None) -> None:
         """`debounce` is the quiet window an unsettled invocation waits before
         its latest revision becomes publishable; `max_delay` caps that wait
         from the first unpublished change. Both are seconds on `clock`.
         """
+        self.sync = (sync or SYNC_LEVEL).upper()
+        if self.sync not in SYNC_LEVELS:
+            raise ValueError(f"invalid journal sync level: {sync!r}")
+        self.queue_timeout = QUEUE_TIMEOUT if queue_timeout is None else max(0.0, float(queue_timeout))
+        self._waits: deque[float] = deque(maxlen=WAIT_SAMPLES)
+        self._writes = 0
+        self._queue_timeouts = 0
+        self._wait_max = 0.0
+        self._stats_lock = threading.Lock()
         self.debounce = max(float(debounce), 0.0)
         self.max_delay = max(float(max_delay), self.debounce)
         self.clock = clock
@@ -194,7 +217,7 @@ class ReceiptStore:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA synchronous=FULL")
+            db.execute(f"PRAGMA synchronous={self.sync}")
             self._local.db = db
         return db
 
@@ -227,8 +250,31 @@ class ReceiptStore:
         burst let one of 32 executor threads lose for 2 s and raise (DW-55).
         The busy timeout now only waits for another process (state-maintain).
         """
-        with self._write_lock, self._transaction() as db:
-            yield db
+        queued = time.monotonic()
+        if not self._write_lock.acquire(timeout=self.queue_timeout):
+            with self._stats_lock:
+                self._queue_timeouts += 1
+            raise JournalBusy(f"journal write queue did not drain in {self.queue_timeout:g}s")
+        waited = time.monotonic() - queued
+        with self._stats_lock:
+            self._writes += 1
+            self._waits.append(waited)
+            self._wait_max = max(self._wait_max, waited)
+        try:
+            with self._transaction() as db:
+                yield db
+        finally:
+            self._write_lock.release()
+
+    def write_stats(self) -> dict[str, float | int]:
+        """How hard the write mutex is pressed: the measure of journal headroom."""
+        with self._stats_lock:
+            waits = sorted(self._waits)
+            writes, timeouts, peak = self._writes, self._queue_timeouts, self._wait_max
+        def pct(q: float) -> float:
+            return round(waits[min(int(len(waits) * q), len(waits) - 1)] * 1000, 2) if waits else 0.0
+        return {"writes": writes, "queue_timeouts": timeouts, "wait_p50_ms": pct(0.5),
+                "wait_p99_ms": pct(0.99), "wait_max_ms": round(peak * 1000, 2)}
 
     @contextmanager
     def reader(self) -> Iterator[sqlite3.Connection]:
