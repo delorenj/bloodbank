@@ -30,6 +30,7 @@ through this service (story 1.6); the hourly parity reconciler has a `command` l
 | `artifact_service/adapters/https_verify.py` | stdlib `Verifier`: anonymous https GET of `<public_base>/<bucket>/<key>`, sha256 of the body |
 | `artifact_service/policy.py` | stdlib: `ContentPolicy` over an ordered rule tuple (`credential_file`, `key_material`); same patterns as `publish.py` `guard()` |
 | `artifact_service/hubs.py` | stdlib: `PAGE`, `render_day`/`render_project` (byte-identical to `publish.py build_indexes()`), `mc_time`, `StoreHubs` over any store with `list_objects` |
+| `artifact_service/video.py` | stdlib: the one encoder (story 3.2): probe, encode/remux, audiogram, poster, captions and the player page behind a `Runner` port; `VideoEncoder`, `Workspace`, `SubprocessRunner`, `LocalVideoSink` |
 | `artifact_service/logscrub.py` | stdlib: `RedactingFilter` (S3 secret, hub token, share tokens, presigned params) on the root handlers; clamps botocore/boto3/urllib3/s3transfer/nats to WARNING |
 | `artifact_service/fake_storage.py` | `MemoryStore` (with `list_objects`), `MemoryVerifier` (behind `--fake-storage`), `AllowAllPolicy` (tests only) |
 | `artifact_service/metrics.py` | node-exporter textfile: label-free gauges plus `CommandStats` (`artifact_service_commands_total{state,kind,host}`, `artifact_service_command_seconds_sum/_count{kind}`, `artifact_service_last_success_timestamp`), atomic 0644 write |
@@ -166,12 +167,60 @@ a missing key is `NoSuchKey`, not a 403 that would burn 20 deliveries. Live proo
 `mc`, publishes a mixed inline and ref command, anonymous sha256 compare; `--negatives` adds the missing
 ref): `ops/live/artifact-service-staging-proof.py`, evidence `ops/live/evidence/artifact-service-2-1/`.
 
+## Video (story 3.2)
+
+A `kind: video` command is encoded by the service on the heavy lane (concurrency 1), so an agent's CPU never
+encodes again. It is **served only when `Ports.video` (a `VideoSink`) and `Ports.encoder` (a `VideoEncoder`) are
+both set**; otherwise, and for `gallery` always (story 3.4), the reply is `rejected` `kind_not_served` with no
+`accepted`. **The live unit wires neither until story 3.3 adds the R2 sink, so it still answers
+`kind_not_served`**: a fact must never name a `v.delo.sh` URL whose bytes were not written there. 3.2 ships a
+local-directory sink (`video.LocalVideoSink`) for the proof and tests.
+
+Order for a served command: final-row replay, then one interim `accepted` reply (not ledgered, best effort),
+the location lock, the head (duplicate or superseded, as for pages), then resume-or-(free-disk check, stream
+each staged ref to `<work_root>/<idempotency_key>/src/` and re-hash it, policy, encode under `heavy` with `+WPI`
+progress), build the fact over the OUTPUT manifest, put the media then the page last, verify every object,
+prune the token, one commit (ledger row, fact, head), reply, ack, outbox. Nothing reaches the sink before the
+encode finished and the fact was built.
+
+Outputs under the token: `<name>-<sha10>.mp4`, `<name>-<sha10>.jpg`, optional `<name>-<sha10>.vtt` (immutable
+cache) and the page `<name>` (`max-age=60`). The page's `og:`/`twitter:` tags are absolute under the video base
+(default `https://v.delo.sh`, `Pipeline(video_base=...)`); its player `src`/`poster`/`<track>` are bare relative
+filenames, so one page plays from v.delo.sh, the proof server or any static host.
+
+Work dir: `<work_root>/<idempotency_key>/done.json` (beside `out/`, so a video named `done.json` cannot collide
+with it) is written last and lists every output with its sha256; a directory whose outputs still match it is a
+finished encode and a redelivery (or a resend with a new `command_id`, same key) reuses it instead of encoding
+twice. It is removed after every terminal answer; a transient nak keeps only a finished encode;
+`VideoEncoder.recover()` (run in `Pipeline.__init__`) removes directories without `done.json` and finished ones
+older than 24 h.
+
+| Answer | Code | When |
+| --- | --- | --- |
+| `rejected` | `media_rejected` | ffprobe or ffmpeg exited > 0, or the file has no video or audio stream (final, never retried) |
+| `rejected` | `media_timeout` | a tool outlived its timeout (default 7200 s per call): the same file would time out again |
+| `rejected` | `token_conflict` | the token's prefix already holds another name's page (the prune would delete that video) |
+| `rejected` | `digest_mismatch` | a staged blob does not match its declared sha256 and length |
+| `failed` (retryable, not final) | `insufficient_disk` | free space under the work root < 2 x source bytes + a 1 GiB reserve; nothing is fetched, the client resends once space frees |
+| `failed` (retryable, not final) | `staged_blob_missing`, `staging_unavailable` | as for pages |
+
+Transient (nak with backoff, `failed` + dead letter at delivery 20): an ffmpeg that died by a signal (a negative
+return code, or a shell-style 129-131/134/137/139/143; ffmpeg 7's own error exits such as 183 stay
+`media_rejected`), a host fault in stderr (out of memory, a missing encoder or filter, `heavy`'s scope failing to
+start), a missing tool, a sink or verify error. ffmpeg running out of disk answers `insufficient_disk`. Rejection
+messages never carry absolute paths (the work dir reads `<work>`).
+Live proof (real ffmpeg and `heavy`, a local sink served over http, the video fully decoded):
+`~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-video-encode-proof.py`,
+evidence `ops/live/evidence/artifact-service-3-2/`.
+
 ## Ports
 
 `Delivery` (one message: payload, `num_delivered`, headers, `ack`/`nak`/`progress`), `Store`
 (`put`/`list_keys`/`delete`), `Verifier` (`sha256`), `Bus` (`publish_reply`/`publish_fact`),
 `Policy` (`check` returns a `Refusal` or None; `ContentPolicy` is the service's), `Hubs` (optional; `StoreHubs` rewrites the day and project pages), `Staging` (optional,
-`fetch`), and a clock. An adapter plugs into one port; the pipeline never changes.
+`fetch`, and `fetch_to(sha256, dest)` to stream a large blob to a file; `S3Staging` has both), `VideoSink` and
+`VideoEncoder` (optional, together: kind video, story 3.2; the `Runner` behind the encoder runs ffprobe, ffmpeg
+and `heavy`), and a clock. An adapter plugs into one port; the pipeline never changes.
 
 ## Tests
 

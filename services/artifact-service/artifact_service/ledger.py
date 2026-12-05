@@ -205,6 +205,19 @@ class Ledger:
             found = cur.fetchone()
         return dict(zip(_LOCATION_COLUMNS, found)) if found else None
 
+    def fact_by_key(self, idempotency_key: str) -> str | None:
+        """The fact (envelope JSON) the newest ``published`` command with this idempotency key
+        left in the outbox, else None. A video's fact id covers its OUTPUTS, so it cannot be
+        derived from the key: a duplicate reads the first fact back from here."""
+        with self._lock:
+            found = self._db.execute(
+                "SELECT o.envelope_json FROM outbox o JOIN ledger l ON l.command_id = o.command_id "
+                "WHERE l.idempotency_key = ? AND l.state = 'published' "
+                "ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1",
+                (idempotency_key,),
+            ).fetchone()
+        return found[0] if found else None
+
     def pending_outbox(self, limit: int = 100) -> list[tuple[str, str, str]]:
         """``(event_id, command_id, envelope_json)`` of facts not yet acknowledged by the bus."""
         with self._lock:

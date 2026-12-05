@@ -55,7 +55,7 @@ development_status:
 
   epic-3: backlog
   3-1-video-contract: done
-  3-2-service-video-encode: backlog
+  3-2-service-video-encode: done
   3-3-r2-publish-and-token-authority: backlog
   3-4-galleries: backlog
   3-5-video-py-thin-client: backlog

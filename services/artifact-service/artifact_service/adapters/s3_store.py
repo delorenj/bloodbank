@@ -12,6 +12,7 @@ in the boto3 client; they are never put in ``Settings``, logs or errors.
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Mapping
 
 from ..pipeline import Refusal, StagedBlobMissing
@@ -136,6 +137,30 @@ class S3Staging:
         body = response["Body"]
         try:
             return bytes(body.read())
+        finally:
+            close = getattr(body, "close", None)
+            if close is not None:
+                close()
+
+    def fetch_to(self, sha256: str, dest: Path) -> None:
+        """Stream a staged blob to ``dest`` in 1 MiB reads: a multi-GB video source never sits in
+        memory. A missing object raises ``StagedBlobMissing`` exactly as ``fetch`` does; a failed
+        download leaves no partial ``dest`` behind."""
+        key = staging_key(sha256)
+        try:
+            response = self._client.get_object(Bucket=self.bucket, Key=key)
+        except Exception as exc:
+            if _error_code(exc) in _MISSING_CODES:
+                raise StagedBlobMissing(f"no staged blob at {self.bucket}/{key}") from None
+            raise
+        body = response["Body"]
+        try:
+            with dest.open("wb") as out:
+                while chunk := body.read(1 << 20):
+                    out.write(chunk)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
         finally:
             close = getattr(body, "close", None)
             if close is not None:

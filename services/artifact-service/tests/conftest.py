@@ -27,6 +27,7 @@ from artifact_service.contract import (  # noqa: E402
     project_artifact_manifest_sha256,
 )
 from artifact_service.ledger import Ledger  # noqa: E402
+from artifact_service.video import RunResult, RunnerTimeout, VideoEncoder  # noqa: E402
 from artifact_service.pipeline import (  # noqa: E402
     Pipeline,
     Ports,
@@ -215,6 +216,7 @@ class FakePolicy:
         self.log.append("policy")
         self.chaos.hit("policy")
         self.calls += 1
+        self.last_items = list(items)
         return self.refusal
 
 
@@ -270,6 +272,121 @@ class FakeStaging:
         if sha256 not in self.blobs:
             raise StagedBlobMissing(sha256)
         return self.blobs[sha256]
+
+    def fetch_to(self, sha256, dest):
+        self.log.append("stage")
+        self.chaos.hit("stage")
+        self.fetch_to_calls = getattr(self, "fetch_to_calls", 0) + 1
+        if sha256 not in self.blobs:
+            raise StagedBlobMissing(sha256)
+        dest.write_bytes(self.blobs[sha256])
+
+
+class FakeVideoSink:
+    """The ``VideoSink`` port over a dict: key -> (bytes, content type, cache control)."""
+
+    def __init__(self, log=None, chaos=None):
+        self.log = log if log is not None else []
+        self.chaos = chaos or Chaos()
+        self.objects: dict[str, tuple[bytes, str, str]] = {}
+        self.put_count = 0
+        self.deletes: list[str] = []
+        self.fail_put: Exception | None = None
+        self.corrupt = False
+
+    def put_file(self, key, path, content_type, cache_control):
+        self.log.append("vput")
+        self.chaos.hit("vput")
+        if self.fail_put is not None:
+            raise self.fail_put
+        self.objects[key] = (Path(path).read_bytes(), content_type, cache_control)
+        self.put_count += 1
+
+    def list_keys(self, prefix):
+        self.log.append("vlist")
+        return sorted(k for k in self.objects if k.startswith(prefix))
+
+    def delete(self, key):
+        self.log.append("vdelete")
+        self.deletes.append(key)
+        self.objects.pop(key, None)
+
+    def sha256(self, key):
+        self.log.append("vverify")
+        found = self.objects.get(key)
+        if found is None:
+            return None
+        return "0" * 64 if self.corrupt else hashlib.sha256(found[0]).hexdigest()
+
+    def keys(self):
+        return sorted(self.objects)
+
+
+def probe_json(*, vcodec="hevc", pix_fmt="yuv420p10le", width=3840, height=2160, acodec="aac",
+               duration=12.0, kbps=8000, size=48_000_000, audio_only=False, streams=None) -> str:
+    """ffprobe's ``-print_format json`` output for a source with the given shape."""
+    if streams is None:
+        streams = []
+        if not audio_only:
+            streams.append({"index": 0, "codec_type": "video", "codec_name": vcodec, "pix_fmt": pix_fmt,
+                            "width": width, "height": height, "sample_aspect_ratio": "1:1"})
+        if acodec:
+            streams.append({"index": len(streams), "codec_type": "audio", "codec_name": acodec})
+    return json.dumps({"streams": streams,
+                       "format": {"duration": str(duration), "bit_rate": str(kbps * 1000), "size": str(size)}})
+
+
+class FakeRunner:
+    """The ``Runner`` port. ffprobe answers from ``source_probe`` (the staged input) or
+    ``output_probe`` (``video.mp4`` in the work dir); ffmpeg writes a deterministic file at its last
+    argument. ``overrides`` are (predicate on argv, RunResult | exception) pairs checked first."""
+
+    def __init__(self, log=None, chaos=None):
+        self.log = log if log is not None else []
+        self.chaos = chaos or Chaos()
+        self.calls: list[list[str]] = []
+        self.source_probe = probe_json()
+        self.output_probe = probe_json(vcodec="h264", pix_fmt="yuv420p", width=1920, height=1080, size=9_000_000)
+        self.overrides: list = []
+        self.crash_encode = False  # leave a partial output and die (a BaseException) once
+
+    @staticmethod
+    def tool(argv):
+        argv = list(argv)
+        return argv[1:] if argv[0] not in ("ffmpeg", "ffprobe") else argv
+
+    def encodes(self):
+        return [c for c in self.calls if "libx264" in c]
+
+    def run(self, argv, *, timeout, tick):
+        self.calls.append(list(argv))
+        self.log.append("run")
+        tick()
+        for match, result in self.overrides:
+            if match(argv):
+                if isinstance(result, BaseException):
+                    raise result
+                return result
+        argv_t = self.tool(argv)
+        if argv_t[0] == "ffprobe":
+            if "-select_streams" in argv_t:
+                return RunResult(0, "1280,720\n", "")
+            target = Path(argv_t[-1])
+            return RunResult(0, self.output_probe if target.name == "video.mp4" else self.source_probe, "")
+        if "-filters" in argv_t:
+            return RunResult(0, " T.. zscale V->V Apply resizing\n", "")
+        dst = Path(argv_t[-1])
+        if dst.name == "video.mp4":
+            if self.crash_encode and "libx264" in argv_t:
+                self.crash_encode = False
+                dst.write_bytes(b"partial")
+                raise Crash("encode")
+            dst.write_bytes(b"FAKE-MP4:" + hashlib.sha256(" ".join(argv_t[:-1]).encode()).digest())
+        elif dst.suffix == ".jpg":
+            dst.write_bytes(b"FAKE-JPG:" + " ".join(argv_t[:-1]).encode())
+        elif dst.suffix == ".vtt":
+            dst.write_bytes(b"WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n")
+        return RunResult(0, "", "")
 
 
 class RecordingLedger(Ledger):
@@ -365,6 +482,72 @@ def make_command(
     return env
 
 
+VIDEO_SOURCE = b"RAW-VIDEO-SOURCE\x00" * 64
+VIDEO_POSTER = b"\xff\xd8poster-bytes" * 8
+VIDEO_CAPTIONS = b"1\n00:00:00,000 --> 00:00:01,000\nhello\n"
+VIDEO_TOKEN = "a3f09c21b7d84e65"
+
+
+def make_video_command(
+    rig=None,
+    *,
+    source: bytes = VIDEO_SOURCE,
+    source_name: str = "talk.mp4",
+    poster: bytes | None = VIDEO_POSTER,
+    captions: bytes | None = VIDEO_CAPTIONS,
+    captions_name: str = "captions.srt",
+    at_seconds: float | None = None,
+    name: str = "contract-probe-video",
+    token: str = VIDEO_TOKEN,
+    command_id: str | None = None,
+    requested_at: str = "2026-12-04T16:10:00Z",
+    title: str = "Contract probe: video",
+    description: str | None = "A source, a poster and captions through the one door.",
+    encode: str = "auto",
+    indexable: bool = False,
+    burn_title: bool = False,
+    slug: str = "bloodbank",
+) -> dict:
+    """A valid ``kind: video`` command (every file a staged ref), re-derived from the story 3.1
+    fixture. With ``rig`` the blobs are staged so the pipeline can fetch them."""
+    env = copy.deepcopy(json.loads((FIXTURES / "project.artifact.create.command.video.json").read_text()))
+    cid = command_id or str(uuid.uuid4())
+    env["id"] = env["command_id"] = env["correlationid"] = cid
+    env["ordering_key"] = f"project:{slug}"
+    data = env["data"]
+    data["project"] = {"slug": slug, "name": slug}
+    art = data["artifact"]
+    art["name"] = name
+    blobs = [(source_name, source, "video/mp4")]
+    video = {"title": title, "indexable": indexable, "burn_title": burn_title, "encode": encode,
+             "token": token, "token_source": "minted"}
+    if description is not None:
+        video["description"] = description
+    entries = []
+    refs = {}
+    for path, raw, media in [*blobs, *([("poster.jpg", poster, "image/jpeg")] if poster is not None else []),
+                             *([(captions_name, captions, "text/vtt" if captions_name.endswith(".vtt") else "application/x-subrip")]
+                               if captions is not None else [])]:
+        sha = hashlib.sha256(raw).hexdigest()
+        entries.append({"path": path, "sha256": sha, "bytes": len(raw), "media_type": media, "ref": f"sha256:{sha}"})
+        refs[path] = f"sha256:{sha}"
+        if rig is not None:
+            rig.staging.add(raw)
+    if poster is not None:
+        video["poster"] = {"ref": refs["poster.jpg"]}
+    elif at_seconds is not None:
+        video["poster"] = {"at_seconds": at_seconds}
+    if captions is not None:
+        video["captions"] = {"ref": refs[captions_name]}
+    art["video"] = video
+    art["files"] = entries
+    art["entry"] = source_name
+    art["manifest_sha256"] = project_artifact_manifest_sha256(entries)
+    data["origin"]["requested_at"] = requested_at
+    env["idempotency_key"] = project_artifact_create_idempotency_key(data)
+    return env
+
+
 def raw_bytes(files: dict, path: str) -> bytes:
     content = files[path]
     return content if isinstance(content, bytes) else content.encode("utf-8")
@@ -386,7 +569,7 @@ class Rig:
     """A pipeline over fakes. ``restart()`` builds a new Pipeline + Ledger on the same db,
     store and bus (a process restart: durable things survive, memory does not)."""
 
-    def __init__(self, tmp_path, *, staging=True, hubs=True, recording=False):
+    def __init__(self, tmp_path, *, staging=True, hubs=True, recording=False, video=False):
         self.db = tmp_path / "state" / "state.sqlite3"
         self.log: list[str] = []
         self.chaos = Chaos()
@@ -397,6 +580,13 @@ class Rig:
         self.hubs = FakeHubs(self.log, self.chaos) if hubs else None
         self.staging = FakeStaging(self.log, self.chaos) if staging else None
         self.recording = recording
+        # video=True serves kind video: a sink, an encoder over a FakeRunner, and a fake disk
+        self.video = video
+        self.work_root = tmp_path / "work"
+        self.vsink = FakeVideoSink(self.log, self.chaos) if video else None
+        self.runner = FakeRunner(self.log, self.chaos) if video else None
+        self.free = [10**13]  # bytes the fake disk reports free
+        self.encoder = None
         self.pipeline = None
         self.ledger = None
         self.restart()
@@ -407,6 +597,16 @@ class Rig:
         self.ledger = (
             RecordingLedger(self.db, self.log, self.chaos) if self.recording else Ledger(self.db)
         )
+        self.encoder = (
+            VideoEncoder(
+                self.work_root,
+                runner=self.runner,
+                heavy="/opt/fake/heavy",
+                free_bytes=lambda _path: self.free[0],
+            )
+            if self.video
+            else None
+        )
         ports = Ports(
             store=self.store,
             verifier=self.verifier,
@@ -415,9 +615,18 @@ class Rig:
             hubs=self.hubs,
             staging=self.staging,
             clock=lambda: T0,
+            video=self.vsink,
+            encoder=self.encoder,
         )
         self.pipeline = Pipeline(self.ledger, ports, public_base=PUBLIC)
         return self.pipeline
+
+    def work_dirs(self) -> list[str]:
+        return sorted(p.name for p in self.work_root.iterdir()) if self.work_root.is_dir() else []
+
+    def states(self) -> list[str]:
+        """The state of every reply the bus saw, in order."""
+        return [doc["data"]["state"] for doc in self.bus.reply_docs()]
 
     def delivery(self, payload, n=1, headers=None, seq=None):
         return FakeDelivery(payload, n, headers, self.log, self.chaos, stream_seq=seq)

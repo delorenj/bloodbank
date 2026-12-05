@@ -1,0 +1,905 @@
+"""Probe, encode, poster, captions and the player page for ``kind: video`` (story 3.2).
+
+This is the one encoder every video producer reaches: the logic moved here from skillex
+``video.py`` so an agent's CPU never encodes again and one crash, disk and rejection discipline
+covers every producer. Stdlib only. ffmpeg, ffprobe and ``heavy`` are subprocesses behind the
+``Runner`` port, so the whole module is exercised against fakes and one real-ffmpeg test.
+
+The unit of work is a ``Workspace`` (``<work_root>/<idempotency_key>/``): ``src/`` holds the staged
+inputs, ``tmp/`` scratch, ``out/`` the outputs. ``done.json`` (at the workspace root, beside ``out/``) is written last (tmp + rename)
+and lists every output with its sha256, so a directory that has one is a finished encode and a
+redelivery reuses it instead of encoding twice. Anything else in a work root is a crash leftover:
+``VideoEncoder.recover()`` removes it.
+
+Failures are typed: ``MediaRejected`` (the media is the problem: answer ``rejected``, never retry)
+and ``MediaTransient`` (the machine is the problem: nak with backoff). Messages never carry
+absolute paths.
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import subprocess
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Callable, Protocol, Sequence
+
+from . import contract
+from .contract import DEFAULT_VIDEO_BASE, CommandView
+
+__all__ = [
+    "AUDIO_ONLY_REASON",
+    "Encoded",
+    "LocalVideoSink",
+    "MediaRejected",
+    "MediaTransient",
+    "NoSpace",
+    "Output",
+    "RunResult",
+    "Runner",
+    "RunnerTimeout",
+    "SubprocessRunner",
+    "ToolNotFound",
+    "VideoEncoder",
+    "Workspace",
+    "hash_file",
+    "needs_encode",
+    "render_page",
+]
+
+log = logging.getLogger("artifact_service")
+
+AUDIOGRAM_SIZE = (1280, 720)
+AUDIOGRAM_FONT = next(
+    (
+        f
+        for f in (
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        )
+        if Path(f).is_file()
+    ),
+    None,
+)
+HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}  # PQ (HDR10/Dolby Vision) and HLG (iPhone default)
+MAX_SIDE = 1920
+MAX_KBPS = 10_000  # remux-only ceiling; above this we re-encode
+IMMUTABLE = "public, max-age=31536000, immutable, no-transform"
+PAGE_CACHE = "public, max-age=60, no-transform"  # no-transform: stop Cloudflare injecting its RUM beacon
+AUDIO_ONLY_REASON = "audio-only source: rendered as an audiogram"
+DEFAULT_TIMEOUT_S = 7200.0
+TICK_S = 10.0  # a running subprocess reports progress at least this often
+RESERVE_BYTES = 1 << 30
+FINISHED_TTL_S = 24 * 3600  # recover() drops a finished encode nobody picked up after this long
+DONE = "done.json"
+MESSAGE_LIMIT = 300
+
+MACHINE_FAULTS = (  # this build or host, not the media
+    "cannot allocate memory",
+    "unknown encoder",
+    "no such filter",
+    "failed to start transient scope",  # heavy's systemd-run could not start the scope
+)
+SIGNAL_EXITS = frozenset({129, 130, 131, 134, 137, 139, 143})  # HUP INT QUIT ABRT KILL SEGV TERM
+_HEAVY_AUTO = object()  # heavy=<auto>: shutil.which("heavy"), else ~/.local/bin/heavy, else none
+_ABS_PATH = re.compile(r"(?<![\w.>])/(?:[\w.@+~-]+/)*[\w.@+~-]+")
+_SAFE_SUFFIX = re.compile(r"\.[a-z0-9]{1,8}")
+
+
+# --------------------------------------------------------------------------- errors
+
+
+class MediaRejected(Exception):
+    """The media is the problem (ffprobe/ffmpeg refuse it, no stream, a timeout): ``rejected``,
+    never retried, because the same file would fail the same way on every delivery."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class MediaTransient(Exception):
+    """The machine is the problem (a tool is missing, a child was killed by a signal): nak."""
+
+
+class NoSpace(MediaTransient):
+    """A tool ran out of disk: answered ``insufficient_disk`` (failed, retryable), like the pre-encode check."""
+
+
+class RunnerTimeout(Exception):
+    """A subprocess outlived its timeout and was killed."""
+
+
+class ToolNotFound(Exception):
+    """The executable does not exist."""
+
+
+# --------------------------------------------------------------------------- runner port
+
+
+@dataclass(frozen=True)
+class RunResult:
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+
+
+class Runner(Protocol):
+    def run(self, argv: Sequence[str], *, timeout: float, tick: Callable[[], None]) -> RunResult:
+        """Run ``argv`` to completion, calling ``tick()`` at least every ``TICK_S`` seconds while it
+        runs. Raises ``RunnerTimeout`` (child killed) or ``ToolNotFound``."""
+        ...
+
+
+class SubprocessRunner:
+    """``Runner`` over ``subprocess.Popen``: a ``communicate(timeout=tick)`` loop, so progress goes
+    out while ffmpeg works and a hung child is killed (with its process group) at the deadline."""
+
+    def __init__(self, tick_interval: float = TICK_S) -> None:
+        self.tick_interval = tick_interval
+
+    def run(self, argv: Sequence[str], *, timeout: float, tick: Callable[[], None]) -> RunResult:
+        try:
+            proc = subprocess.Popen(
+                list(argv),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+            )
+        except (FileNotFoundError, PermissionError, NotADirectoryError):
+            raise ToolNotFound(Path(str(argv[0])).name) from None
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._kill(proc)
+                    raise RunnerTimeout(Path(str(argv[0])).name)
+                try:
+                    out, err = proc.communicate(timeout=min(self.tick_interval, remaining))
+                    return RunResult(proc.returncode, out or "", err or "")
+                except subprocess.TimeoutExpired:
+                    tick()
+        except BaseException:
+            if proc.poll() is None:
+                self._kill(proc)
+            raise
+
+    @staticmethod
+    def _kill(proc: subprocess.Popen) -> None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.communicate(timeout=10)
+        except Exception:  # a child that will not die is not ours to wait on
+            pass
+
+
+# --------------------------------------------------------------------------- outputs and workspace
+
+
+@dataclass(frozen=True)
+class Output:
+    """One encoded object, addressed relative to the token (``<name>-<sha10>.mp4``, the page ``<name>``)."""
+
+    path: str
+    sha256: str
+    bytes: int
+    media_type: str
+    content_type: str
+    cache_control: str
+
+    def entry(self) -> dict:
+        """The fact's file entry."""
+        return {"path": self.path, "sha256": self.sha256, "bytes": self.bytes, "media_type": self.media_type}
+
+
+@dataclass(frozen=True)
+class Encoded:
+    """A finished encode: the media outputs, then the page last (the write order), and where they are."""
+
+    outputs: tuple[Output, ...]
+    out_dir: Path
+    details: dict = field(default_factory=dict)
+
+    def path_of(self, output: Output) -> Path:
+        return self.out_dir / output.path
+
+
+def hash_file(path: Path) -> tuple[str, int]:
+    """``(sha256, length)`` of a file, read in 1 MiB chunks."""
+    digest = hashlib.sha256()
+    length = 0
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+            length += len(chunk)
+    return digest.hexdigest(), length
+
+
+class Workspace:
+    """``<work_root>/<idempotency_key>/`` with ``src/``, ``tmp/`` and ``out/``."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.src = root / "src"
+        self.tmp = root / "tmp"
+        self.out = root / "out"
+        self.done = root / DONE
+        self.done_part = root / f".{DONE}.part"
+
+    def prepare(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
+        for sub in (self.src, self.tmp, self.out):
+            sub.mkdir(exist_ok=True)
+
+    def source_path(self, index: int, path: str) -> Path:
+        """Where the input ``files[index]`` lives: never derived from the client's path except for
+        a safe lower-case extension (ffmpeg reads the container and the caption format from it)."""
+        suffix = PurePosixPath(path).suffix.lower()
+        return self.src / f"{index}{suffix if _SAFE_SUFFIX.fullmatch(suffix) else ''}"
+
+    def finished(self) -> Encoded | None:
+        """The finished encode this directory holds (``done.json`` and every output present with its
+        recorded size and sha256), else None."""
+        try:
+            doc = json.loads(self.done.read_text("utf-8"))
+            outputs = tuple(Output(**row) for row in doc["outputs"])
+            if not outputs:
+                return None
+            for output in outputs:
+                if hash_file(self.out / output.path) != (output.sha256, output.bytes):
+                    return None
+            return Encoded(outputs, self.out, dict(doc.get("details") or {}))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def write_done(self, outputs: Sequence[Output], details: dict) -> Encoded:
+        """Seal the encode: ``done.json`` appears last, by rename, so it is all-or-nothing."""
+        doc = {"version": 1, "outputs": [vars(o) for o in outputs], "details": details}
+        tmp = self.done_part
+        with tmp.open("w", encoding="utf-8") as handle:
+            json.dump(doc, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self.done)
+        return Encoded(tuple(outputs), self.out, dict(details))
+
+    def discard_partial(self) -> None:
+        """Drop everything but a finished encode (what a transient nak keeps for the resume)."""
+        if self.finished() is not None:
+            shutil.rmtree(self.src, ignore_errors=True)
+            shutil.rmtree(self.tmp, ignore_errors=True)
+        else:
+            self.remove()
+
+    def remove(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------- probe / encode
+
+
+def _ratio(text: str | None) -> float:
+    try:
+        n, d = (int(x) for x in (text or "").split(":"))
+        return n / d if n > 0 and d > 0 else 1.0
+    except ValueError:
+        return 1.0
+
+
+def _num(value: object) -> float:
+    """A probe number; ffprobe prints ``N/A`` for what it does not know."""
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def needs_encode(info: dict) -> list[str]:
+    if info.get("audio_only"):
+        return [AUDIO_ONLY_REASON]
+    why = []
+    if info["vcodec"] != "h264":
+        why.append(f"video codec {info['vcodec']}")
+    if info["pix_fmt"] not in ("yuv420p", "yuvj420p"):
+        why.append(f"pixel format {info['pix_fmt']}")
+    if max(info["width"], info["height"]) > MAX_SIDE:
+        why.append(f"{info['width']}x{info['height']} > {MAX_SIDE}")
+    if info["kbps"] > MAX_KBPS:
+        why.append(f"{info['kbps']} kbps")
+    if info["acodec"] not in (None, "aac"):
+        why.append(f"audio codec {info['acodec']}")
+    if info["rotation"]:
+        why.append("rotation flag")  # bake it in; metadata stripping would otherwise lose it
+    if info["transfer"] in HDR_TRANSFERS:
+        why.append(f"HDR ({info['transfer']})")
+    if abs(info["sar"] - 1) > 0.01:
+        why.append(f"non-square pixels (SAR {info['sar']})")
+    return why
+
+
+class _Job:
+    """One build: the encoder's configuration, the workspace (its path is scrubbed from messages)
+    and the progress callback, behind one ``run``."""
+
+    def __init__(self, encoder: "VideoEncoder", ws: Workspace, tick: Callable[[], None]) -> None:
+        self.encoder = encoder
+        self.ws = ws
+        self.tick = tick
+        self._filters: dict[str, bool] = {}
+
+    # -- subprocess
+
+    def scrub(self, text: str) -> str:
+        roots = {str(r) for p in (self.ws.root, self.encoder.work_root) for r in (p, os.path.abspath(p), Path(p).resolve())}
+        for root in sorted(roots, key=len, reverse=True):
+            text = text.replace(root, "<work>")
+        text = _ABS_PATH.sub("<path>", text)
+        return " ".join(text.split())[:MESSAGE_LIMIT]
+
+    def run(self, argv: list[str], *, heavy: bool = False) -> RunResult:
+        argv = list(argv)
+        if argv[0] == "ffmpeg":
+            argv = ["ffmpeg", "-nostdin", "-nostats", "-loglevel", "error", *argv[1:]]
+        if heavy and self.encoder.heavy:
+            argv = [self.encoder.heavy, *argv]  # CPU-hungry: yield to the agents ("Heavy jobs")
+        tool = "ffmpeg" if "ffmpeg" in argv[:2] else Path(argv[0]).name
+        try:
+            result = self.encoder.runner.run(argv, timeout=self.encoder.timeout, tick=self.tick)
+        except RunnerTimeout:
+            raise MediaRejected(
+                "media_timeout", f"{tool} did not finish within {int(self.encoder.timeout)} s"
+            ) from None
+        except ToolNotFound as missing:  # name the binary that is gone (heavy, not ffmpeg)
+            raise MediaTransient(f"{missing} is not installed") from None
+        if result.returncode != 0:
+            stderr = (result.stderr or "") + (result.stdout if result.returncode > 0 else "")
+            low = stderr.lower()
+            if "no space left on device" in low:  # the machine, not the media
+                raise NoSpace(f"{tool} ran out of disk")
+            if any(m in low for m in MACHINE_FAULTS):
+                raise MediaTransient(f"{tool} failed on this machine ({self.scrub(low.strip().splitlines()[-1])})")
+            # Killed by a signal: negative from Popen, or a shell-style 128+n (OOM kill is 137). Only
+            # those: ffmpeg >= 7 exits with its error code's low byte, so a refusal can be 183 or 254.
+            if result.returncode < 0 or result.returncode in SIGNAL_EXITS:
+                raise MediaTransient(f"{tool} was killed (exit {result.returncode})")
+        if result.returncode > 0:
+            tail = " | ".join((result.stderr or result.stdout or "").strip().splitlines()[-4:])
+            raise MediaRejected(
+                "media_rejected", self.scrub(f"{tool} refused the media (exit {result.returncode}): {tail}")
+            )
+        return result
+
+    def has_filter(self, name: str) -> bool:
+        if name not in self._filters:
+            try:
+                out = self.run(["ffmpeg", "-hide_banner", "-filters"]).stdout
+            except MediaRejected:
+                out = ""
+            self._filters[name] = re.search(rf"^\s*\S+\s+{re.escape(name)}\s", out, re.M) is not None
+        return self._filters[name]
+
+    # -- ffprobe
+
+    def probe(self, path: Path) -> dict:
+        out = self.run(
+            ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)]
+        )
+        try:
+            return self._parse_probe(json.loads(out.stdout), path)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            raise MediaRejected("media_rejected", "ffprobe could not read the media") from None
+
+    @staticmethod
+    def _parse_probe(data: dict, path: Path) -> dict:
+        streams = data.get("streams", [])
+        v = next(
+            (s for s in streams if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")),
+            None,
+        )
+        a = next((s for s in streams if s.get("codec_type") == "audio"), None)
+        fmt = data.get("format", {})
+        size = int(fmt.get("size") or path.stat().st_size)
+        if not v:
+            if not a:
+                raise MediaRejected("media_rejected", "the file has no video or audio stream")
+            return {
+                "audio_only": True,
+                "acodec": a.get("codec_name"),
+                "aindex": a["index"],
+                "duration": round(_num(fmt.get("duration")) or _num(a.get("duration")), 3),
+                "kbps": int(_num(fmt.get("bit_rate")) / 1000),
+                "bytes": size,
+            }
+        rotation = 0
+        for sd in v.get("side_data_list", []) or []:
+            if "rotation" in sd:
+                rotation = int(float(sd["rotation"]))
+        rotation = rotation or int(v.get("tags", {}).get("rotate", 0) or 0)
+        dur = _num(fmt.get("duration")) or _num(v.get("duration"))
+        sar = _ratio(v.get("sample_aspect_ratio"))
+        w, h = int(v.get("width", 0)), int(v.get("height", 0))
+        w = int(round(w * sar / 2)) * 2  # display size: anamorphic pixels squared up
+        if rotation % 180:
+            w, h = h, w
+        if w <= 0 or h <= 0:
+            raise MediaRejected("media_rejected", "the video stream has no picture size")
+        return {
+            "vcodec": v.get("codec_name"),
+            "pix_fmt": v.get("pix_fmt"),
+            "width": w,
+            "height": h,
+            "sar": round(sar, 4),
+            "rotation": rotation,
+            "transfer": v.get("color_transfer"),
+            "acodec": a.get("codec_name") if a else None,
+            "vindex": v["index"],
+            "aindex": a["index"] if a else None,
+            "duration": round(dur, 3),
+            "kbps": int(_num(fmt.get("bit_rate")) / 1000),
+            "bytes": size,
+        }
+
+    def image_size(self, path: Path) -> tuple[int, int]:
+        out = self.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+             "-of", "csv=p=0", str(path)]
+        )
+        try:
+            w, h = out.stdout.strip().split(",")[:2]
+            width, height = int(w), int(h)
+        except ValueError:
+            raise MediaRejected("media_rejected", "the poster is not a readable image") from None
+        if width <= 0 or height <= 0:
+            raise MediaRejected("media_rejected", "the poster is not a readable image")
+        return width, height
+
+    # -- ffmpeg
+
+    def encode(self, src: Path, dst: Path, info: dict, mode: str) -> dict:
+        reasons = needs_encode(info)
+        transcode = mode == "always" or (mode == "auto" and bool(reasons))
+        maps = ["-map", f"0:{info['vindex']}"] + (["-map", f"0:{info['aindex']}"] if info["aindex"] is not None else [])
+        common = [*maps, "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4"]
+        notes = []
+        if mode == "never" and reasons:
+            notes.append(f"encode never, but the source has {', '.join(reasons)}; browsers may struggle")
+        if transcode:
+            chain, colour = [], []
+            if info["transfer"] in HDR_TRANSFERS:
+                colour = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+                if self.has_filter("zscale"):  # tonemap to SDR bt709; a bare 8-bit encode looks washed out
+                    chain.append(
+                        "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+                        "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+                    )
+                else:
+                    notes.append("HDR source but ffmpeg lacks zscale: colours will look flat")
+            chain.append("scale=w='trunc(iw*sar/2)*2':h='ih',setsar=1")  # square pixels first
+            chain.append(
+                f"scale=w='trunc(min(1,{MAX_SIDE}/max(iw,ih))*iw/2)*2':"
+                f"h='trunc(min(1,{MAX_SIDE}/max(iw,ih))*ih/2)*2'"
+            )
+            chain.append("format=yuv420p")
+            cmd = [
+                "ffmpeg", "-y", "-i", str(src), "-vf", ",".join(chain),
+                "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-profile:v", "high",
+                "-maxrate", "8M", "-bufsize", "16M", *colour,  # SDR keeps its own tags
+                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", *common, str(dst),
+            ]
+        else:
+            tag = ["-tag:v", "hvc1"] if info["vcodec"] == "hevc" else []  # Safari refuses hev1
+            cmd = ["ffmpeg", "-y", "-i", str(src), "-c", "copy", *tag, *common, str(dst)]
+        self.run(cmd, heavy=transcode)
+        out = {"mode": "transcoded" if transcode else "remuxed", "reasons": reasons}
+        if notes:
+            out["notes"] = notes
+        return out
+
+    def audiogram(self, src: Path, dst: Path, info: dict, title: str, background: Path | None) -> dict:
+        """Audio-only source -> H.264/AAC MP4: still background, waveform band, progress bar, title."""
+        W, H = AUDIOGRAM_SIZE
+        if info["duration"] <= 0:
+            raise MediaRejected("media_rejected", "the audio duration is unknown")
+        dur = max(info["duration"], 0.1)
+        band = 190
+        if background:
+            inputs = ["-loop", "1", "-framerate", "30", "-i", str(background)]
+            bg = (
+                f"[1:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,"
+                f"format=yuv420p[bg]"
+            )
+        else:
+            inputs = ["-f", "lavfi", "-i", f"color=c=0x111827:s={W}x{H}:r=30"]
+            bg = "[1:v]format=yuv420p[bg]"
+        chain = [
+            bg,
+            f"[0:a]aformat=channel_layouts=mono,dynaudnorm=f=150:g=15,showwaves=s={W - 80}x{band - 40}:"
+            f"mode=cline:rate=30:scale=sqrt:draw=full:colors=0xffffff,format=rgba[wave]",
+            f"[bg]drawbox=x=0:y={H - band}:w={W}:h={band}:color=black@0.55:t=fill[bgb]",
+            f"[bgb][wave]overlay=x=40:y={H - band + 14}:shortest=1[v0]",
+        ]
+        last = "v0"
+        if title and AUDIOGRAM_FONT:
+            tfile = self.ws.tmp / "title.txt"  # textfile= sidesteps drawtext's escaping rules entirely
+            tfile.write_text(" ".join(title.split())[:70], encoding="utf-8")
+            chain.append(
+                f"[{last}]drawtext=fontfile={AUDIOGRAM_FONT}:textfile={tfile}:fontsize=40:"
+                f"fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=14:x=40:y=36[v1]"
+            )
+            last = "v1"
+        # Progress bar: a bar slid in from the left by overlay's per-frame t (drawbox has no clock).
+        chain.append(f"color=c=0x60a5fa:s={W}x8:r=30[bar]")
+        chain.append(f"[{last}][bar]overlay=x='-w+w*t/{dur:.3f}':y={H - 8}:shortest=1,format=yuv420p[v]")
+        self.run(
+            [
+                "ffmpeg", "-y", "-i", str(src), *inputs, "-filter_complex", ";".join(chain),
+                "-map", "[v]", "-map", f"0:{info['aindex']}", "-t", f"{dur:.3f}",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-profile:v", "high", "-r", "30",
+                "-pix_fmt", "yuv420p", "-color_range", "tv",  # a JPEG backdrop would otherwise leak yuvj420p
+                "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+                "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4", str(dst),
+            ],
+            heavy=True,
+        )
+        return {"mode": "audiogram", "reasons": needs_encode(info), "background": "image" if background else "colour"}
+
+    def make_poster(self, src: Path, dst: Path, at: float | None, duration: float, given: Path | None) -> None:
+        if given:
+            self.run(["ffmpeg", "-y", "-i", str(given), "-vf", "scale='min(1280,iw)':-2",
+                      "-frames:v", "1", "-q:v", "3", str(dst)])
+            return
+        t = at if at is not None else (min(duration * 0.1, 3.0) if duration > 1 else 0)
+        if duration > 0:
+            t = min(t, max(duration - 0.1, 0))  # a seek past the last frame yields no image
+        self.run(["ffmpeg", "-y", "-ss", f"{t:.3f}", "-i", str(src), "-frames:v", "1",
+                  "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", str(dst)])
+
+    def make_captions(self, src: Path, dst: Path) -> None:
+        if src.suffix.lower() == ".vtt":
+            shutil.copyfile(src, dst)
+        else:
+            self.run(["ffmpeg", "-y", "-i", str(src), "-f", "webvtt", str(dst)])
+
+
+# --------------------------------------------------------------------------- page
+
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<meta name="description" content="{desc}">
+{robots}<link rel="canonical" href="{url}">
+<link rel="icon" href="data:,">
+<meta property="og:type" content="video.other">
+<meta property="og:url" content="{url}">
+<meta property="og:title" content="{title}">
+<meta property="og:description" content="{desc}">
+<meta property="og:image" content="{abs_poster}">
+<meta property="og:image:secure_url" content="{abs_poster}">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="{pw}">
+<meta property="og:image:height" content="{ph}">
+<meta property="og:image:alt" content="{title}">
+<meta property="og:video" content="{abs_video}">
+<meta property="og:video:secure_url" content="{abs_video}">
+<meta property="og:video:type" content="video/mp4">
+<meta property="og:video:width" content="{vw}">
+<meta property="og:video:height" content="{vh}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{title}">
+<meta name="twitter:description" content="{desc}">
+<meta name="twitter:image" content="{abs_poster}">
+<style>
+:root{{--bg:#f4f3ef;--fg:#1b1a18;--mute:#6a675f;--stage:#0d0d0c;color-scheme:light}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#121110;--fg:#ecebe6;--mute:#9a968d;--stage:#000;color-scheme:dark}}}}
+*{{box-sizing:border-box}}
+html,body{{margin:0;background:var(--bg);color:var(--fg)}}
+body{{font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100svh;
+  display:flex;flex-direction:column;justify-content:center}}
+main{{width:min(100%,1132px,calc(80svh*{vw}/{vh} + 32px));margin:0 auto;padding:24px 16px 40px}}
+.stage{{background:var(--stage);border-radius:12px;overflow:hidden;aspect-ratio:{vw}/{vh};
+  box-shadow:0 1px 2px rgb(0 0 0/.08),0 12px 40px rgb(0 0 0/.12)}}
+video{{display:block;width:100%;height:100%;object-fit:contain;background:var(--stage)}}
+h1{{font-size:clamp(19px,2.4vw,24px);line-height:1.25;margin:20px 0 6px;text-wrap:balance}}
+p{{margin:0;color:var(--mute);max-width:68ch;text-wrap:pretty}}
+</style>
+</head>
+<body>
+<main>
+<div class="stage"><video controls playsinline preload="metadata" poster="{poster}">
+<source src="{video}" type="video/mp4">{track}
+<a href="{video}">Download the video</a>
+</video></div>
+<h1>{title}</h1>{desc_p}
+</main>
+</body>
+</html>
+"""
+
+
+def _quote(filename: str) -> str:
+    return urllib.parse.quote(filename)
+
+
+def render_page(
+    *,
+    url: str,
+    base: str,
+    title: str,
+    desc: str,
+    video: str,
+    poster: str,
+    captions: str | None,
+    vw: int,
+    vh: int,
+    pw: int,
+    ph: int,
+    indexable: bool,
+) -> bytes:
+    """The player page. ``video``/``poster``/``captions`` are filenames under the token: the
+    ``og:``/``twitter:`` tags (what crawlers read) are absolute under ``base`` (``<video_base>/<token>/``),
+    while the player's ``src``/``poster``/``<track>`` are the bare relative filenames, so the same
+    bytes play from v.delo.sh, a local proof server or any static host."""
+    e = html.escape
+    track = (
+        f'\n<track kind="captions" src="{e(_quote(captions))}" srclang="en" label="English" default>'
+        if captions
+        else ""
+    )
+    return PAGE.format(
+        url=e(url),
+        title=e(title),
+        desc=e(desc or title),
+        abs_video=e(base + _quote(video)),
+        abs_poster=e(base + _quote(poster)),
+        video=e(_quote(video)),
+        poster=e(_quote(poster)),
+        track=track,
+        vw=vw,
+        vh=vh,
+        pw=pw,
+        ph=ph,
+        robots="" if indexable else '<meta name="robots" content="noindex">\n',
+        desc_p=f"\n<p>{e(desc)}</p>" if desc else "",
+    ).encode("utf-8")
+
+
+# --------------------------------------------------------------------------- encoder
+
+
+def _find_heavy() -> str | None:
+    found = shutil.which("heavy")
+    if found:
+        return found
+    fallback = Path(os.path.expanduser("~/.local/bin/heavy"))
+    return str(fallback) if fallback.is_file() else None
+
+
+def _disk_free(path: Path) -> int:
+    return shutil.disk_usage(path).free
+
+
+class VideoEncoder:
+    """Turns a validated ``kind: video`` command's staged inputs into the published objects."""
+
+    def __init__(
+        self,
+        work_root: str | os.PathLike,
+        *,
+        runner: Runner | None = None,
+        heavy: object = _HEAVY_AUTO,
+        reserve_bytes: int = RESERVE_BYTES,
+        free_bytes: Callable[[Path], int] = _disk_free,
+        timeout: float = DEFAULT_TIMEOUT_S,
+        clock: Callable[[], float] = time.time,
+        finished_ttl: float = FINISHED_TTL_S,
+    ) -> None:
+        self.work_root = Path(work_root)
+        self.runner: Runner = runner if runner is not None else SubprocessRunner()
+        self.heavy: str | None = _find_heavy() if heavy is _HEAVY_AUTO else (str(heavy) if heavy else None)
+        self.reserve_bytes = int(reserve_bytes)
+        self.free_bytes = free_bytes
+        self.timeout = float(timeout)
+        self.clock = clock
+        self.finished_ttl = float(finished_ttl)
+
+    # -- workspaces
+
+    def workspace(self, key: str) -> Workspace:
+        return Workspace(self.work_root / key)
+
+    def has_space(self, bytes_total: int) -> bool:
+        """Room for the staged inputs and an output of about the same size, plus the reserve."""
+        self.work_root.mkdir(parents=True, exist_ok=True)
+        return self.free_bytes(self.work_root) >= 2 * int(bytes_total) + self.reserve_bytes
+
+    def recover(self) -> None:
+        """Startup sweep: a directory without ``done.json`` is a crash leftover; a finished one is
+        kept for the resume, and dropped once it is older than ``finished_ttl``."""
+        if not self.work_root.is_dir():
+            return
+        now = self.clock()
+        for entry in self.work_root.iterdir():
+            try:
+                if not entry.is_dir():
+                    continue
+                ws = Workspace(entry)
+                if ws.finished() is None:
+                    ws.remove()
+                elif now - ws.done.stat().st_mtime > self.finished_ttl:
+                    ws.remove()
+            except OSError as exc:
+                log.warning("work dir sweep skipped an entry (%s)", type(exc).__name__)
+
+    # -- build
+
+    def build(
+        self,
+        view: CommandView,
+        ws: Workspace,
+        tick: Callable[[], None],
+        video_base: str = DEFAULT_VIDEO_BASE,
+    ) -> Encoded:
+        """Probe, encode, poster, captions and page for ``view`` from the files already
+        materialized under ``ws.src``. Raises ``MediaRejected`` / ``MediaTransient``."""
+        job = _Job(self, ws, tick)
+        opts = view.video or {}
+        paths = {spec.path: ws.source_path(i, spec.path) for i, spec in enumerate(view.files)}
+        by_ref = {spec.ref: paths[spec.path] for spec in view.files if spec.ref}
+        src = paths[view.entry]
+        poster_opt = opts.get("poster") or {}
+        given = by_ref.get(poster_opt.get("ref"))
+        poster_at = poster_opt.get("at_seconds")
+        captions_src = by_ref.get((opts.get("captions") or {}).get("ref"))
+        title = view.title or view.name
+        name = view.name
+
+        info = job.probe(src)
+        staged = ws.tmp / "video.mp4"
+        if info.get("audio_only"):
+            # The poster image is the audiogram's backdrop; the thumbnail is then a frame of the
+            # finished audiogram (waveform and title included), not the bare image.
+            details = job.audiogram(src, staged, info, title if opts.get("burn_title") else "", given)
+            given = None
+            poster_at = poster_at if poster_at is not None else info["duration"] * 0.4
+        else:
+            details = job.encode(src, staged, info, opts.get("encode", "auto"))
+        final = job.probe(staged)
+        if final.get("audio_only"):
+            raise MediaRejected("media_rejected", "the encoded file has no video stream")
+        poster_tmp = ws.tmp / "poster.jpg"
+        job.make_poster(staged, poster_tmp, poster_at, final["duration"], given)
+        pw, ph = job.image_size(poster_tmp)
+
+        outputs: list[Output] = []
+
+        def adopt(tmp: Path, ext: str, media_type: str) -> Output:
+            digest, size = hash_file(tmp)
+            filename = f"{name}-{digest[:10]}.{ext}"
+            os.replace(tmp, ws.out / filename)
+            output = Output(filename, digest, size, media_type, media_type, IMMUTABLE)
+            outputs.append(output)
+            return output
+
+        mp4 = adopt(staged, "mp4", "video/mp4")
+        jpg = adopt(poster_tmp, "jpg", "image/jpeg")
+        vtt = None
+        if captions_src is not None:
+            vtt_tmp = ws.tmp / "captions.vtt"
+            job.make_captions(captions_src, vtt_tmp)
+            vtt = adopt(vtt_tmp, "vtt", "text/vtt")
+
+        page = render_page(
+            url=contract.entry_url(contract.DEFAULT_PUBLIC_BASE, view, video_base) or "",
+            base=f"{video_base.rstrip('/')}/{view.prefix}",
+            title=title,
+            desc=(opts.get("description") or "").strip(),
+            video=mp4.path,
+            poster=jpg.path,
+            captions=vtt.path if vtt else None,
+            vw=final["width"],
+            vh=final["height"],
+            pw=pw,
+            ph=ph,
+            indexable=bool(opts.get("indexable", False)),
+        )
+        page_file = ws.out / name
+        page_file.write_bytes(page)
+        outputs.append(
+            Output(
+                name,
+                hashlib.sha256(page).hexdigest(),
+                len(page),
+                "text/html",
+                "text/html; charset=utf-8",
+                PAGE_CACHE,
+            )
+        )
+        details = {
+            **details,
+            "width": final["width"],
+            "height": final["height"],
+            "duration": final["duration"],
+            "bytes": mp4.bytes,
+        }
+        return ws.write_done(outputs, details)
+
+
+# --------------------------------------------------------------------------- local sink
+
+
+class LocalVideoSink:
+    """``VideoSink`` over a directory: ``<root>/<token>/<path>``. What story 3.2 ships (R2 is 3.3):
+    the live proof serves this directory over http, and tests read it back."""
+
+    def __init__(self, root: str | os.PathLike) -> None:
+        self.root = Path(root)
+
+    def _path(self, key: str) -> Path:
+        parts = key.split("/")
+        if not key or key.startswith("/") or any(p in ("", ".", "..") or p.startswith(".") for p in parts):
+            raise ValueError("an unsafe sink key")
+        return self.root.joinpath(*parts)
+
+    def put_file(self, key: str, path: Path, content_type: str, cache_control: str) -> None:
+        target = self._path(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_name(f".{target.name}.part")
+        shutil.copyfile(path, part)
+        os.replace(part, target)
+
+    def list_keys(self, prefix: str) -> list[str]:
+        directory = prefix.rpartition("/")[0]
+        if ".." in directory.split("/"):
+            return []
+        base = self.root.joinpath(*directory.split("/")) if directory else self.root
+        if not base.is_dir():
+            return []
+        found = []
+        for path in base.rglob("*"):
+            if path.is_file() and not path.name.startswith("."):
+                key = path.relative_to(self.root).as_posix()
+                if key.startswith(prefix):
+                    found.append(key)
+        return sorted(found)
+
+    def delete(self, key: str) -> None:
+        target = self._path(key)
+        target.unlink(missing_ok=True)
+        parent = target.parent
+        while parent != self.root:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+
+    def sha256(self, key: str) -> str | None:
+        try:
+            target = self._path(key)
+            return hash_file(target)[0] if target.is_file() else None
+        except (OSError, ValueError):
+            return None

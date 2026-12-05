@@ -189,3 +189,19 @@ source_spec: `spec-3-1-video-contract.md`
 severity: medium
 reason: CommandView.from_envelope sets location = wire_location ("r2-video|<slug>||<name>") for r2-video, while minio-share deliberately drops the slug because the URL is slug-independent. video.py resolves a name's token across the whole bucket, so two projects publishing "demo" reach the same R2 prefix. Unreachable today (the pipeline rejects r2-video with kind_not_served before any lock or write); it matters once story 3.3 decides token authority and the physical ordering key (e.g. "r2-video|<name>"). (declared severity: medium (unverified))
 status: open
+
+### DW-25: Unreadable `deferred:` items in spec-3-2-service-video-encode.md
+origin: spec-deferred-malformed 7eae553b482c
+location: n/a
+source_spec: `spec-3-2-service-video-encode.md`
+severity: low
+reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str); item 2: not a mapping (got str); item 3: not a mapping (got str); item 4: not a mapping (got str); item 5: not a mapping (got str); item 6: not a mapping (got str); item 7: not a mapping (got str). Read `spec-3-2-service-video-encode.md`'s frontmatter and re-file them by hand.
+status: open
+
+### DW-26: Two locations (different project slugs) that send the same token and name write to one sink prefix, so the second overwrites and prunes the first's media without a token_conflict.
+origin: spec-deferred aec04aa0a962
+location: services/artifact-service/artifact_service/pipeline.py:_check_token
+source_spec: `spec-3-2-service-video-encode.md`
+severity: medium
+reason: _check_token only refuses a page under the prefix for another NAME; the same name from another location passes, and the location lock is per location, not per token. Token ownership is token resolution, which the intent assigns to 3.3 (it also carries 3.1's slug-scoped r2-video ordering-location deferral). Unreachable in 3.2: the live unit is unwired.
+status: open

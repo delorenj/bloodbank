@@ -58,6 +58,7 @@ __all__ = [
     "SERVICE",
     "SERVICE_ACTOR",
     "DEFAULT_PUBLIC_BASE",
+    "DEFAULT_VIDEO_BASE",
     "MAX_FACT_FILES",
     "build_fact",
     "build_reply",
@@ -85,6 +86,7 @@ SERVICE_ACTOR = {
     "model": None,
 }
 DEFAULT_PUBLIC_BASE = "https://s3.delo.sh"
+DEFAULT_VIDEO_BASE = "https://v.delo.sh"  # where r2-video pages are served (story 3.2: the entry URL)
 MAX_FACT_FILES = PROJECT_ARTIFACT_PUBLISHED_MAX_FILES  # 255
 SHARE_PLACEHOLDER = "<share-token>"
 
@@ -144,9 +146,14 @@ def content_type_for(media_type: str) -> str:
     return bare
 
 
-def entry_url(public_base: str, view: "CommandView") -> str | None:
-    """Deterministic public URL of a minio-projects entry file (``None`` for minio-share:
-    a share link is a bearer secret and never travels)."""
+def entry_url(
+    public_base: str, view: "CommandView", video_base: str = DEFAULT_VIDEO_BASE
+) -> str | None:
+    """Deterministic public URL of a minio-projects entry file, or of an r2-video page
+    (``<video_base>/<token>/<name>``); ``None`` for minio-share: a share link is a bearer secret
+    and never travels."""
+    if view.host == VIDEO_HOST:
+        return f"{video_base.rstrip('/')}/{view.prefix}{urllib.parse.quote(view.name)}"
     if view.host != "minio-projects":
         return None
     parts = [view.slug, view.url_date, view.name, *view.entry.split("/")]
@@ -235,6 +242,7 @@ class CommandView:
     share_token_sha256: str | None
     prefix: str  # storage key prefix, trailing "/" (minio-share: starts with the token)
     share_token: str | None = field(default=None, repr=False)
+    video: dict | None = field(default=None, repr=False)  # artifact.video options (r2-video only)
 
     @classmethod
     def from_envelope(cls, envelope: dict) -> "CommandView":
@@ -300,6 +308,7 @@ class CommandView:
             share_token_sha256=token_sha,
             prefix=prefix,
             share_token=token,
+            video=copy.deepcopy(artifact["video"]) if host == VIDEO_HOST else None,
         )
 
     @property
@@ -310,7 +319,11 @@ class CommandView:
 MAX_URL_CHARS = 2048  # the reply and fact schemas' https_url limit (the command schema has none)
 
 
-def validate_command(envelope: object, public_base: str = DEFAULT_PUBLIC_BASE) -> CommandView:
+def validate_command(
+    envelope: object,
+    public_base: str = DEFAULT_PUBLIC_BASE,
+    video_base: str = DEFAULT_VIDEO_BASE,
+) -> CommandView:
     """Validate an ``artifact.create`` command (stdlib contract + JSON Schema) and return its view.
 
     Raises ContractViolation / EnvelopeInvalid for a command the contract refuses, and
@@ -327,7 +340,7 @@ def validate_command(envelope: object, public_base: str = DEFAULT_PUBLIC_BASE) -
         raise ContractViolation(f"malformed command ({type(exc).__name__})") from None
     # The entry URL is percent-encoded into the reply and the fact; a path that quotes past the
     # URL limit could never be answered, so it is refused here, before anything is written.
-    url = entry_url(public_base, view)
+    url = entry_url(public_base, view, video_base)
     if url is not None and len(url) > MAX_URL_CHARS:
         raise ContractViolation(f"the entry URL is longer than {MAX_URL_CHARS} characters")
     return view
@@ -389,7 +402,7 @@ def recover_ids(envelope: object) -> Recovered | None:
 # --------------------------------------------------------------------------- reply
 
 
-def _reply_artifact(view: CommandView, public_base: str) -> dict:
+def _reply_artifact(view: CommandView, public_base: str, video_base: str = DEFAULT_VIDEO_BASE) -> dict:
     artifact = {
         "artifact_id": view.artifact_id,
         "host": view.host,
@@ -402,6 +415,8 @@ def _reply_artifact(view: CommandView, public_base: str) -> dict:
     if view.host == "minio-projects":
         artifact["url_date"] = view.url_date
         artifact["entry_url"] = entry_url(public_base, view)
+    elif view.host == VIDEO_HOST:
+        artifact["entry_url"] = entry_url(public_base, view, video_base)
     else:
         artifact["share_token_sha256"] = view.share_token_sha256
     return artifact
@@ -422,6 +437,7 @@ def build_reply(
     indexes: dict | None = None,
     error: dict | None = None,
     secrets: tuple[str, ...] = (),
+    video_base: str = DEFAULT_VIDEO_BASE,
 ) -> dict:
     """A reply envelope, validated before it is returned.
 
@@ -438,7 +454,7 @@ def build_reply(
     if state in _REPLY_ARTIFACT_STATES:
         if view is None:
             raise ValueError(f"a {state!r} reply needs the command view")
-        data["artifact"] = _reply_artifact(view, public_base)
+        data["artifact"] = _reply_artifact(view, public_base, video_base)
     if event_ids:
         data["event_ids"] = list(event_ids)
     if indexes:
@@ -492,14 +508,29 @@ def build_reply(
 # --------------------------------------------------------------------------- fact
 
 
-def _fact_data(view: CommandView, published_at: str, public_base: str) -> dict:
-    files = cap_files(
-        [
+def _fact_data(
+    view: CommandView,
+    published_at: str,
+    public_base: str,
+    video_base: str = DEFAULT_VIDEO_BASE,
+    outputs: list[dict] | None = None,
+) -> dict:
+    if view.host == VIDEO_HOST:
+        if not outputs:
+            raise ValueError("an r2-video fact is built over the encoded outputs")
+        # What the service wrote and verified, not what the client sent (the source is gone).
+        listed = [
+            {"path": o["path"], "sha256": o["sha256"], "bytes": o["bytes"], "media_type": o["media_type"]}
+            for o in outputs
+        ]
+        entry_path = view.name
+    else:
+        listed = [
             {"path": f.path, "sha256": f.sha256, "bytes": f.bytes, "media_type": f.media_type}
             for f in view.files
-        ],
-        view.entry,
-    )
+        ]
+        entry_path = view.entry
+    files = cap_files(listed, entry_path)
     artifact: dict = {
         "artifact_id": view.artifact_id,
         "name": view.name,
@@ -511,6 +542,8 @@ def _fact_data(view: CommandView, published_at: str, public_base: str) -> dict:
     if view.host == "minio-projects":
         artifact["url_date"] = view.url_date
         artifact["entry_url"] = entry_url(public_base, view)
+    elif view.host == VIDEO_HOST:
+        artifact["entry_url"] = entry_url(public_base, view, video_base)
     else:
         artifact["share_token_sha256"] = view.share_token_sha256
     artifact["files"] = files
@@ -534,17 +567,30 @@ def _fact_data(view: CommandView, published_at: str, public_base: str) -> dict:
     }
 
 
-def fact_event_id(view: CommandView, public_base: str = DEFAULT_PUBLIC_BASE) -> str:
-    """The id of the fact this command publishes (== idempotency_key unless the file list is capped)."""
-    return project_artifact_published_ids(_fact_data(view, "1970-01-01T00:00:00Z", public_base))[1]
+def fact_event_id(
+    view: CommandView,
+    public_base: str = DEFAULT_PUBLIC_BASE,
+    video_base: str = DEFAULT_VIDEO_BASE,
+    outputs: list[dict] | None = None,
+) -> str:
+    """The id of the fact this command publishes (== idempotency_key unless the file list is capped;
+    for r2-video it covers the OUTPUT manifest, so it is never the idempotency_key)."""
+    data = _fact_data(view, "1970-01-01T00:00:00Z", public_base, video_base, outputs)
+    return project_artifact_published_ids(data)[1]
 
 
 def build_fact(
-    view: CommandView, *, now: datetime, public_base: str = DEFAULT_PUBLIC_BASE
+    view: CommandView,
+    *,
+    now: datetime,
+    public_base: str = DEFAULT_PUBLIC_BASE,
+    video_base: str = DEFAULT_VIDEO_BASE,
+    outputs: list[dict] | None = None,
 ) -> dict:
     """The ``project.artifact.published`` fact for a command, validated. Its id is the event id
-    (``Nats-Msg-Id``); causation is the command."""
-    data = _fact_data(view, iso(now), public_base)
+    (``Nats-Msg-Id``); causation is the command. ``outputs`` (``{path, sha256, bytes, media_type}``)
+    is the file list of an r2-video fact."""
+    data = _fact_data(view, iso(now), public_base, video_base, outputs)
     _, event_id = project_artifact_published_ids(data)
     envelope = {
         "specversion": "1.0",

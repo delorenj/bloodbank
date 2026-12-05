@@ -16,15 +16,18 @@ import binascii
 import hashlib
 import json
 import logging
+import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable, Mapping, Protocol
 
 from . import contract
 from .contract import (
     DEFAULT_PUBLIC_BASE,
+    DEFAULT_VIDEO_BASE,
     VIDEO_HOST,
     CommandView,
     ContractViolation,
@@ -32,6 +35,7 @@ from .contract import (
     Recovered,
 )
 from .ledger import Ledger
+from .video import Encoded, MediaRejected, NoSpace, VideoEncoder, Workspace, hash_file
 
 __all__ = [
     "MAX_DELIVER",
@@ -49,6 +53,7 @@ __all__ = [
     "Store",
     "TransientError",
     "Verifier",
+    "VideoSink",
     "nak_delay",
 ]
 
@@ -57,6 +62,8 @@ log = logging.getLogger("artifact_service")
 MAX_DELIVER = 20
 MAX_NAK_DELAY = 300
 LOCK_POLL_S = 10.0  # a worker waiting for a lock sends +WPI at least this often
+DISK_MESSAGE = "not enough free disk on the encoder to take this source; free space and resend"
+HEARTBEAT_S = 10.0  # +WPI cadence while a blocking port call (a staging download, a sink upload) runs
 
 
 def nak_delay(n: int) -> float:
@@ -148,6 +155,54 @@ class Hubs(Protocol):
 class Staging(Protocol):
     def fetch(self, sha256: str) -> bytes: ...
 
+    # Optional: stream a blob to ``dest`` (multi-GB video sources never sit in memory). A staging
+    # port without it is read through ``fetch`` and written out.
+    # def fetch_to(self, sha256: str, dest: Path) -> None: ...
+
+
+class VideoSink(Protocol):
+    """Where a video's encoded objects go; keys are ``<token>/<path>``. Story 3.2 ships a local
+    directory (``video.LocalVideoSink``); story 3.3 adds R2."""
+
+    def put_file(self, key: str, path: Path, content_type: str, cache_control: str) -> None: ...
+    def list_keys(self, prefix: str) -> list[str]: ...
+    def delete(self, key: str) -> None: ...
+    def sha256(self, key: str) -> str | None: ...
+
+
+@contextmanager
+def _heartbeat(delivery: Delivery):
+    """``+WPI`` every ``HEARTBEAT_S`` while a blocking port call runs (a multi-GB download or upload
+    would otherwise outlive ``ack_wait``)."""
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(HEARTBEAT_S):
+            try:
+                delivery.progress()
+            except Exception:  # a failed progress ack never fails the command
+                pass
+
+    thread = threading.Thread(target=beat, name="artifact-heartbeat", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
+
+
+def _safe_tick(delivery: Delivery) -> Callable[[], None]:
+    """A progress callback that cannot fail the encode: a dead delivery's error is logged, not raised."""
+
+    def tick() -> None:
+        try:
+            delivery.progress()
+        except Exception as exc:
+            log.warning("progress callback failed (%s)", type(exc).__name__)
+
+    return tick
+
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -162,6 +217,9 @@ class Ports:
     hubs: Hubs | None = None
     staging: Staging | None = None
     clock: Callable[[], datetime] = _utcnow
+    # Kind ``video`` is served only when BOTH are set (story 3.2); gallery never is (story 3.4).
+    video: VideoSink | None = None
+    encoder: VideoEncoder | None = None
 
 
 @dataclass(frozen=True)
@@ -170,6 +228,12 @@ class Material:
 
     file: contract.FileSpec
     data: bytes = field(repr=False)
+
+
+class _RunBox:
+    """What ``_dispatch`` learned that ``_run`` needs after the answer (the video work dir)."""
+
+    workspace: Workspace | None = None
 
 
 @dataclass(frozen=True)
@@ -189,16 +253,26 @@ class Outcome:
 
 class Pipeline:
     def __init__(
-        self, ledger: Ledger, ports: Ports, public_base: str = DEFAULT_PUBLIC_BASE
+        self,
+        ledger: Ledger,
+        ports: Ports,
+        public_base: str = DEFAULT_PUBLIC_BASE,
+        video_base: str = DEFAULT_VIDEO_BASE,
     ) -> None:
         self.ledger = ledger
         self.ports = ports
         self.public_base = public_base.rstrip("/")
+        self.video_base = video_base.rstrip("/")
         self._mutex = threading.Lock()
         self._inflight: set[str] = set()
         self._location_locks: dict[str, list] = {}  # location -> [Lock, refcount]
         self._project_locks: dict[str, threading.Lock] = {}
         self._drain_lock = threading.Lock()
+        if ports.encoder is not None:
+            try:
+                ports.encoder.recover()  # crash leftovers and stale finished encodes
+            except Exception as exc:
+                log.warning("work dir recovery failed (%s)", type(exc).__name__)
 
     # ------------------------------------------------------------------ entry point
 
@@ -298,15 +372,37 @@ class Pipeline:
     # ------------------------------------------------------------------ run
 
     def _run(self, delivery: Delivery, envelope: dict, rec: Recovered) -> Outcome:
+        box = _RunBox()
+        outcome = self._dispatch(delivery, envelope, rec, box)
+        if box.workspace is not None:
+            # After the answer, never before: a nak keeps a finished encode for the resume, every
+            # other answer (published, duplicate, rejected, failed, exhausted) leaves nothing behind.
+            # A crash (BaseException) skips this on purpose: recover() sweeps it at restart.
+            try:
+                if outcome.disposition == "nak":
+                    box.workspace.discard_partial()
+                else:
+                    box.workspace.remove()
+            except Exception as exc:
+                log.warning("work dir cleanup failed (%s)", type(exc).__name__)
+        return outcome
+
+    def _serves(self, view: CommandView) -> bool:
+        """Is this command's kind served by this process? video only with a sink and an encoder
+        (so a fact never names a v.delo.sh URL whose bytes were not written); gallery is story 3.4."""
+        if view.host != VIDEO_HOST:
+            return True
+        return view.kind == "video" and self.ports.video is not None and self.ports.encoder is not None
+
+    def _dispatch(self, delivery: Delivery, envelope: dict, rec: Recovered, box: "_RunBox") -> Outcome:
         view: CommandView | None = None
         try:
             delivery.progress()
             try:
-                view = contract.validate_command(envelope)
-                if view.host == VIDEO_HOST:
-                    # The contract accepts video/gallery (story 3.1) but nothing serves them until
-                    # story 3.2: a retry cannot help, so answer once, store nothing, and never let
-                    # the command reach the page/file/folder write path.
+                view = contract.validate_command(envelope, self.public_base, self.video_base)
+                if not self._serves(view):
+                    # Valid, but nothing here serves the kind: a retry cannot help, so answer once,
+                    # store nothing, and never let it reach the page/file/folder write path.
                     return self._answer_error(
                         delivery, rec, view, "rejected", "kind_not_served",
                         f"kind {view.kind!r} is not served yet", retryable=False,
@@ -322,10 +418,21 @@ class Pipeline:
                     delivery, rec, None, "rejected", "contract_violation", message, retryable=False
                 )
             try:
+                if view.host == VIDEO_HOST:
+                    box.workspace = self.ports.encoder.workspace(view.idempotency_key)  # type: ignore[union-attr]
+                    return self._process_video(delivery, view, box.workspace)
                 return self._process(delivery, view, rec)
             except Refusal as refusal:
                 return self._answer_error(
                     delivery, rec, view, "rejected", refusal.code, refusal.message, retryable=False
+                )
+            except MediaRejected as media:  # deterministic: the same file fails the same way again
+                return self._answer_error(
+                    delivery, rec, view, "rejected", media.code, media.message, retryable=False
+                )
+            except NoSpace:  # the disk filled mid-encode: the pre-encode check's answer, retryable
+                return self._answer_error(
+                    delivery, rec, view, "failed", "insufficient_disk", DISK_MESSAGE, retryable=True, final=False
                 )
             except (_Failed, StagedBlobMissing) as failure:
                 code = getattr(failure, "code", "staged_blob_missing")
@@ -340,8 +447,19 @@ class Pipeline:
         """Build the published fact and reply (both pure) before anything is written. They check
         limits the command schema does not have (an entry URL over 2048 characters, a title), and a
         command that cannot be answered must be rejected with nothing stored, not retried after its
-        bytes are already public (AD-10)."""
+        bytes are already public (AD-10). A video's fact needs its outputs, so only its reply is
+        built here."""
         now = self.ports.clock()
+        if view.host == VIDEO_HOST:
+            contract.build_reply(
+                **self._reply_ids(view),
+                state="accepted",
+                now=now,
+                view=view,
+                public_base=self.public_base,
+                video_base=self.video_base,
+            )
+            return
         fact = contract.build_fact(view, now=now, public_base=self.public_base)
         contract.build_reply(
             **self._reply_ids(view),
@@ -429,6 +547,184 @@ class Pipeline:
             return self._commit_and_answer(
                 delivery, view, reply, final=True, now=now, outbox=outbox, location=location
             )
+
+    # ------------------------------------------------------------------ video
+
+    def _process_video(self, delivery: Delivery, view: CommandView, ws: Workspace) -> Outcome:
+        """The heavy-lane path for ``kind: video`` (story 3.2). Order: final-row replay, accepted,
+        location lock, head (duplicate / superseded), resume-or-(disk, materialize, policy, encode),
+        build the fact, sink put (media, then the page), verify, prune, ONE commit, reply, ack."""
+        ports = self.ports
+        delivery.progress()
+
+        stored = self.ledger.final_reply(view.command_id)
+        if stored is not None:
+            return self._replay(delivery, stored)  # no accepted, no encode, no put
+        self._announce(delivery, view)
+
+        with self._location(view.location, delivery):
+            delivery.progress()
+            head = self.ledger.head(view.location)
+            now = ports.clock()
+
+            fact_id = self._video_duplicate(delivery, view, head)
+            if fact_id is not None:
+                reply = self._video_reply(view, "duplicate", now, event_ids=[fact_id])
+                return self._commit_and_answer(
+                    delivery, view, reply, final=True, now=now,
+                    location=self._location_row(delivery, view, head),
+                )
+
+            if head is not None and (
+                self._is_late_resend(delivery, view, head) or self._is_out_of_order(delivery, view, head)
+            ):
+                reply = self._video_reply(view, "superseded", now)
+                return self._commit_and_answer(delivery, view, reply, final=True, now=now)
+
+            self._check_token(delivery, view)
+            encoded = ws.finished()  # a finished encode is reused: no second ffmpeg run
+            if encoded is None:
+                encoded = self._encode(delivery, view, ws)
+
+            now = ports.clock()
+            outputs = [o.entry() for o in encoded.outputs]
+            fact = contract.build_fact(
+                view, now=now, public_base=self.public_base, video_base=self.video_base, outputs=outputs
+            )
+            reply = self._video_reply(view, "published", now, event_ids=[fact["id"]])
+            self._video_publish(delivery, view, encoded)
+
+            location = self._location_row(delivery, view, head)
+            outbox = {"event_id": fact["id"], "envelope_json": contract.dumps(fact)}
+            return self._commit_and_answer(
+                delivery, view, reply, final=True, now=now, outbox=outbox, location=location
+            )
+
+    def _video_reply(self, view: CommandView, state: str, now: datetime, **extra) -> dict:
+        return contract.build_reply(
+            **self._reply_ids(view),
+            state=state,
+            now=now,
+            view=view,
+            public_base=self.public_base,
+            video_base=self.video_base,
+            **extra,
+        )
+
+    def _announce(self, delivery: Delivery, view: CommandView) -> None:
+        """The interim ``accepted`` reply: not ledgered, best effort (the client keeps waiting for
+        the terminal reply either way)."""
+        try:
+            reply = self._video_reply(view, "accepted", self.ports.clock())
+            self.ports.bus.publish_reply(contract.dumps(reply).encode("utf-8"), reply["id"])
+        except Exception as exc:
+            log.warning("accepted reply for %s was not sent (%s)", view.command_id, type(exc).__name__)
+
+    def _video_duplicate(self, delivery: Delivery, view: CommandView, head: dict | None) -> str | None:
+        """The id of the fact a duplicate answers with, or None when the command must be built.
+        A duplicate is the same key and meta at the head, not deleted, whose first fact is in the
+        ledger and whose every output the sink still serves (a lost object makes the answer false)."""
+        if (
+            head is None
+            or head["head_key"] != view.idempotency_key
+            or head["head_meta_sha256"] != view.meta_sha256
+            or head["deleted"]
+        ):
+            return None
+        stored = self.ledger.fact_by_key(view.idempotency_key)
+        if stored is None:
+            return None
+        try:
+            fact = json.loads(stored)
+            files = fact["data"]["artifact"]["files"]
+            fact_id = fact["id"]
+            wanted = [(f["path"], f["sha256"]) for f in files]
+        except (ValueError, KeyError, TypeError):
+            return None
+        for path, digest in wanted:
+            delivery.progress()
+            with _heartbeat(delivery):
+                if self.ports.video.sha256(view.prefix + path) != digest:  # type: ignore[union-attr]
+                    return None
+        return fact_id
+
+    def _check_token(self, delivery: Delivery, view: CommandView) -> None:
+        """One token is one video: another name's page under this prefix would be deleted by the
+        prune, so refuse before anything is written."""
+        delivery.progress()
+        for key in self.ports.video.list_keys(view.prefix):  # type: ignore[union-attr]
+            rest = key[len(view.prefix):] if key.startswith(view.prefix) else ""
+            if rest != view.name and not re.fullmatch(re.escape(view.name) + r"-[0-9a-f]{10}\.(mp4|jpg|vtt)", rest):
+                raise Refusal(
+                    "token_conflict", "this token already holds another video; use its name, or a new token"
+                )
+
+    def _encode(self, delivery: Delivery, view: CommandView, ws: Workspace) -> Encoded:
+        """disk check -> materialize + re-hash -> policy -> encode. A failure leaves nothing finished."""
+        ports = self.ports
+        encoder = ports.encoder
+        if ports.staging is None:
+            raise _Failed("staging_unavailable", "the claim-check staging bucket is not available")
+        ws.remove()  # a leftover without done.json is never resumed
+        if not encoder.has_space(view.bytes_total):  # type: ignore[union-attr]
+            raise _Failed("insufficient_disk", DISK_MESSAGE)
+        ws.prepare()
+        items = self._materialize_video(delivery, view, ws)
+        refusal = ports.policy.check(view, items)
+        if refusal is not None:
+            raise refusal
+        delivery.progress()
+        return encoder.build(view, ws, _safe_tick(delivery), self.video_base)  # type: ignore[union-attr]
+
+    def _materialize_video(self, delivery: Delivery, view: CommandView, ws: Workspace) -> list[Material]:
+        """Stream every staged ref to its file under ``ws.src`` and re-hash the file (sha256 and
+        length). Bytes are passed to the policy only below its key-scan limit; a larger file is
+        passed with empty data (the key scan never applied to it)."""
+        from .policy import KEY_SCAN_LIMIT  # late: policy imports this module
+
+        staging = self.ports.staging
+        fetch_to = getattr(staging, "fetch_to", None)
+        items: list[Material] = []
+        for index, spec in enumerate(view.files):
+            delivery.progress()
+            dest = ws.source_path(index, spec.path)
+            with _heartbeat(delivery):
+                if fetch_to is not None:
+                    fetch_to(spec.sha256, dest)
+                else:
+                    dest.write_bytes(staging.fetch(spec.sha256))  # type: ignore[union-attr]
+                digest, length = hash_file(dest)
+            if length != spec.bytes or digest != spec.sha256:
+                raise Refusal(
+                    "digest_mismatch",
+                    f"files[{index}] does not match its declared sha256 and byte length",
+                )
+            data = b"" if spec.bytes >= KEY_SCAN_LIMIT else dest.read_bytes()
+            items.append(Material(spec, data))
+        return items
+
+    def _video_publish(self, delivery: Delivery, view: CommandView, encoded: Encoded) -> None:
+        """Media first, the page last, then verify every object and prune the rest of the token."""
+        sink = self.ports.video
+        ordered = sorted(encoded.outputs, key=lambda o: o.path == view.name)  # stable: the page is last
+        for output in ordered:
+            delivery.progress()
+            with _heartbeat(delivery):
+                sink.put_file(  # type: ignore[union-attr]
+                    view.prefix + output.path, encoded.path_of(output), output.content_type, output.cache_control
+                )
+        for output in ordered:
+            delivery.progress()
+            with _heartbeat(delivery):
+                got = sink.sha256(view.prefix + output.path)  # type: ignore[union-attr]
+            if got != output.sha256:
+                raise TransientError("an object did not verify after write")
+        delivery.progress()
+        keep = {view.prefix + o.path for o in encoded.outputs}
+        for key in sink.list_keys(view.prefix):  # type: ignore[union-attr]
+            if key.startswith(view.prefix) and key not in keep:
+                delivery.progress()
+                sink.delete(key)  # type: ignore[union-attr]
 
     # ------------------------------------------------------------------ steps
 

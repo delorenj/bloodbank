@@ -1,0 +1,111 @@
+{
+  "story": "3.2",
+  "when": "2026-12-05T04:30:47+00:00",
+  "command_id": "5f6790f4-c231-48da-9c5c-47f6d7e77b5b",
+  "idempotency_key": "2dc4c79d-4cea-5230-939e-1f842380254d",
+  "states": [
+    "accepted",
+    "published"
+  ],
+  "outcome": "published",
+  "fact_id": "661acc15-d1ce-5888-8ceb-61cfa19d2837",
+  "outputs": [
+    {
+      "path": "video-encode-proof",
+      "sha256": "ab9217780718dd512cc0e189a85ca58abd575d7ec520a1a5ca4a35e14dfe6916",
+      "bytes": 3349,
+      "media_type": "text/html"
+    },
+    {
+      "path": "video-encode-proof-412a2b6ffe.mp4",
+      "sha256": "412a2b6ffeb03883c222d43950a176e4bee4797540487eac71d28d3ac6190296",
+      "bytes": 61566,
+      "media_type": "video/mp4"
+    },
+    {
+      "path": "video-encode-proof-73d6ac1ee2.jpg",
+      "sha256": "73d6ac1ee23d314d81523af6fae8ecb7b67679a682c9cad7dfee690ec8e886f5",
+      "bytes": 11239,
+      "media_type": "image/jpeg"
+    },
+    {
+      "path": "video-encode-proof-9746ea6d8a.vtt",
+      "sha256": "9746ea6d8aadf9e480c92a0a5e0c354413abee91accc904113f5ede2d16e9410",
+      "bytes": 47,
+      "media_type": "text/vtt"
+    }
+  ],
+  "heavy": "/home/delorenj/.local/bin/heavy",
+  "checks": [
+    {
+      "check": "accepted then published",
+      "ok": true,
+      "detail": "['accepted', 'published']"
+    },
+    {
+      "check": "delivery acked, never naked",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "progress sent while the encoder ran",
+      "ok": true,
+      "detail": "16 calls"
+    },
+    {
+      "check": "transcode ran",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "transcode argv starts with heavy",
+      "ok": true,
+      "detail": "/home/delorenj/.local/bin/heavy"
+    },
+    {
+      "check": "work dir removed",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "fact validates and lists exactly the outputs",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "replies validate",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "entry URL is v.delo.sh/<token>/<name>",
+      "ok": true,
+      "detail": "https://v.delo.sh/dd2bd254a0ff47a6/video-encode-proof"
+    },
+    {
+      "check": "page served as text/html",
+      "ok": true,
+      "detail": "200 text/html; charset=utf-8"
+    },
+    {
+      "check": "player src and poster are bare relative filenames",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "og tags are absolute under v.delo.sh",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "served video decodes end to end (h264 in an mp4)",
+      "ok": true,
+      "detail": "200 video/mp4 streams=['h264', 'aac']"
+    },
+    {
+      "check": "poster is served as an image",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

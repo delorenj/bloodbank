@@ -571,9 +571,9 @@ def test_ad10_step_order(rig, monkeypatch):
     r = rig(recording=True)
     real = contract.validate_command
 
-    def recording(envelope):
+    def recording(envelope, *a, **kw):
         r.log.append("validate")
-        return real(envelope)
+        return real(envelope, *a, **kw)
 
     monkeypatch.setattr(contract, "validate_command", recording)
     files = {"index.html": "<p>claim check</p>\n", "a.css": "x{}\n"}
@@ -636,7 +636,7 @@ MARKER = "INLINE-ECHO-MARKER-91c4"
 def test_schema_failure_never_echoes_inline_bytes(r, monkeypatch):
     """jsonschema's message can quote the offending instance, inline data included."""
 
-    def schema_fail(envelope):
+    def schema_fail(envelope, *a, **kw):
         raise contract.EnvelopeInvalid(
             "envelope failed JSON Schema validation against artifact.create.json at "
             "data/artifact/files/0/inline: "
@@ -682,7 +682,7 @@ def test_deeply_nested_json_is_acked_without_reply(r):
 
 
 def test_validator_unavailable_naks_instead_of_rejecting(r, monkeypatch):
-    def unavailable(envelope):
+    def unavailable(envelope, *a, **kw):
         raise contract.ValidationUnavailable("jsonschema is not installed")
 
     monkeypatch.setattr(contract, "validate_command", unavailable)
@@ -782,13 +782,15 @@ def test_a_lone_surrogate_share_token_never_escapes_handle(r):
     assert delivery.acked == 1 and outcome.code == "unrecoverable"
 
 
-# ---------------------------------------------------------------- video/gallery before story 3.2
+# ---------------------------------------------------------------- video/gallery that nothing serves
 
 
 @pytest.mark.parametrize("fixture_name,kind", [("command.video", "video"), ("command.gallery", "gallery")])
 def test_a_valid_video_command_is_rejected_kind_not_served_and_stores_nothing(r, fixture_name, kind):
-    """Story 3.1 makes video/gallery valid; story 3.2 serves them. Until then the live service
-    answers once, permanently, and never lets one reach the page/file/folder write path."""
+    """Story 3.1 makes video/gallery valid; story 3.2 serves kind video only where a video sink AND an
+    encoder are wired (tests/test_video.py), and gallery never (story 3.4). This rig has neither port,
+    like the live runtime until story 3.3: the service answers once, permanently, with no ``accepted``,
+    and never lets the command reach the page/file/folder write path."""
     env = json.loads((FIXTURES / f"project.artifact.create.{fixture_name}.json").read_text())
     view = contract.validate_command(env)
     assert (view.host, view.kind) == ("r2-video", kind)
@@ -802,6 +804,7 @@ def test_a_valid_video_command_is_rejected_kind_not_served_and_stores_nothing(r,
     assert reply["data"]["state"] == "rejected"
     assert reply["data"]["error"]["code"] == "kind_not_served"
     assert reply["data"]["error"]["retryable"] is False
+    assert [d["data"]["state"] for d in r.bus.reply_docs()] == ["rejected"]  # no accepted
     assert reply["data"]["idempotency_key"] == env["idempotency_key"]
     assert reply["causationid"] == env["command_id"]
     # nothing stored, no fact, no outbox, no staging read
