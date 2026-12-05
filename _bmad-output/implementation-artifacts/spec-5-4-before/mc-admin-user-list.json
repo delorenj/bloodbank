@@ -1,0 +1,7 @@
+{"status":"success","accessKey":"secret-store-backup","policyName":"secret-store-backups-rw","userStatus":"enabled"}
+{"status":"success","accessKey":"artcraft","policyName":"artcraft-full","userStatus":"enabled"}
+{"status":"success","accessKey":"artifact-service","policyName":"artifact-service-private-rw,artifact-service-projects-rw,artifact-service-share-rw,artifact-service-staging-ro","userStatus":"enabled"}
+{"status":"success","accessKey":"artifact-vault-projector","policyName":"artifact-vault-projector-private-ro","userStatus":"enabled"}
+{"status":"success","accessKey":"damian","policyName":"damian-upload","userStatus":"enabled"}
+{"status":"success","accessKey":"excalidraw","policyName":"excalidraw-rw","userStatus":"enabled"}
+{"status":"success","accessKey":"mobile-deploy-hub","policyName":"mobile-deploy-hub-builds","userStatus":"enabled"}

@@ -1,0 +1,271 @@
+{
+  "version": 1,
+  "roots": [
+    "code",
+    ".agents",
+    "docker",
+    ".config",
+    ".local/bin"
+  ],
+  "skip_dirs": [
+    ".git",
+    "node_modules",
+    "_bmad-output",
+    "evidence",
+    ".venv",
+    "venv",
+    "env",
+    "site-packages",
+    "__pycache__",
+    ".cache",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".next",
+    ".nuxt",
+    "target",
+    ".gradle",
+    ".terraform",
+    ".bmad-loop",
+    ".codegraph",
+    ".worktrees",
+    "Pods"
+  ],
+  "patterns": [
+    {
+      "id": "root-alias-bucket",
+      "regex": "\\b(?:delo|deloroot|delodrive)/(?:projects|share)\\b"
+    },
+    {
+      "id": "mc-alias-env",
+      "regex": "ARTIFACTS_MC_ALIAS"
+    },
+    {
+      "id": "shared-r2-item",
+      "regex": "yd5qvshbstx2kfn2gualwm2jwa"
+    },
+    {
+      "id": "r2-secret-env",
+      "regex": "R2_VIDEO_SECRET_ACCESS_KEY"
+    },
+    {
+      "id": "backfill-alias-env",
+      "regex": "ARTIFACTS_BACKFILL_ALIAS"
+    }
+  ],
+  "entries": [
+    {
+      "id": "client-bus",
+      "globs": [
+        "code/*/artifacts/scripts/bus.py",
+        "code/*/artifacts/scripts/test_*.py"
+      ],
+      "disposition": "migrated",
+      "needs": "nothing: staging alias defaults to the scoped `artifacts` (artifact-agent: stage + read), never `delo`",
+      "note": "story 5.4; ARTIFACTS_MC_ALIAS overrides"
+    },
+    {
+      "id": "client-publish",
+      "globs": [
+        "code/*/artifacts/scripts/publish.py"
+      ],
+      "disposition": "migrated",
+      "needs": "5.5 deletes the legacy write path (ARTIFACTS_VIA_SERVICE=0 writes projects with ARTIFACTS_LEGACY_MC_ALIAS, default delo)",
+      "note": "service path writes nothing to projects; legacy is the rollback switch until 5.5"
+    },
+    {
+      "id": "client-video",
+      "globs": [
+        "code/*/artifacts/scripts/video.py"
+      ],
+      "disposition": "migrated",
+      "needs": "5.5 deletes the legacy write path and client()/purge, which still read the shared R2 item (R2_VIDEO_OP_ITEM)",
+      "note": "reads use the reader token: env, mc alias artifacts-video, op reader item"
+    },
+    {
+      "id": "client-backfill",
+      "globs": [
+        "code/*/artifacts/scripts/backfill_events.py"
+      ],
+      "disposition": "read-only",
+      "needs": "alias ARTIFACTS_BACKFILL_ALIAS (default deloroot) lists projects/share and R2: give it `artifacts` (ListBucket + GetObject on projects/share) and `artifacts-video` before root leaves",
+      "note": "one-shot backfill of historical facts"
+    },
+    {
+      "id": "ship-board",
+      "globs": [
+        "code/*/aperture/scripts/update-ship-board.sh"
+      ],
+      "disposition": "scoped-grant",
+      "needs": "nothing: MinIO user ship-board, s3:PutObject on projects/33god/<uuid>/g33-ship-board/* only (alias ship-board, SHIP_BOARD_MC_ALIAS)",
+      "note": "legacy projects/<project>/<uuid>/ layout, which the service cannot produce"
+    },
+    {
+      "id": "html-artifact-delivery",
+      "globs": [
+        "code/*/html-artifact-delivery/*"
+      ],
+      "disposition": "migrated",
+      "needs": "nothing: --publish is retired and refuses before any mc call; plan mode is offline",
+      "note": "superseded by artifacts/scripts/publish.py"
+    },
+    {
+      "id": "waybill-audit",
+      "globs": [
+        "code/*/waybill/waybill/audit_sources.py",
+        "code/*/waybill/tests/*.py"
+      ],
+      "disposition": "read-only",
+      "needs": "`mc find` on projects with alias ARTIFACTS_MC_ALIAS (default delo): default it to `artifacts` (ListBucket on projects)",
+      "note": ""
+    },
+    {
+      "id": "holocene-artifacts-api",
+      "globs": [
+        "code/*/holocene/*/artifacts-r2.py",
+        "code/*/holocene/*/artifacts-r2.test.py",
+        "code/*/holocene/*/artifacts.ts"
+      ],
+      "disposition": "read-only",
+      "needs": "lists projects with `mc ls` (alias delo) and R2 `video` with the SHARED item: point it at `artifacts` and the reader item (3ntydxz0btynchuy8d55vcjovi) before the shared R2 token is revoked",
+      "note": "this is what keeps the shared R2 item alive besides legacy video.py"
+    },
+    {
+      "id": "parity-and-proofs",
+      "globs": [
+        "code/*/ops/live/artifact-parity.py",
+        "code/*/ops/live/artifact-service-*-proof.py",
+        "code/*/ops/live/artifact-live-probe.py"
+      ],
+      "disposition": "read-only",
+      "needs": "read and clean-up calls only; artifact-parity.py reads with ARTIFACTS_MC_ALIAS (default delo): default it to `artifacts` when 5.6 reworks the published leg",
+      "note": "operator proofs run by an agent on big-chungus"
+    },
+    {
+      "id": "inventory-and-scoped-proof",
+      "globs": [
+        "code/*/ops/live/artifact-writer-inventory.*",
+        "code/*/ops/live/test_artifact_writer_inventory.py",
+        "code/*/ops/live/artifact-scoped-credentials-proof.py"
+      ],
+      "disposition": "read-only",
+      "needs": "",
+      "note": "these files name the patterns they search for"
+    },
+    {
+      "id": "service-credentials",
+      "globs": [
+        "code/*/ops/systemd/artifact-service/artifact-service.env.op"
+      ],
+      "disposition": "service-own-credential",
+      "needs": "nothing: its own MinIO user, R2 writer token and Cache Purge token (item he4o3os42dxug2wms35uz1cwrc); a checkout that predates story 5.4 still names the shared item until it is merged",
+      "note": ""
+    },
+    {
+      "id": "service-tests",
+      "globs": [
+        "code/*/services/artifact-service/tests/*.py"
+      ],
+      "disposition": "read-only",
+      "needs": "",
+      "note": "tests assert the env.op refs"
+    },
+    {
+      "id": "capture-records",
+      "globs": [
+        "code/*/.candybars/*/runtime/waybills/*",
+        "code/gruvato/samples/*/delivery.receipt.json",
+        "code/tolt/*/artifacts/rename/inventory.json"
+      ],
+      "disposition": "read-only",
+      "needs": "",
+      "note": "recorded text of past deliveries, not a writer"
+    }
+  ],
+  "scan_extensions": [
+    "",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".fish",
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".rb",
+    ".go",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".env",
+    ".op",
+    ".service",
+    ".timer",
+    ".conf",
+    ".cfg",
+    ".ini",
+    ".envrc",
+    ".mk",
+    ".just",
+    ".tf",
+    ".nix",
+    ".plist"
+  ],
+  "skip_paths": [
+    ".config/Claude",
+    ".config/google-chrome",
+    ".config/BraveSoftware",
+    ".config/Code",
+    ".config/chromium",
+    ".config/discord",
+    ".config/Slack",
+    ".config/obsidian"
+  ],
+  "context_other_buckets": [
+    {
+      "bucket": "recordings",
+      "writer": ".local/bin/backup-recordings.sh (alias delodrive or delo)",
+      "needs": "keeps root or gets its own user"
+    },
+    {
+      "bucket": "recordings",
+      "writer": "HeyMa/components/wax/src/wax/archive.py",
+      "needs": "keeps root or gets its own user"
+    },
+    {
+      "bucket": "holocene-auto",
+      "writer": "holocene services/inbox-watcher/inbox_watcher.py, services/upload-proxy/upload_proxy.py",
+      "needs": "own user (the inbox is signed)"
+    },
+    {
+      "bucket": "earshot",
+      "writer": "earshot/host/earshot.py",
+      "needs": "own user"
+    },
+    {
+      "bucket": "daily-reports",
+      "writer": "infra/scripts/sync-daily-reports-to-s3.sh",
+      "needs": "own user"
+    },
+    {
+      "bucket": "delodocs-attachments",
+      "writer": "obsops/scripts/inbox_cleanup.py",
+      "needs": "own user"
+    },
+    {
+      "bucket": "artcraft",
+      "writer": "artcraft ensure-storage.sh (user artcraft exists, policy artcraft-full)",
+      "needs": "already scoped"
+    },
+    {
+      "bucket": "secret-store-backups",
+      "writer": "infra/scripts/secret-store-backups (user secret-store-backup exists)",
+      "needs": "already scoped"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"status":"success","policy":"diagnostics","policyInfo":{"PolicyName":"diagnostics","Policy":{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["admin:Profiling","admin:ServerTrace","admin:ConsoleLog","admin:ServerInfo","admin:TopLocksInfo","admin:OBDInfo","admin:BandwidthMonitor","admin:Prometheus"],"Resource":["arn:aws:s3:::*"]}]}},"isGroup":false}

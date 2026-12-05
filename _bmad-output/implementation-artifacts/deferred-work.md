@@ -252,7 +252,8 @@ location: ops/systemd/artifact-service/artifact-service.env.op (the five R2 / Cl
 source_spec: `spec-3-3-r2-publish-and-token-authority.md`
 severity: medium
 reason: The unit's refs point at item "Cloudflare R2 - video bucket (v.delo.sh)", the item agents' `video.py` reads, so the service holds the shared key pair and purge token. Minting a bucket-`video` writer token and a zone Cache Purge token for the service is credential creation, which is the operator's, and the lock-down that makes the service the only R2 writer is story 5.4 (AC3 now names it). Until then log scrubbing covers every one of these values (`logscrub._SECRET_ENV`, tested against the adapter's reads).
-status: open
+status: resolved
+resolved: story 5.4. The unit's five refs now name item `he4o3os42dxug2wms35uz1cwrc` (bucket-`video` R2 writer token plus a zone Cache Purge token, minted for the service alone); the shared item is untouched until 5.5. Proof: `ops/live/artifact-scoped-credentials-proof.py` step K and `ops/live/artifact-service-r2-publish-proof.py` (PASS on the new tokens).
 
 ### DW-33: A republish of the same name and url_date with different bytes mixes versions in one vault folder (old index.html kept, new bytes at index-<sha8>.html, relative links resolve to the old siblings).
 origin: spec-deferred a92c5e534620
@@ -324,4 +325,12 @@ location: services/artifact-service/artifact_service/contract.py:737
 source_spec: `spec-5-3-delete-through-the-service.md`
 severity: low
 reason: The share ordering location is `minio-share|<token_sha>|<name>` (no slug), so the delete finds and removes the right share whatever project it names. But DeleteView.artifact_id is uuid5 of the wire location `minio-share|<slug>||<name>|<token_sha>`, which includes the slug. publish.py --delete takes the project from the current directory. This is the same pre-existing identity model as the r2-video item above (slug-free ordering location, slug-scoped artifact_id), on a second host. Settle it with the same one-rule choice for both hosts.
+status: open
+
+### DW-42: The writer inventory exits 0 while four registered read-only consumers still depend on root `delo`/`deloroot` or the shared R2 item, so a PASS does not by itself mean root and the shared token can be
+origin: spec-deferred 25cf4af9fa41
+location: ops/live/artifact-writer-inventory.py (build_report), ops/live/artifact-writer-inventory.json
+source_spec: `spec-5-4-scoped-credentials-and-inventory.md`
+severity: medium
+reason: build_report fails only on unclassified hits or open entries (ops/live/artifact-writer-inventory.py). The registry marks client-backfill (alias deloroot), waybill-audit (ARTIFACTS_MC_ALIAS default delo), holocene-artifacts-api (mc ls with delo plus the SHARED R2 item) and parity-and-proofs (artifact-parity.py default delo) as read-only, each with a non-empty `needs`. Story 5.5 removes root from agents and revokes the shared token; if it gates only on exit 0, these four readers fail with AccessDenied or an unresolvable credential. Settle it in 5.5's lock design: either migrate the four to `artifacts`/`artifacts-video`/the reader item first, or add a strict mode that fails while any hit entry still has a `needs`.
 status: open

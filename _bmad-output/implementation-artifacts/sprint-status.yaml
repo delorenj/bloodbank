@@ -71,7 +71,7 @@ development_status:
   5-1-private-host: done
   5-2-sidecar-sends-commands: done
   5-3-delete-through-the-service: done
-  5-4-scoped-credentials-and-inventory: backlog
+  5-4-scoped-credentials-and-inventory: done
   5-5-lock-writes-retire-legacy: backlog
   5-6-parity-and-live-status: backlog
   epic-5-retrospective: optional

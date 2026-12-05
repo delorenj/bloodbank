@@ -1,0 +1,68 @@
+{
+  "tag": "20261205-085113",
+  "host": "local",
+  "publish": {
+    "name": "default-on-20261205-085113",
+    "sha256": "cd9f82d49ba609d339408a3899760c97c4cc835007dfd342d9a2725cfe4fa9e0",
+    "first": {
+      "exit": 0,
+      "state": "published",
+      "command_id": "0ef4f0e0-2b3d-4267-a61a-3374da8fb6ce",
+      "ok": true
+    },
+    "url": "https://s3.delo.sh/projects/bloodbank/2026-12-05/default-on-20261205-085113/index.html",
+    "second": {
+      "exit": 0,
+      "state": "duplicate",
+      "command_id": "4dce0fe1-a7ce-49ab-ae61-1a652f6c9e61"
+    }
+  },
+  "checks": [
+    {
+      "name": "V local: --version with the flag unset says path service and the contract",
+      "ok": true,
+      "detail": "publish.py contract bloodbank.project.artifact.create.v1 bloodbank.project.artifact.delete.v1; path service; alias artifacts"
+    },
+    {
+      "name": "P local: exit 0, ok, state published, command_id present",
+      "ok": true,
+      "detail": "exit=0 state=published stderr="
+    },
+    {
+      "name": "P local: the URL is the last stdout line",
+      "ok": true,
+      "detail": "https://s3.delo.sh/projects/bloodbank/2026-12-05/default-on-20261205-085113/index.html"
+    },
+    {
+      "name": "P local: anonymous GET sha256 equals the source",
+      "ok": true,
+      "detail": "http 200 sha256 cd9f82d49ba6"
+    },
+    {
+      "name": "D local: the rerun is duplicate with the same URL",
+      "ok": true,
+      "detail": "state=duplicate stderr="
+    },
+    {
+      "name": "D local: bytes still equal after the rerun",
+      "ok": true,
+      "detail": "http 200"
+    },
+    {
+      "name": "L --version with ARTIFACTS_VIA_SERVICE=0 says path legacy",
+      "ok": true,
+      "detail": "publish.py contract bloodbank.project.artifact.create.v1 bloodbank.project.artifact.delete.v1; path legacy; alias artifacts"
+    },
+    {
+      "name": "L --dry-run prints the plan and exits 0",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "L the dry run built and spooled nothing",
+      "ok": true,
+      "detail": "no spool dir"
+    }
+  ],
+  "ok": true
+}

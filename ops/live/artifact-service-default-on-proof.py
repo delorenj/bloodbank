@@ -9,7 +9,8 @@ the epic 2 code (real MinIO, NATS). It drives the real client scripts and only o
 
 Local steps (the flag is removed from the child environment, never set):
 
-  V  `publish.py --version` prints `publish.py contract bloodbank.project.artifact.create.v1; path service`
+  V  `publish.py --version` prints `publish.py contract <create>.v1 <delete>.v1; path service; alias artifacts`
+     (the create contract must be one of the listed contracts)
   P  publish a unique small page: exit 0, receipt `ok`, `state: published`, a `command_id`, URL last on stdout,
      anonymous GET sha256 equals the source
   D  the same page again: `state: duplicate`, same URL, bytes still equal
@@ -44,7 +45,8 @@ REPO = Path(__file__).resolve().parents[2]
 ALL_SKILLS = Path.home() / "code" / "skillex" / "all-skills"
 EVIDENCE = REPO / "ops" / "live" / "evidence" / "artifact-service-2-5"
 CONTRACT = "bloodbank.project.artifact.create.v1"
-VERSION_RE = re.compile(r"^publish\.py contract (\S+); path (service|legacy)$")
+# story 5.4: `publish.py contract <create>.v1 <delete>.v1; path service|legacy; alias <alias>`
+VERSION_RE = re.compile(r"^publish\.py contract ((?:\S+ )*\S+); path (service|legacy)(?:; alias (\S+))?$")
 
 CHECKS: list = []
 
@@ -137,7 +139,7 @@ def step_version(runner: Runner, label: str) -> None:
     r = runner.run(["--version"])
     m = VERSION_RE.match(r.stdout.decode().strip())
     check(f"V {label}: --version with the flag unset says path service and the contract",
-          r.returncode == 0 and bool(m) and m.group(1) == CONTRACT and m.group(2) == "service",
+          r.returncode == 0 and bool(m) and CONTRACT in m.group(1).split() and m.group(2) == "service",
           r.stdout.decode().strip() or r.stderr.decode().strip()[:160])
 
 

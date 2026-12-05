@@ -63,7 +63,17 @@ The credentials are `ARTIFACT_SERVICE_S3_ACCESS_KEY` and `ARTIFACT_SERVICE_S3_SE
 `op run` from `op://DeLoSecrets/<item-uuid>/{username,credential}` (item "MinIO projects writer
 (artifact-service)"; MinIO user `artifact-service`, policy `artifact-service-projects-rw`: write on
 `projects` only, source in the `~/docker` repo `stacks/persistence/minio/policies/`). They are never
-stored in `Settings`, logs or files. At start the runtime reads `/jsz` and refuses to run
+stored in `Settings`, logs or files.
+
+The R2 and Cloudflare credentials are the service's OWN (story 5.4, DW-32): the five `ARTIFACT_SERVICE_R2_*` /
+`ARTIFACT_SERVICE_CF_*` refs name one item, "Cloudflare R2 - video writer (artifact-service)"
+(`he4o3os42dxug2wms35uz1cwrc`), holding an R2 token scoped to bucket `video` (Item Read + Write) and a Cache
+Purge token scoped to zone v.delo.sh, both minted for this unit alone. They are not the shared item agents' legacy
+`video.py` still writes with until 5.5, and not the agents' read-only item. Agents hold only the scoped MinIO user
+`artifact-agent` (stage and read, mc alias `artifacts`) and a bucket-`video` read-only R2 token (mc alias
+`artifacts-video`). `python3 ops/live/artifact-scoped-credentials-proof.py` (and `--ssh mac`) proves the split live and
+`python3 ops/live/artifact-writer-inventory.py` lists every root or shared-key writer left, the gate story 5.5 needs.
+At start the runtime reads `/jsz` and refuses to run
 when another durable on `BLOODBANK_COMMANDS` has a filter overlapping `bloodbank.cmd.project.artifact.create`
 (it exits 1 naming that durable and creates no consumer). With `/jsz` down it binds an existing
 durable but refuses to create a missing one. A durable whose config drifted is updated to the

@@ -17,8 +17,13 @@
 #   5. skills    installs big-chungus's canonical ~/.agents/skills.json (old copy kept as skills.json.pre-*),
 #                moves a symlinked ~/.agents/skills and real client alias dirs (~/.kimi/skills, ...) aside
 #                as *.pre-skillex-<stamp>, then `skillex sync --scope global` and proves the second run is a no-op.
-#   6. alias     `mc alias set delo https://s3.delo.sh` from DeLoSecrets item "MinIO" (read here with op, sent
-#                over ssh stdin). This is the ROOT key: temporary, story 5.4 swaps it for a scoped key.
+#   6. aliases   two SCOPED mc aliases (story 5.4), read here with op from DeLoSecrets and sent over ssh stdin:
+#                  artifacts        https://s3.delo.sh, MinIO user artifact-agent (stage + read; no write or delete in
+#                                   projects/share/artifact-private)        item "MinIO artifact agent (stage+read)"
+#                  artifacts-video  the R2 endpoint, a bucket-video read-only token
+#                                                                           item "Cloudflare R2 - video reader (agents)"
+#                The root `delo` alias is no longer installed (an existing one is left alone: story 5.5 removes it).
+#                --force-alias rewrites both. A re-run changes nothing and says so.
 #
 # Then prove it: ops/live/artifact-service-client-staging-proof.py --stage-only-mib 200 (on the host),
 # and: python3 ops/live/artifact-service-default-on-proof.py --ssh HOST   (from here).
@@ -31,7 +36,7 @@ for a in "$@"; do
   case "$a" in
     --force-alias) FORCE_ALIAS=1 ;;
     --skip-alias) SKIP_ALIAS=1 ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     -*) echo "unknown option $a" >&2; exit 2 ;;
     *) HOST="$a" ;;
   esac
@@ -203,33 +208,66 @@ done
 say "global selection synced; artifacts and artifact-service resolve into all-skills; second sync is a no-op"
 REMOTE
 
-# ---- the mc alias (secret) -----------------------------------------------------------------------------------
-if [ "$SKIP_ALIAS" = 1 ]; then
-  say "alias skipped"
-else
-  say "mc alias delo on $HOST"
-  have="$("${SSH[@]}" 'PATH=/opt/homebrew/bin:$PATH; mc alias list delo --json 2>/dev/null | head -1' || true)"
-  ok=0
-  if [ -n "$have" ] && [ "$FORCE_ALIAS" = 0 ]; then
-    "${SSH[@]}" 'PATH=/opt/homebrew/bin:$PATH; mc stat delo/artifact-staging >/dev/null 2>&1' && ok=1
-  fi
-  if [ "$ok" = 1 ]; then
-    echo "  -- alias delo already works (use --force-alias to rewrite it)"
-  else
-    item="$(op item get --vault DeLoSecrets MinIO --format json)"
-    creds="$(printf '%s' "$item" | python3 -c '
+# ---- the scoped mc aliases (secrets) ---------------------------------------------------------------------------
+# DeLoSecrets items by UUID (never by title: the vault has duplicate titles).
+AGENT_ITEM="${ARTIFACT_AGENT_ITEM:-zvxa9ak0g2bfd20rpjl4n6u5ct}"          # "MinIO artifact agent (stage+read)"
+VIDEO_READER_ITEM="${VIDEO_READER_ITEM:-3ntydxz0btynchuy8d55vcjovi}"      # "Cloudflare R2 - video reader (agents)"
+
+# alias_state ALIAS WANT_ACCESS_KEY WANT_URL -> "ok" when the host already has that alias with that key and URL.
+alias_state() {
+  "${SSH[@]}" "PATH=/opt/homebrew/bin:\$PATH; mc alias list $1 --json 2>/dev/null | head -1" | python3 -c '
 import json, sys
-f = {x.get("label"): x.get("value", "") for x in json.load(sys.stdin).get("fields", [])}
-print(f["Access Key"]); print(f["Secret Key"])')"
-    unset item
-    set_alias='export PATH=/opt/homebrew/bin:$PATH; read -r ak; read -r sk; mc alias set delo https://s3.delo.sh "$ak" "$sk" >/dev/null'
-    printf '%s\n' "$creds" | "${SSH[@]}" "/bin/bash -c '$set_alias'"
-    unset creds
+want_key, want_url = sys.argv[1:3]
+try:
+    row = json.loads(sys.stdin.readline())
+except ValueError:
+    print("absent"); sys.exit(0)
+if row.get("status") != "success":
+    print("absent")
+else:
+    print("ok" if row.get("accessKey") == want_key and row.get("URL", "").rstrip("/") == want_url.rstrip("/")
+          else "different")' "$2" "$3"
+}
+
+# set_alias ALIAS URL ACCESS_KEY SECRET_KEY: the secret travels on ssh stdin, never in argv or a file.
+set_alias() {
+  local set_cmd='export PATH=/opt/homebrew/bin:$PATH; read -r ak; read -r sk; mc alias set '"$1 $2"' "$ak" "$sk" >/dev/null'
+  printf '%s\n%s\n' "$3" "$4" | "${SSH[@]}" "/bin/bash -c '$set_cmd'"
+}
+
+if [ "$SKIP_ALIAS" = 1 ]; then
+  say "aliases skipped"
+else
+  say "mc aliases artifacts and artifacts-video on $HOST"
+  agent_user="$(op read "op://DeLoSecrets/$AGENT_ITEM/username")"
+  state="$(alias_state artifacts "$agent_user" https://s3.delo.sh)"
+  if [ "$state" = ok ] && [ "$FORCE_ALIAS" = 0 ] && \
+     "${SSH[@]}" 'PATH=/opt/homebrew/bin:$PATH; mc stat artifacts/artifact-staging >/dev/null 2>&1'; then
+    echo "  -- alias artifacts already works (use --force-alias to rewrite it)"
+  else
+    agent_secret="$(op read "op://DeLoSecrets/$AGENT_ITEM/credential")"  # assigned first: set -e sees a failed read
+    [ -n "$agent_secret" ] || die "empty credential in $AGENT_ITEM"
+    set_alias artifacts https://s3.delo.sh "$agent_user" "$agent_secret"
+    echo "  -- alias artifacts written ($state before)"
   fi
-  "${SSH[@]}" 'PATH=/opt/homebrew/bin:$PATH; mc alias list delo --json' | python3 -c '
+  video_endpoint="$(op read "op://DeLoSecrets/$VIDEO_READER_ITEM/endpoint")"
+  video_key="$(op read "op://DeLoSecrets/$VIDEO_READER_ITEM/access_key_id")"
+  state="$(alias_state artifacts-video "$video_key" "$video_endpoint")"
+  if [ "$state" = ok ] && [ "$FORCE_ALIAS" = 0 ] && \
+     "${SSH[@]}" 'PATH=/opt/homebrew/bin:$PATH; mc ls artifacts-video/video >/dev/null 2>&1'; then
+    echo "  -- alias artifacts-video already works (use --force-alias to rewrite it)"
+  else
+    video_secret="$(op read "op://DeLoSecrets/$VIDEO_READER_ITEM/secret_access_key")"
+    [ -n "$video_secret" ] || die "empty secret_access_key in $VIDEO_READER_ITEM"
+    set_alias artifacts-video "$video_endpoint" "$video_key" "$video_secret"
+    echo "  -- alias artifacts-video written ($state before)"
+  fi
+  for a in artifacts artifacts-video; do
+    "${SSH[@]}" "PATH=/opt/homebrew/bin:\$PATH; mc alias list $a --json" | python3 -c '
 import json, sys
 row = json.loads(sys.stdin.readline())
-print("  -- mc alias list delo:", row.get("status"), row.get("URL"))
-sys.exit(0 if row.get("status") == "success" else 1)'
+print("  -- mc alias list", sys.argv[1] + ":", row.get("status"), row.get("URL"), row.get("accessKey"))
+sys.exit(0 if row.get("status") == "success" else 1)' "$a"
+  done
 fi
 say "done: $HOST is an artifact publisher"

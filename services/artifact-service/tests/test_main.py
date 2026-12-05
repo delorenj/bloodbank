@@ -323,8 +323,12 @@ def test_env_file_carries_the_env_names_the_code_reads():
     assert values[s3_store.SECRET_KEY_ENV].startswith("op://DeLoSecrets/")
     assert values[s3_store.ENDPOINT_ENV]
     assert values[HUB_TOKEN_ENV] == "op://DeLoSecrets/osv2ikrkqowlquv6vkyn3xx6au/credential"
+    # Story 5.4 (DW-32): the service's OWN item (R2 writer token + Cache Purge token), never the shared item
+    # legacy video.py writes with (yd5q...) nor the read-only agent item.
     for name in VIDEO_ENV:
-        assert values[name].startswith("op://DeLoSecrets/yd5qvshbstx2kfn2gualwm2jwa/")
+        assert values[name].startswith("op://DeLoSecrets/he4o3os42dxug2wms35uz1cwrc/")
+        assert "yd5qvshbstx2kfn2gualwm2jwa" not in values[name]
+        assert "3ntydxz0btynchuy8d55vcjovi" not in values[name]
     assert values[r2_store.R2_ACCESS_KEY_ENV].endswith("/access_key_id")
     assert values[r2_store.R2_SECRET_KEY_ENV].endswith("/secret_access_key")
     assert values[r2_store.R2_ENDPOINT_ENV].endswith("/endpoint")

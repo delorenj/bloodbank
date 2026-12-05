@@ -1,0 +1,17 @@
+# big-chungus
+{"alias": "delo", "url": "https://s3.delo.sh", "accessKey": "delorenj"}
+{"alias": "delodrive", "url": "http://127.0.0.1:9012", "accessKey": "delorenj"}
+{"alias": "deloroot", "url": "https://s3.delo.sh", "accessKey": "delorenj"}
+{"alias": "ears7-local", "url": "http://127.0.0.1:19190", "accessKey": "ears7root"}
+{"alias": "gcs", "url": "https://storage.googleapis.com", "accessKey": null}
+{"alias": "holoc41", "url": "http://127.0.0.1:19000", "accessKey": "holoc41fixture"}
+{"alias": "local", "url": "http://localhost:9000", "accessKey": null}
+{"alias": "play", "url": "https://play.min.io", "accessKey": "Q3AM3UQ867SPQQA43P2F"}
+{"alias": "s3", "url": "https://s3.amazonaws.com", "accessKey": null}
+{"alias": "tmpdelo", "url": "https://s3.delo.sh", "accessKey": null}
+# mac
+{"alias": "delo", "url": "https://s3.delo.sh", "accessKey": "M1PBXVBBYQFXRHYSNDN7"}
+{"alias": "gcs", "url": "https://storage.googleapis.com", "accessKey": null}
+{"alias": "local", "url": "http://localhost:9000", "accessKey": null}
+{"alias": "play", "url": "https://play.min.io", "accessKey": "Q3AM3UQ867SPQQA43P2F"}
+{"alias": "s3", "url": "https://s3.amazonaws.com", "accessKey": null}
