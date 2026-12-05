@@ -271,6 +271,31 @@ day's log.
   go to the hub log **and** the unit's journal (`journalctl --user -u hook-hub`).
   `hub.accountability` in `/v1/hooks/status` counts journal failures, unjournaled
   invocations, late and abandoned outcomes and orphans.
+- **A restart loses no publication (DW-55 open item 1, closed 2026-12-05).** Until then, work still
+  queued behind the per-session lock and the publish slots when the 2 s drain grace ended was
+  recorded `interrupted`/`unknown` and never published; redeploy-landed restarts the hub on every
+  landing that touches it, which made the loss routine. Now, before it cancels anything, the stopping
+  hub writes every publisher still queued or running to ONE file in the **publish spool**
+  (`publish-spool/spool-*.json`, beside the receipt journal; `publish_spool.py`; 0600 in a 0700
+  directory, atomic write + fsync, because it holds hook payloads the journal never does). Their
+  receipts go back to `selected`/`spooled` (timeline event `spooled`), not `interrupted`, and the log
+  says `spooled N unfinished publishers (R running, Q queued)`. The next hub keeps those rows
+  pending through `recover()`, re-enqueues each entry once in its original order (per-session order
+  holds: the lock is FIFO), and removes the files when the last replay ends (`replaying N spooled
+  publishers from K spool file`). A second restart mid-replay spools only what is still unfinished.
+  A row marked `spooled` whose file is gone fails as `spool_lost`; an unreadable file is renamed
+  `*.corrupt` and logged, and the rest still replays. Behavioral handlers (non-publishers) are still
+  `interrupted`, never replayed: their side effects are not idempotent.
+  **Exactly once by event id.** A publisher that was running at the stop may already have put its
+  event on the broker. Every publisher run gets `BB_HOOK_EVENT_ID=uuid5(invocation_id)`
+  (`publish_event_id`) and uses it as the envelope id unless its adapter roots the event itself, so a
+  replay re-sends the same id and Candystore (`ON CONFLICT (id) DO NOTHING`) keeps one row. If the
+  spool cannot be written (disk full) the old behavior applies and the log says `publish spool write
+  failed`. `hub.publish_spool` in `/v1/hooks/status` reports `spooled_at_stop`, `replayed_at_start`,
+  `queued_now` and `files`. `TimeoutStopSec` stays 5 s on purpose (see the unit file): the spool
+  write is one fsync after the 2 s grace, and a stop past ~3 s would lose hooks to the client's ping
+  deadline. Tests: `tests/test_publish_replay.py` (in-process) and
+  `tests/test_publish_replay_process.py` (two real hubs, a fake broker reading the wire).
 
 The publisher's envelope `time` is the hub's receipt time of the hook
 (`BB_HOOK_OBSERVED_AT`, given to the publisher only and consumed by it), not the
@@ -754,8 +779,9 @@ are reported as successful execution.
 On service shutdown, the hub stops accepting new connections and drains accepted
 requests and background work for up to two seconds. Publication has two reserved
 slots, so long behavioral jobs cannot starve it. Remaining work is recorded as
-`interrupted` with reason `shutdown_grace_expired`; an unfinished publisher has
-outcome `unknown`. It is not automatically replayed. The service uses
+`interrupted` with reason `shutdown_grace_expired`, except unfinished publishers:
+those are spooled and replayed by the next hub (see "Handler accountability"),
+so a restart does not lose their events. The service uses
 `KillMode=mixed` and `TimeoutStopSec=5s` so systemd allows that drain before
 terminating the remaining process group. Status reports `draining` while it runs.
 
@@ -775,6 +801,7 @@ terminating the remaining process group. Status reports `draining` while it runs
 | `HOOK_HUB_ASYNC_SLOTS` | `8` | Concurrent background handlers |
 | `HOOK_HUB_PUBLISH_SLOTS` | `2` | Reserved publisher concurrency |
 | `HOOK_HUB_SHUTDOWN_GRACE` | `2.0` | Shutdown drain, capped at two seconds |
+| `HOOK_HUB_PUBLISH_SPOOL` | `publish-spool/` beside the receipt database | Directory where a stopping hub spools unfinished publisher work for the next hub |
 | `HOOK_HUB_RECEIPTS` | `$XDG_STATE_HOME/33god/hook-hub/receipts.sqlite3` | Receipt database |
 | `HOOK_HUB_JOURNAL_BUSY_TIMEOUT` | `2.0` | Seconds a journal statement waits for another process's lock |
 | `HOOK_HUB_JOURNAL_SYNC` | `NORMAL` | SQLite `synchronous` level of the journal (`FULL` fsyncs every commit) |

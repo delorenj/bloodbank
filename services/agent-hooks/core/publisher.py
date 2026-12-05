@@ -70,6 +70,22 @@ def observed_time() -> str:
     return now_iso()
 
 
+def pinned_event_id() -> str | None:
+    """The envelope id hook-hub chose for this publication (BB_HOOK_EVENT_ID), or None.
+
+    The hub derives it from the invocation id, so a publisher it replays after a restart (one that may
+    already have reached the broker before the old hub stopped) publishes the SAME event id, and
+    Candystore stores an id once. Consumed here like BB_HOOK_OBSERVED_AT; anything but a UUID is ignored.
+    """
+    import uuid
+
+    value = os.environ.pop("BB_HOOK_EVENT_ID", "")
+    try:
+        return str(uuid.UUID(value)) if value and len(value) == 36 else None
+    except ValueError:
+        return None
+
+
 def _bounded_actor(actor: Any) -> dict[str, Any]:
     if not isinstance(actor, dict):
         raise ValueError("attention actor must be an object")
@@ -216,6 +232,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     Returns 0 on success or fail-open skip, 1 in strict mode on error,
     2 on usage error (no hook name).
     """
+    pinned = pinned_event_id()
     forwarded = _forward_legacy_hook(adapter, argv)
     if forwarded is not None:
         return forwarded
@@ -256,7 +273,8 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     causation_id = adapter.get_causation_id(
         session, ce_type, hook_name, correlation_id
     )
-    event_id = adapter.get_event_id(session, ce_type, correlation_id)
+    # An adapter's own id (session.started self-roots) wins; else the hub's pinned one; else a fresh UUID.
+    event_id = adapter.get_event_id(session, ce_type, correlation_id) or pinned
     actor = adapter.get_actor(payload)
 
     try:

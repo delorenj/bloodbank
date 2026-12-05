@@ -45,6 +45,8 @@ commands = [
   # The artifacts client (publish.py/video.py/bus.py) lives in the skillex repo; I-16 client stories change it.
   "cd $HOME/code/skillex/all-skills/artifacts/scripts && python3 -m pytest -q -p no:cacheprovider .",
   "python3 -m unittest discover -s ops/systemd -p 'test_redeploy_landed.py'",
+  # a hub restart loses no publication (DW-55): spool + replay, exactly once by event id; two real hubs
+  "cd services/hook-hub && python3 -m pytest tests/test_publish_replay.py tests/test_publish_replay_process.py tests/test_publisher_receipts.py tests/test_handler_accountability.py -q -p no:cacheprovider",
   # the epic landing's own gate runner (every command on </dev/null, "ran N of M", a partial gate fails)
   "python3 -m unittest discover -s ops -p 'test_bmad_loop_verify.py'",
   "python3 -m unittest discover -s ops/live -p 'test_artifact_parity.py'",

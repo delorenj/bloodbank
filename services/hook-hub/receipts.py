@@ -17,7 +17,7 @@ from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from facts import (INVOCATION_TYPE, SNAPSHOT_TYPE, MAX_TIMELINE, HEARTBEAT_KEYS, envelope,
                    expires_at, serialize, snapshot_projection)
@@ -286,17 +286,29 @@ class ReceiptStore:
         """Close this thread's connection (others close with their threads)."""
         self._discard()
 
-    def recover(self) -> None:
-        """Previously started side effects are uncertain; never replay them."""
+    def recover(self, keep: Iterable[tuple[str, str]] = ()) -> None:
+        """Previously started side effects are uncertain; never replay them.
+
+        The one exception is publisher work the previous hub wrote to the publish spool (`keep`: its
+        (invocation, handler) keys): that row stays pending for the replay. A row the previous hub
+        marked `spooled` whose spool file is gone cannot be replayed and fails as `spool_lost`.
+        """
         at = now_iso()
+        kept = {tuple(key) for key in keep}
         with self.connect() as db:
-            rows = db.execute("SELECT invocation_id, handler_id FROM executions WHERE status IN ('selected','started')").fetchall()
-            for row in rows:
-                db.execute("UPDATE executions SET status='failed',reason='hub_restarted',finished_at=? WHERE invocation_id=? AND handler_id=?", (at, *row))
-                db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,'failed','hub_restarted',?)", (*row, at))
-                self._finish(db, row[0], at)
-                self._observe(db, row[0], at)
+            rows = db.execute("SELECT invocation_id, handler_id, reason FROM executions WHERE status IN ('selected','started')").fetchall()
+            for iid, handler_id, reason in rows:
+                if (iid, handler_id) in kept:
+                    continue
+                why = "spool_lost" if reason == "spooled" else "hub_restarted"
+                db.execute("UPDATE executions SET status='failed',reason=?,finished_at=? WHERE invocation_id=? AND handler_id=?", (why, at, iid, handler_id))
+                db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,'failed',?,?)", (iid, handler_id, why, at))
+                self._finish(db, iid, at)
+                self._observe(db, iid, at)
+            owed = {iid for iid, _ in kept}
             for row in db.execute("SELECT invocation_id FROM invocations WHERE status='received'").fetchall():
+                if row[0] in owed:
+                    continue
                 db.execute("UPDATE invocations SET status='failed',updated_at=? WHERE invocation_id=?", (at, row[0]))
                 db.execute("INSERT INTO receipt_events(invocation_id,status,reason,at) VALUES(?,'failed','hub_restarted',?)", (row[0], at))
                 self._observe(db, row[0], at)
@@ -375,17 +387,45 @@ class ReceiptStore:
                 self._finish(db, iid, at)
                 self._observe(db, iid, at)
 
-    def interrupt_pending(self, reason: str = "shutdown_grace_expired") -> None:
+    def spool(self, rows: Iterable[tuple[str, str]], reason: str = "hub_restart") -> int:
+        """Publisher work handed to the next hub through the publish spool stays pending.
+
+        The execution goes back to `selected` with reason `spooled` (never started, no publish status),
+        so the invocation is not finished and no consumer reads it as lost; the next hub replays it.
+        """
+        at = now_iso()
+        changed = 0
+        with self.connect() as db:
+            for iid, handler_id in rows:
+                cur = db.execute("""UPDATE executions SET status='selected',reason='spooled',started_at=NULL,
+                    finished_at=NULL,publish_status=NULL
+                    WHERE invocation_id=? AND handler_id=? AND status IN ('selected','started')""",
+                                 (iid, handler_id))
+                if cur.rowcount:
+                    changed += 1
+                    db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,'spooled',?,?)", (iid, handler_id, reason, at))
+                    db.execute("UPDATE invocations SET updated_at=? WHERE invocation_id=?", (at, iid))
+                    self._observe(db, iid, at)
+        return changed
+
+    def interrupt_pending(self, reason: str = "shutdown_grace_expired",
+                          keep: Iterable[tuple[str, str]] = ()) -> None:
         # A request can be canceled between claim and complete selection, or a
         # queued coroutine before its body starts. Finalize those receipts too.
+        # `keep`: spooled publisher work, still owed to the next hub.
+        kept = {tuple(key) for key in keep}
         with self.reader() as db:
             pending = db.execute("SELECT invocation_id,handler_id FROM executions WHERE status IN ('selected','started')").fetchall()
         for row in pending:
-            self.interrupt(*row, reason=reason)
+            if tuple(row) not in kept:
+                self.interrupt(*row, reason=reason)
+        owed = {iid for iid, _ in kept}
         at = now_iso()
         with self.connect() as db:
             rows = db.execute("SELECT invocation_id FROM invocations WHERE status='received'").fetchall()
             for row in rows:
+                if row[0] in owed:
+                    continue
                 db.execute("INSERT INTO receipt_events(invocation_id,status,reason,at) VALUES(?,'interrupted',?,?)", (row[0], reason, at))
                 db.execute("UPDATE invocations SET status='interrupted',updated_at=? WHERE invocation_id=?", (at, row[0]))
                 self._observe(db, row[0], at)

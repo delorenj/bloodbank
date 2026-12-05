@@ -48,6 +48,7 @@ from facts import configuration_fingerprint
 from dependencies import missing_dependencies
 from observations import OutboxWorker
 from request_failures import RequestFailures, sniff
+from publish_spool import PublishSpool, publish_event_id, spool_entry
 
 SERVICE_DIR = Path(__file__).resolve().parent
 AGENT_HOOKS_DIR = SERVICE_DIR.parent / "agent-hooks"
@@ -78,6 +79,8 @@ STATE_DIR = Path(
 ) / "33god/hook-hub"
 LOG_PATH = Path(os.environ.get("HOOK_HUB_LOG", STATE_DIR / "hub.log"))
 RECEIPT_PATH = Path(os.environ.get("HOOK_HUB_RECEIPTS", STATE_DIR / "receipts.sqlite3"))
+# Publisher work a stopping hub could not finish waits here for the next hub (publish_spool.py).
+PUBLISH_SPOOL = os.environ.get("HOOK_HUB_PUBLISH_SPOOL", "")
 FAILURE_PATH = Path(os.environ.get("HOOK_HUB_REQUEST_FAILURES", LOG_PATH.with_name("request-failures.jsonl")))
 HTTP_HOST = os.environ.get("HOOK_HUB_HTTP_HOST", "127.0.0.1")
 HTTP_PORT = int(os.environ.get("HOOK_HUB_HTTP_PORT", "8685"))
@@ -359,6 +362,11 @@ def _child_env(req: dict[str, Any], role: str | None, handler_id: str = "") -> d
         if isinstance(key, str) and isinstance(value, str) and key != "PATH":
             env[key] = value
     env.pop("BB_HOOK_OBSERVED_AT", None)
+    env.pop("BB_HOOK_EVENT_ID", None)
+    if handler_id == PUBLISHER_ID and req.get("invocation_id"):
+        # One envelope id per invocation, the same for a publisher the stop interrupted and its replay:
+        # Candystore stores an event id once, so a publication the broker already took is not doubled.
+        env["BB_HOOK_EVENT_ID"] = publish_event_id(str(req["invocation_id"]))
     if handler_id == PUBLISHER_ID and req.get("observed_at"):
         # The envelope `time` is when the hook happened, not when its turn in
         # the per-session lock and publish slots came up (10 s+ under load).
@@ -653,6 +661,13 @@ def compose_stdout(chunks: list[str]) -> str:
     return json.dumps(combined, separators=(",", ":"))
 
 
+def handler_row(h: Handler) -> dict[str, Any]:
+    """A registry row as the spool keeps it: enough to rebuild the handler if the registry lost it."""
+    return {"id": h.id, "mode": h.mode, "on": sorted(h.on), "on_native": sorted(h.on_native),
+            "clis": sorted(h.clis), "after": sorted(h.after), "command": list(h.command),
+            "timeout_ms": h.timeout_ms}
+
+
 class Server:
     def __init__(self) -> None:
         self.cfg = Config()
@@ -667,7 +682,20 @@ class Server:
         self.session_tasks: dict[tuple[str, str], dict[asyncio.Task, str]] = {}
         self.store = ReceiptStore(RECEIPT_PATH, debounce=OBSERVATION_DEBOUNCE,
                                   max_delay=OBSERVATION_MAX_DELAY)
-        self.store.recover()
+        # Publisher work the previous hub spooled stays pending through recover(); replay_spooled() re-enqueues it.
+        self.spool = PublishSpool(Path(PUBLISH_SPOOL).expanduser() if PUBLISH_SPOOL
+                                  else RECEIPT_PATH.with_name("publish-spool"))
+        self.spooled, self.spool_files, bad_spools = self.spool.load()
+        for name in bad_spools:
+            warn(f"publish spool file {name} is unreadable; quarantined as {name}.corrupt")
+        self.store.recover(keep=[(e["invocation_id"], str(e["handler"].get("id", PUBLISHER_ID)))
+                                 for e in self.spooled])
+        # Publisher work this process owns, in arrival order: what a stop writes to the spool.
+        self.publish_work: dict[tuple[str, str], dict[str, Any]] = {}
+        self.spooled_keys: set[tuple[str, str]] = set()
+        self.replay_files: list[Path] = []
+        self.replay_open: set[tuple[str, str]] = set()
+        self.publish_spool_stats = {"spooled_at_stop": 0, "replayed_at_start": 0}
         self.observations = OutboxWorker(self.store, log=log)
         self.started_at = now_iso()
         self.journal_error: str | None = None
@@ -689,7 +717,7 @@ class Server:
             result = await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
             self.journal_error = None
             if method in {"claim", "select", "select_all", "update", "finish", "interrupt", "interrupt_pending",
-                          "observe_snapshot", "orphan"}:
+                          "observe_snapshot", "orphan", "spool"}:
                 self.observations.wake.set()
             return result
         except Exception as exc:
@@ -738,7 +766,8 @@ class Server:
         try:
             result = await run_handler(h, req, role, stdin_bytes, budget_s)
         except asyncio.CancelledError:
-            if journaled:
+            # Spooled publisher work is owed to the next hub, not interrupted.
+            if journaled and key not in self.spooled_keys:
                 await self.record("interrupt", iid, h.id, what=f"handler={h.id} status=interrupted")
             self.inflight.pop(key, None)
             raise
@@ -765,15 +794,23 @@ class Server:
                                  what=f"handler={handler_id} status={result.status} (reconciler retries)")
 
     def spawn_async(self, h: Handler, req: dict, role: str | None,
-                    stdin_bytes: bytes) -> None:
+                    stdin_bytes: bytes, replays: int = 0) -> asyncio.Task:
         key = (str(req.get("cli")), native_session_id(req) or str(req.get("cwd", "")))
         related = self.session_tasks.setdefault(key, {})
         dependencies = [task for task, handler_id in related.items() if handler_id in h.after or (h.id == "orca-status" and handler_id == "orca-status")]
         iid = req["invocation_id"]
         self.inflight.setdefault((iid, h.id), None)
+        work_key = (iid, h.id)
+        owned = None
+        if h.id == PUBLISHER_ID:
+            owned = self.publish_work[work_key] = {"req": req, "role": role, "handler": h,
+                                                   "state": "queued", "replays": replays, "task": None}
+
         async def work() -> None:
             slots = self.publish_slots if h.id == PUBLISHER_ID else self.slots
             async with slots:
+                if owned is not None:
+                    owned["state"] = "started"
                 await self.execute(h, req, role, stdin_bytes, h.timeout_ms / 1000.0)
 
         async def guarded() -> None:
@@ -793,7 +830,7 @@ class Server:
                 else:
                     await work()
             except asyncio.CancelledError:
-                if req.get("journaled", True):
+                if req.get("journaled", True) and (iid, h.id) not in self.spooled_keys:
                     await self.record("interrupt", iid, h.id, what=f"handler={h.id} status=interrupted")
                 self.inflight.pop((iid, h.id), None)
                 raise
@@ -810,11 +847,24 @@ class Server:
                         self.inflight[(iid, h.id)] = (h.mode, failure, 1)
         task = self.task(guarded())
         related[task] = h.id
+        if owned is not None:
+            owned["task"] = task
+
         def release(done: asyncio.Task) -> None:
             related.pop(done, None)
             if not related:
                 self.session_tasks.pop(key, None)
+            if owned is not None and self.publish_work.get(work_key) is owned:
+                self.publish_work.pop(work_key, None)
+            if work_key in self.replay_open and not done.cancelled():
+                self.replay_open.discard(work_key)
+                if not self.replay_open:
+                    # The last replayed publisher ended: the spool files it came from are spent.
+                    # (A cancelled one keeps them: only a newer spool or a finished run supersedes them.)
+                    self.spool.discard(self.replay_files)
+                    self.replay_files = []
         task.add_done_callback(release)
+        return task
 
     async def drain(self) -> None:
         """Finish accepted work before a bounded, explicitly recorded stop."""
@@ -831,12 +881,88 @@ class Server:
             await asyncio.wait(active, timeout=max(0.0, deadline - time.monotonic()),
                                return_when=asyncio.FIRST_COMPLETED)
         remaining = {task for task in self.connections | self.background if not task.done()}
+        # Publisher work still queued or running is written down before anything is cancelled, so the
+        # next hub publishes it instead of the stop losing it (DW-55).
+        spooled_tasks = {w["task"] for key, w in self.publish_work.items()
+                         if w["task"] is not None and not w["task"].done()}
+        spooled = self.spool_publishers()
+        if not spooled:
+            spooled_tasks = set()
         for task in remaining:
             task.cancel()
         if remaining:
             await asyncio.gather(*remaining, return_exceptions=True)
-        await self.journal("interrupt_pending")
-        log(f"shutdown drain finished; interrupted {len(remaining)} remaining tasks")
+        if spooled:
+            try:
+                await self.journal("spool", sorted(spooled))
+            except Exception as exc:
+                # The spool file is the authority: the next start keeps these rows pending anyway.
+                warn(f"receipt spool lost: {len(spooled)} publishers stay as they are ({error_name(exc)})")
+        await self.journal("interrupt_pending", keep=sorted(spooled))
+        log(f"shutdown drain finished; spooled {len(spooled)} publishers for replay; "
+            f"interrupted {len(remaining - spooled_tasks)} remaining tasks")
+
+    def spool_publishers(self) -> set[tuple[str, str]]:
+        """Write every unfinished publisher to the publish spool; return their keys (empty on failure).
+
+        Synchronous on purpose: no task can finish or start between the snapshot and the cancel that follows.
+        """
+        work = [(key, w) for key, w in self.publish_work.items()
+                if w["task"] is not None and not w["task"].done()]
+        if not work:
+            return set()
+        entries = [spool_entry(w["req"], w["role"], handler_row(w["handler"]),
+                               state=w["state"], replays=w["replays"]) for _, w in work]
+        try:
+            path = self.spool.write(entries)
+        except Exception as exc:
+            warn(f"publish spool write failed ({error_name(exc)}): {len(entries)} publishers are interrupted, not replayed")
+            return set()
+        keys = {key for key, _ in work}
+        self.spooled_keys |= keys
+        self.publish_spool_stats["spooled_at_stop"] += len(keys)
+        running = sum(1 for e in entries if e["state"] == "started")
+        log(f"spooled {len(entries)} unfinished publishers ({running} running, {len(entries) - running} queued) "
+            f"to {path.name} for the next hub")
+        # Spooled before: this hub's own replayed files are superseded by the new one.
+        self.spool.discard(self.replay_files)
+        self.replay_files = []
+        self.replay_open.clear()
+        return keys
+
+    def replay_spooled(self) -> int:
+        """Re-enqueue, once and in order, the publisher work the previous hub spooled; return the count."""
+        entries, files = self.spooled, self.spool_files
+        self.spooled, self.spool_files = [], []
+        if not entries:
+            self.spool.discard(files)
+            return 0
+        self.cfg.maybe_reload()
+        started = 0
+        for entry in entries:
+            req = entry["request"]
+            iid = entry["invocation_id"]
+            req = {**req, "invocation_id": iid}
+            cli, native = str(req.get("cli", "")), str(req.get("native", ""))
+            try:
+                handler = self.publisher(cli, native, self.cfg.bindings.get((cli, native))) or Handler(entry["handler"])
+                payload = req.get("payload")
+                stdin_bytes = json.dumps(payload if payload is not None else {}).encode()
+            except Exception as exc:
+                warn(f"spooled publisher invocation={iid} cannot be rebuilt ({error_name(exc)}); recorded failed spool_lost")
+                self.store.orphan(iid, str(entry["handler"].get("id", PUBLISHER_ID)), "spool_lost")
+                continue
+            self.replay_open.add((iid, handler.id))
+            self.spawn_async(handler, req, entry.get("role"), stdin_bytes,
+                             replays=int(entry.get("replays", 0)) + 1)
+            started += 1
+        self.publish_spool_stats["replayed_at_start"] += started
+        log(f"replaying {started} spooled publishers from {len(files)} spool file{'s' if len(files) != 1 else ''}")
+        if self.replay_open:
+            self.replay_files = list(files)
+        else:
+            self.spool.discard(files)
+        return started
 
     async def reconcile_receipts(self) -> None:
         """Close the books on every selected handler (DW-55 backstop).
@@ -1107,6 +1233,10 @@ class Server:
                                            "journal": (self.store.write_stats() if getattr(self, "store", None) else {}),
                                            "unrecorded_outcomes": sum(1 for v in getattr(self, "inflight", {}).values() if v is not None),
                                            "handlers_owned": len(getattr(self, "inflight", {}))},
+                        "publish_spool": {**getattr(self, "publish_spool_stats", {}),
+                                          "queued_now": sum(1 for w in getattr(self, "publish_work", {}).values()
+                                                            if w["state"] == "queued"),
+                                          "files": self.spool.pending_files() if getattr(self, "spool", None) else 0},
                         "observation_delivery": observation_delivery,
                         "request_failures": self.failures.summary()},
                 "bindings": bindings, "handlers": handlers, "installed_inventory": inventory, **summary}
@@ -1399,6 +1529,8 @@ async def main() -> int:
             except Exception as exc:
                 log(f"receipt reconciler retry: {error_name(exc)}")
 
+    # Listening first: replayed publishers run alongside new hooks, never ahead of their acceptance.
+    server_obj.replay_spooled()
     maintenance_task = asyncio.create_task(maintenance())
     reconcile_task = asyncio.create_task(reconciler())
     observation_task = asyncio.create_task(server_obj.observe()) if OBSERVATIONS_ENABLED else None

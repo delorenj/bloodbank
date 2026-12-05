@@ -18,6 +18,11 @@ RestartSec=2
 # SIGTERM reaches only the hub so accepted publisher/behavior children can
 # finish during its bounded drain. systemd still kills the entire cgroup if
 # the service exceeds the outer stop timeout.
+# A restart is lossless for publications (DW-55): when the 2 s drain grace ends, every publisher still
+# queued or running is written to the publish spool (publish_spool.py, beside the receipt journal) and
+# the next hub replays it once under the same event id. The spool write is one small fsync, so the stop
+# takes ~2.1 s and 5 s is ample. Do NOT lengthen it to "drain fully": a stop past ~3 s makes the bb-hook
+# client's 3 s ping deadline lose hooks, and the publish queue's p99 wait (~45 s) would not fit anyway.
 KillMode=mixed
 TimeoutStopSec=5s
 # The hub only ever reads its config and spawns handlers the user already runs.

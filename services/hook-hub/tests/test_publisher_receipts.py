@@ -105,3 +105,47 @@ def test_an_unusable_observed_time_falls_back_to_publish_time(tmp_path, monkeypa
     from datetime import datetime, timezone
     stamped = datetime.fromisoformat(_published_time(tmp_path, monkeypatch, observed).replace("Z", "+00:00"))
     assert abs((datetime.now(timezone.utc) - stamped).total_seconds()) < 5
+
+
+# --- a pinned envelope id: a replayed publication is the same event (DW-55 open item 1) ---
+
+def _published_envelope(tmp_path, monkeypatch, pinned, adapter=None, hook="AfterTool"):
+    monkeypatch.setenv("BLOODBANK_ENABLED", "true")
+    monkeypatch.delenv("BLOODBANK_HOOK_STRICT", raising=False)
+    if pinned is None:
+        monkeypatch.delenv("BB_HOOK_EVENT_ID", raising=False)
+    else:
+        monkeypatch.setenv("BB_HOOK_EVENT_ID", pinned)
+    report = {}
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.nats_publish") as publish:
+        assert run(adapter or Adapter(tmp_path), ["publish.py", hook], report=report) == 0
+    envelope = json.loads(publish.call_args.args[1])
+    assert report["event_id"] == envelope["id"]
+    return envelope
+
+
+def test_the_hub_pins_the_envelope_id_so_a_replay_is_the_same_event(tmp_path, monkeypatch):
+    """hook-hub gives the publisher uuid5(invocation) as BB_HOOK_EVENT_ID; a publisher replayed after a
+    hub restart (it may already have reached the broker) then publishes the SAME id, and Candystore keeps
+    one row per id."""
+    import os
+    pinned = str(uuid.uuid4())
+    first = _published_envelope(tmp_path, monkeypatch, pinned)
+    assert "BB_HOOK_EVENT_ID" not in os.environ  # consumed; nothing the publisher spawns inherits it
+    again = _published_envelope(tmp_path, monkeypatch, pinned)
+    assert first["id"] == again["id"] == pinned
+
+
+@pytest.mark.parametrize("pinned", [None, "", "not-a-uuid", "../../etc", "123"])
+def test_an_absent_or_malformed_pinned_id_gets_a_fresh_uuid(tmp_path, monkeypatch, pinned):
+    envelope = _published_envelope(tmp_path, monkeypatch, pinned)
+    assert str(uuid.UUID(envelope["id"])) == envelope["id"]
+    assert envelope["id"] != pinned
+
+
+def test_an_adapter_chosen_id_still_wins(tmp_path, monkeypatch):
+    class SessionAdapter(Adapter):
+        default_map = {"SessionStart": ("bloodbank.agent.session.started", "session")}
+
+    envelope = _published_envelope(tmp_path, monkeypatch, str(uuid.uuid4()), SessionAdapter(tmp_path), "SessionStart")
+    assert envelope["id"] == envelope["correlationid"]  # session.started self-roots
