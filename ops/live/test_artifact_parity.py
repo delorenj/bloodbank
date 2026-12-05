@@ -12,6 +12,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("artifact_parity", Path(__file__).with_name("artifact-parity.py"))
 ap = importlib.util.module_from_spec(SPEC)
@@ -337,7 +338,8 @@ class CommandLeg(unittest.TestCase):
         spec.loader.exec_module(bus)
         with mock.patch.dict(os.environ, {"ARTIFACTS_COMMAND_SPOOL": str(self.spool)}):
             bus.command_spool_put({"id": uid(7), "command_id": uid(7), "idempotency_key": uid(1007)}, "https://x/e/")
-            gone = bus.command_spool_put({"id": uid(6), "command_id": uid(6), "idempotency_key": uid(1006)}, "https://x/f/")
+            gone = bus.command_spool_put({"id": uid(6), "command_id": uid(6), "idempotency_key": uid(1006),
+                                          "data": {"artifact": {}}}, "https://x/f/")
             entry = json.loads(gone.read_text())
             bus._reject_entry(gone, entry, {"state": "rejected", "error": {"code": "bad_request", "message": "m"}})
         spool = ap.Sources().command_spool(self.spool)
@@ -447,6 +449,62 @@ class CommandLeg(unittest.TestCase):
         self.assertIn('artifact_parity_missing{leg="command"} 1', text)
         self.assertIn('artifact_parity_expected{leg="command"} 1', text)
         self.assertIn('artifact_parity_leg_up{leg="command"} 1', text)
+
+
+class CommandLegAlert(unittest.TestCase):
+    """A new command-leg miss pages once, names the leg, and survives a failing ntfy (story 2.5)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.spool = self.tmp / "spool"
+
+    def report(self, ledger):
+        src = CommandSources(self.tmp, ledger=ledger)
+        a = args(self.tmp, legs=["command"], service_db=self.tmp / "service.sqlite3", command_spool=self.spool,
+                 max_list=5, alert_min_interval_hours=12)
+        return ap.build_report(src, NOW, a), a
+
+    def failed(self, n, minutes_ago=60):
+        return (uid(n), uid(1000 + n), uid(2000 + n), "failed", 0, "{}", zts(minutes_ago))
+
+    def test_a_new_command_miss_sends_one_summary_naming_the_leg(self):
+        rep, a = self.report([self.failed(1)])
+        sent = []
+        with mock.patch.object(ap, "send_ntfy", lambda title, msg: sent.append((title, msg)) or True):
+            first = ap.apply_alert(rep, a, NOW)
+            second = ap.apply_alert(rep, a, NOW + dt.timedelta(hours=1))
+        self.assertTrue(first["sent"])
+        self.assertEqual(first["new"], {"command": 1})
+        self.assertFalse(second["sent"])
+        self.assertEqual(len(sent), 1)
+        self.assertIn("command: 1 missing (1 new)", sent[0][1])
+        self.assertIn(f"command-ledger:{uid(1)}", sent[0][1])
+        self.assertEqual(ap.load_state(a.state_dir / "state.json")["alerted"]["command"], [f"command-ledger:{uid(1)}"])
+
+    def test_a_second_command_miss_alerts_after_the_interval(self):
+        rep1, a = self.report([self.failed(1)])
+        sent = []
+        with mock.patch.object(ap, "send_ntfy", lambda title, msg: sent.append(msg) or True):
+            ap.apply_alert(rep1, a, NOW)
+            rep2, _ = self.report([self.failed(1), self.failed(2)])
+            self.assertFalse(ap.apply_alert(rep2, a, NOW + dt.timedelta(hours=1))["sent"])
+            self.assertTrue(ap.apply_alert(rep2, a, NOW + dt.timedelta(hours=13))["sent"])
+        self.assertIn("command: 2 missing (1 new)", sent[-1])
+
+    def test_failed_ntfy_leaves_the_command_miss_unalerted(self):
+        rep, a = self.report([self.failed(1)])
+        with mock.patch.object(ap, "send_ntfy", lambda title, msg: False):
+            self.assertFalse(ap.apply_alert(rep, a, NOW)["sent"])
+        self.assertEqual(ap.load_state(a.state_dir / "state.json")["alerted"].get("command", []), [])
+        sent = []
+        with mock.patch.object(ap, "send_ntfy", lambda title, msg: sent.append(msg) or True):
+            self.assertTrue(ap.apply_alert(rep, a, NOW + dt.timedelta(minutes=5))["sent"])  # retried next run
+        self.assertEqual(len(sent), 1)
+
+    def test_a_clean_command_leg_sends_nothing(self):
+        rep, a = self.report([])
+        with mock.patch.object(ap, "send_ntfy", lambda title, msg: self.fail("must not page")):
+            self.assertFalse(ap.apply_alert(rep, a, NOW)["sent"])
 
 
 class OutputsAndAlerts(unittest.TestCase):

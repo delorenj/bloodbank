@@ -80,8 +80,15 @@ A clean stop removes the metrics textfile.
 `ConditionPathExists=` on `services/artifact-service/artifact_service/__main__.py` there, so until epic 1 lands in
 that checkout the enabled unit is skipped cleanly at login (no restart loop); the first `systemctl --user start`
 after the pull begins the soak gate. Real storage by default; the header shows the optional fake-storage drop-in, the
-throwaway `loop-clone.conf` drop-in used to prove the unit from the loop clone, and the rollback (unset
-`ARTIFACTS_VIA_SERVICE`, `systemctl --user disable --now bloodbank-artifact-service`, `max_age` untouched).
+`loop-clone.conf` drop-in (the bridge that runs the unit from the loop clone), and the rollback (`ARTIFACTS_VIA_SERVICE=0`,
+`systemctl --user disable --now bloodbank-artifact-service`, `max_age` untouched).
+
+`publish.py` defaults to the service (story 2.5), so the unit must run the code the clients speak. While an epic is only in
+the loop clone the bridge stays installed; once the epic lands, `ops/bmad-loop-epic.sh` runs
+`ops/systemd/redeploy-landed.py --apply --clone <clone>` right after its shared-checkout pull. It retires the bridge when the
+clone HEAD is an ancestor of the shared HEAD (or the service subtree is identical), and restarts every active
+`bloodbank-*` unit whose tracked files are newer than its process. It never starts a stopped unit; without `--apply` it
+only prints the plan. Tests: `python3 -m unittest discover -s ops/systemd -p 'test_redeploy_landed.py'`.
 
 End-to-end proof (the reusable gate for every later I-16 story that changes the command path; needs the unit running,
 nats-py, docker for Candystore, `systemctl --user`; it holds no credentials and drives the real client scripts):

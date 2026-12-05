@@ -1,0 +1,68 @@
+{
+  "tag": "20261204-211104",
+  "host": "local",
+  "publish": {
+    "name": "default-on-20261204-211104",
+    "sha256": "51325f37729b222869f7e6d21be53600e97ad60e03295470915555dbe717aa2f",
+    "first": {
+      "exit": 0,
+      "state": "published",
+      "command_id": "f7e00a99-9db5-4cef-b2ae-8dd758a14a7f",
+      "ok": true
+    },
+    "url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/default-on-20261204-211104/index.html",
+    "second": {
+      "exit": 0,
+      "state": "duplicate",
+      "command_id": "c6b3e0e4-093a-4263-a702-516945aa222e"
+    }
+  },
+  "checks": [
+    {
+      "name": "V local: --version with the flag unset says path service and the contract",
+      "ok": true,
+      "detail": "publish.py contract bloodbank.project.artifact.create.v1; path service"
+    },
+    {
+      "name": "P local: exit 0, ok, state published, command_id present",
+      "ok": true,
+      "detail": "exit=0 state=published stderr="
+    },
+    {
+      "name": "P local: the URL is the last stdout line",
+      "ok": true,
+      "detail": "https://s3.delo.sh/projects/bloodbank/2026-12-04/default-on-20261204-211104/index.html"
+    },
+    {
+      "name": "P local: anonymous GET sha256 equals the source",
+      "ok": true,
+      "detail": "http 200 sha256 51325f37729b"
+    },
+    {
+      "name": "D local: the rerun is duplicate with the same URL",
+      "ok": true,
+      "detail": "state=duplicate stderr="
+    },
+    {
+      "name": "D local: bytes still equal after the rerun",
+      "ok": true,
+      "detail": "http 200"
+    },
+    {
+      "name": "L --version with ARTIFACTS_VIA_SERVICE=0 says path legacy",
+      "ok": true,
+      "detail": "publish.py contract bloodbank.project.artifact.create.v1; path legacy"
+    },
+    {
+      "name": "L --dry-run prints the plan and exits 0",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "L the dry run built and spooled nothing",
+      "ok": true,
+      "detail": "no spool dir"
+    }
+  ],
+  "ok": true
+}

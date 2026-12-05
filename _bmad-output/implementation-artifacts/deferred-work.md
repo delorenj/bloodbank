@@ -149,3 +149,11 @@ source_spec: `spec-2-4-caller-compatibility-sweep.md`
 severity: medium
 reason: mise.toml and .github/workflows/ci.yml discover only services/* and cli/tests; grep for test_artifact_caller_compat / ops/live finds no task. The gap is a convention of the whole ops/live directory, predating this story; close it for every ops/live test in one change.
 status: open
+
+### DW-20: Unreadable `deferred:` items in spec-2-5-default-on.md
+origin: spec-deferred-malformed 4002870cc9a0
+location: n/a
+source_spec: `spec-2-5-default-on.md`
+severity: low
+reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str); item 2: not a mapping (got str). Read `spec-2-5-default-on.md`'s frontmatter and re-file them by hand.
+status: open

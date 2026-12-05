@@ -50,7 +50,7 @@ development_status:
   2-2-client-staging-and-spool: awaiting-operator
   2-3-share-through-the-service: done
   2-4-caller-compatibility-sweep: done
-  2-5-default-on: backlog
+  2-5-default-on: awaiting-operator
   epic-2-retrospective: optional
 
   epic-3: backlog

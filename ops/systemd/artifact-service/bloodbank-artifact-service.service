@@ -20,9 +20,15 @@
 #
 # Prove it against the whole chain (unit running): ops/live/artifact-service-e2e-proof.py
 #
-# While epic 1 is only in the loop clone (not yet in the shared checkout), run the proof from the clone
-# with a throwaway drop-in, and remove it afterwards (never leave it installed: later stories rewrite the
-# clone, and a long-lived service there would reload half-edited code):
+# While an epic is only in the loop clone (not yet in the shared checkout) the unit runs that code through
+# the `loop-clone.conf` drop-in (the "bridge"). With publish.py defaulting to the service (story 2.5) a
+# client that speaks refs and shares must not meet an older service, so the bridge STAYS installed until the
+# clone's code lands. The landing script (ops/bmad-loop-epic.sh) calls ops/systemd/redeploy-landed.py --apply
+# right after its pull: it removes the drop-in once the clone HEAD is an ancestor of the shared HEAD (or the
+# service subtree is byte-identical), daemon-reloads, restarts the unit, and restarts every other active
+# bloodbank-* unit whose tracked code is newer than its process. It never starts a stopped unit. Dry run:
+#   python3 ~/code/33GOD/bloodbank/ops/systemd/redeploy-landed.py --clone ~/code/bloodbank-loop
+# Install the bridge (and remove it by hand only if redeploy-landed.py has not run yet):
 #   d=~/.config/systemd/user/bloodbank-artifact-service.service.d; mkdir -p $d
 #   cat > $d/loop-clone.conf <<'CONF'
 #   [Unit]
@@ -33,11 +39,11 @@
 #   ExecStart=
 #   ExecStart=%h/.local/bin/op run --no-masking --env-file=%h/code/bloodbank-loop/ops/systemd/artifact-service/artifact-service.env.op -- %h/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m artifact_service run
 #   CONF
-#   systemctl --user daemon-reload && systemctl --user start bloodbank-artifact-service
+#   systemctl --user daemon-reload && systemctl --user restart bloodbank-artifact-service
 #   ... ops/live/artifact-service-e2e-proof.py ...
-#   systemctl --user stop bloodbank-artifact-service; rm -r $d; systemctl --user daemon-reload
+# Remove the bridge: rm -r $d; systemctl --user daemon-reload; systemctl --user restart bloodbank-artifact-service
 #
-# Rollback: unset ARTIFACTS_VIA_SERVICE (publish.py falls back to the legacy path, untouched), then
+# Rollback: set ARTIFACTS_VIA_SERVICE=0 (publish.py falls back to the legacy path, untouched), then
 #   systemctl --user disable --now bloodbank-artifact-service
 # and leave BLOODBANK_COMMANDS.max_age alone (it was never raised: AD-9, story 1.3).
 #

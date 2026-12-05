@@ -1,0 +1,29 @@
+# story 2.5 live readbacks (2026-12-04T21:13:48-05:00)
+## redeploy-landed.py dry run (bridge installed, epic 2 not yet in the shared checkout)
+bloodbank-agent-hooks-health.service: skip-stopped -- not active: never started here (dry run)
+bloodbank-artifact-service.service: keep-bridge -- clone code not landed: clone HEAD ccf1ed1 is not in the shared checkout and services/artifact-service differs (dry run)
+bloodbank-artifact-sidecar.service: current -- running the code on disk (dry run)
+bloodbank-artifact-vault-projector.service: current -- running the code on disk (dry run)
+bloodbank-http.service: skip-stopped -- not active: never started here (dry run)
+
+## candybar show artifact-parity (description lists command; 14 runs)
+           name  artifact-parity
+             id  01a241ae-90bc-7db9-876f-d6188fdb73d5
+    description  Artifact parity reconciler: published/sidecar/vault/hook/command legs vs Candystore, Prometheus textfile metrics, one deduped ntfy on new misses
+       schedule  7 * * * *  (America/New_York)
+          state  enabled
+          noise  no
+           tags  bloodbank, artifacts, parity, 33god, project:33GOD
+           runs  14 invoked, 14 succeeded, 0 failed
+        created  Fri 12-04 10:31 (10h42m ago)
+
+## candybar run artifact-parity --wait: success exit 0 in 45.6s (manual invocation c290d56d)
+artifact_parity_missing{leg="command"} 1
+artifact_parity_expected{leg="command"} 69
+artifact_parity_leg_up{leg="command"} 1
+
+## standing command miss (2.1 staging proof ghost ref, recorded not fixed)
+command-ledger:f300247b-... failed/staged_blob_missing, blocks the 24h soak gate
+
+## Mac carries-macbook-air: offline (tailscale: offline, last seen 27m ago; ssh timeout). Owed:
+python3 ~/code/33GOD/bloodbank/ops/live/artifact-service-default-on-proof.py --ssh mac

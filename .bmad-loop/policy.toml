@@ -43,6 +43,8 @@ commands = [
   "if [ -d services/artifact-service/tests ]; then cd services/artifact-service && python3 -m pytest tests -q -p no:cacheprovider; fi",
   # The artifacts client (publish.py/video.py/bus.py) lives in the skillex repo; I-16 client stories change it.
   "cd $HOME/code/skillex/all-skills/artifacts/scripts && python3 -m pytest -q -p no:cacheprovider .",
+  "python3 -m unittest discover -s ops/systemd -p 'test_redeploy_landed.py'",
+  "python3 -m unittest discover -s ops/live -p 'test_artifact_parity.py'",
 ]
 command_timeout_min = 30     # per-command wall-clock bound (minutes); a command running past it is killed and fails as an ordinary verify failure
 stream_capture_kb = 256      # per-stream cap (KiB) on the verifier stdout/stderr retained under the run's verify/ directory; the TAIL is kept and the journal records the full byte count plus a truncation flag. 0 = capture nothing (records still land, with null pointers)

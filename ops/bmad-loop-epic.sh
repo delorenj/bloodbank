@@ -39,4 +39,7 @@ rm -f /tmp/bmad-loop-verify-cmds.$$
 # Always land it (solo shop: a red gate is fixed forward, never left on one disk).
 git push -q origin HEAD:main && echo "pushed $(git log --oneline -1)"
 git -C "$HOME/code/33GOD/bloodbank" pull -q --rebase --autostash || true
+# Every bloodbank systemd --user unit should run what just landed: restart stale active units and retire
+# the loop-clone bridge once the clone code is in the shared checkout (never starts a stopped unit).
+python3 "$HOME/code/33GOD/bloodbank/ops/systemd/redeploy-landed.py" --apply --clone "$DST" || true
 echo "EPIC $EPIC loop_rc=$rc verify_rc=$verify_rc"

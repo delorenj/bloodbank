@@ -1,0 +1,71 @@
+{
+  "tag": "20261204-211141",
+  "host": "localhost",
+  "remote_artifacts": "/home/delorenj/code/skillex/all-skills/artifacts",
+  "remote_head": "99a68336d460",
+  "local_head": "99a68336d460",
+  "publish": {
+    "name": "default-on-20261204-211141",
+    "sha256": "619d3d22e537e266526687f14e5030f8ee9e95e985c68c3544e9547341269f46",
+    "first": {
+      "exit": 0,
+      "state": "published",
+      "command_id": "f2e06004-9acb-4e2e-80d7-77fa42fe649c",
+      "ok": true
+    },
+    "url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/default-on-20261204-211141/index.html",
+    "second": {
+      "exit": 0,
+      "state": "duplicate",
+      "command_id": "ac70dbeb-8e5c-4f91-8781-f29ac91bdd16"
+    }
+  },
+  "checks": [
+    {
+      "name": "remote git pull --ff-only",
+      "ok": true,
+      "detail": "Already up to date."
+    },
+    {
+      "name": "remote all-skills HEAD equals local HEAD",
+      "ok": true,
+      "detail": "remote 99a68336d460 local 99a68336d460"
+    },
+    {
+      "name": "V localhost: --version with the flag unset says path service and the contract",
+      "ok": true,
+      "detail": "publish.py contract bloodbank.project.artifact.create.v1; path service"
+    },
+    {
+      "name": "P localhost: page written on the host",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "P localhost: exit 0, ok, state published, command_id present",
+      "ok": true,
+      "detail": "exit=0 state=published stderr="
+    },
+    {
+      "name": "P localhost: the URL is the last stdout line",
+      "ok": true,
+      "detail": "https://s3.delo.sh/projects/bloodbank/2026-12-04/default-on-20261204-211141/index.html"
+    },
+    {
+      "name": "P localhost: anonymous GET sha256 equals the source",
+      "ok": true,
+      "detail": "http 200 sha256 619d3d22e537"
+    },
+    {
+      "name": "D localhost: the rerun is duplicate with the same URL",
+      "ok": true,
+      "detail": "state=duplicate stderr="
+    },
+    {
+      "name": "D localhost: bytes still equal after the rerun",
+      "ok": true,
+      "detail": "http 200"
+    }
+  ],
+  "ok": true
+}
