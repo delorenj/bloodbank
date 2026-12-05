@@ -1,0 +1,7 @@
+# mommymac (carries-macbook-air), 2026-12-04: /usr/bin/python3 artifact-service-client-staging-proof.py --stage-only-mib 200 (scripts copied to one dir, ARTIFACTS_SCRIPTS set; PATH has /opt/homebrew/bin; wall ~6.5 min over the home uplink; root key 'MinIO', temporary until story 5.4)
+blob            209715200 bytes, sha256=79ebe165e0260d40553569424f9e04dba20ea48f8bccd72c6435708d0b94443b
+ok   staging step completed
+HEAD            delo/artifact-staging/sha256/79ebe165e0260d40553569424f9e04dba20ea48f8bccd72c6435708d0b94443b size=209715200 lastModified=2026-12-04T22:46:29-05:00
+ok   HEAD reads back the same size
+ok   a second staging step skips the PUT (fresh)
+3 ok, 0 failed
