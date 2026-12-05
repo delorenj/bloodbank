@@ -222,6 +222,49 @@ Candystore persistence acknowledgment. Durable delivery acceptance must separate
 look up the event ID in Candystore. Receipts do not store prompts, transcripts,
 stdout, stderr, or environment values.
 
+### Handler accountability (DW-55, 2026-12-05)
+
+Every handler the hub selects either runs to a recorded outcome or leaves an
+explicit failure. Before this, a journal write that timed out
+(`sqlite3.OperationalError: database is locked`) cost the handler its run: at
+`started` the async task was dropped with one log line (the publisher stayed
+`selected` forever, so a PostToolUse never became
+`bloodbank.agent.tool.completed`), and at `claim` or `select` the whole dispatch
+failed, sync guards included. On 2026-12-05 that was 55 of 93 unpaired tool
+calls in two hours, with 381 failed dispatches and 96 dropped publishers in the
+day's log.
+
+- **The journal stopped timing out against itself.** Each journal call opened
+  and closed its own SQLite connection; the last close checkpoints the whole WAL
+  into the 400 MB file under an exclusive lock (~10 ms a call against ~1 ms on a
+  kept connection), and up to 32 executor threads raced for the file lock with
+  SQLite's unfair 2 s busy poll. The store now keeps one connection per thread,
+  serializes in-process writers on a mutex, and reads without it. The busy
+  timeout (`HOOK_HUB_JOURNAL_BUSY_TIMEOUT`) only waits for another process.
+- **A refused journal write never skips the work.** `started` failing still runs
+  the handler; a refused terminal outcome is kept in memory and rewritten by the
+  reconciler; a refused `select_all` (one transaction for all of a hook's
+  selections) still dispatches every handler, and the later outcome creates the
+  missing row; a refused `claim` dispatches unjournaled (deduplicated against this
+  process only; 0 of 67,201 invocations were redelivered that day), and each
+  outcome is logged as `handler <id> invocation=<iid> unjournaled outcome=...`.
+- **A reconciler closes the books** every `HOOK_HUB_RECONCILE_INTERVAL` seconds:
+  an execution still `selected`/`started` after `HOOK_HUB_ORPHAN_GRACE` that no
+  live task owns is recorded `failed` with reason `hub_orphaned` (publisher
+  outcome `unknown`), and an invocation stuck `received` with nothing running is
+  settled. Whatever loses a handler in future, it cannot sit pending silently.
+- Accountability lines (`receipt <method> lost`, `unjournaled`, `hub_orphaned`)
+  go to the hub log **and** the unit's journal (`journalctl --user -u hook-hub`).
+  `hub.accountability` in `/v1/hooks/status` counts journal failures, unjournaled
+  invocations, late and abandoned outcomes and orphans.
+
+The publisher's envelope `time` is the hub's receipt time of the hook
+(`BB_HOOK_OBSERVED_AT`, given to the publisher only and consumed by it), not the
+moment its turn in the per-session lock and publish slots came up: that queue
+reached 53 s on 2026-12-05 (p90 1.7 s, p99 45 s). CloudEvents `time` is when the
+occurrence happened; Candystore's `received_at` remains the receipt time. A
+missing, malformed, future or over-15-minute-old value falls back to now.
+
 ## Hindsight credentials (`hindsight_auth.py`)
 
 Every non-interactive Hindsight client on the machine resolves its API URL and
@@ -719,6 +762,9 @@ terminating the remaining process group. Status reports `draining` while it runs
 | `HOOK_HUB_PUBLISH_SLOTS` | `2` | Reserved publisher concurrency |
 | `HOOK_HUB_SHUTDOWN_GRACE` | `2.0` | Shutdown drain, capped at two seconds |
 | `HOOK_HUB_RECEIPTS` | `$XDG_STATE_HOME/33god/hook-hub/receipts.sqlite3` | Receipt database |
+| `HOOK_HUB_JOURNAL_BUSY_TIMEOUT` | `2.0` | Seconds a journal statement waits for another process's lock |
+| `HOOK_HUB_RECONCILE_INTERVAL` | `30` | Seconds between receipt reconciler passes |
+| `HOOK_HUB_ORPHAN_GRACE` | `120` | Age, seconds, after which an unowned pending execution is recorded `hub_orphaned` |
 | `HOOK_HUB_LOG` | `$XDG_STATE_HOME/33god/hook-hub/hub.log` | Rotating diagnostic log |
 | `HOOK_HUB_HTTP_HOST` | `127.0.0.1` | Read-only API bind address |
 | `HOOK_HUB_HTTP_PORT` | `8685` | Read-only API port; zero disables it |

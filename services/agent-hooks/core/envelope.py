@@ -68,6 +68,7 @@ def build_envelope(
     dataschema: str | None = None,
     traceparent: str | None = None,
     validate: bool | None = None,
+    occurred_at: str | None = None,
 ) -> dict:
     """Build a v1 CloudEvents envelope.
 
@@ -92,6 +93,8 @@ def build_envelope(
         dataschema  — apicurio://holyfields/<ce_type>/versions/1
         schemaref   — <ce_type>.v1
         traceparent — ZERO_TRACEPARENT
+        time        — now, unless ``occurred_at`` (RFC 3339 UTC) names when the
+                      occurrence happened; never the broker/receipt time
 
     Raises ContractViolation on any contract failure.
     """
@@ -123,7 +126,7 @@ def build_envelope(
         "source": source,
         "type": ce_type,
         "subject": subject,
-        "time": now_iso(),
+        "time": occurred_at or now_iso(),
         "datacontenttype": "application/json",
         "dataschema": dataschema or f"apicurio://holyfields/{ce_type}/versions/1",
         "correlationid": correlation_id,

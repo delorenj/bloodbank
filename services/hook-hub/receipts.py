@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -22,6 +24,9 @@ from facts import (INVOCATION_TYPE, SNAPSHOT_TYPE, MAX_TIMELINE, HEARTBEAT_KEYS,
 SCHEMA_VERSION = 1
 TERMINAL = frozenset({"succeeded", "failed", "timed_out", "skipped", "interrupted"})
 PENDING_EXECUTION = frozenset({"selected", "started"})
+# How long one statement waits for ANOTHER process's lock. In-process writers
+# never reach it: they queue on ReceiptStore's write mutex instead.
+BUSY_TIMEOUT = max(0.0, float(os.environ.get("HOOK_HUB_JOURNAL_BUSY_TIMEOUT", "2.0")))
 
 
 def now_iso() -> str:
@@ -105,6 +110,11 @@ class ReceiptStore:
         self.clock = clock
         self.path = path.expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.busy_timeout = BUSY_TIMEOUT
+        self._local = threading.local()
+        # Reentrant so an accidental nested write commits early instead of
+        # deadlocking the daemon.
+        self._write_lock = threading.RLock()
         with self.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS invocations (
@@ -157,26 +167,78 @@ class ReceiptStore:
                         if "duplicate column" not in str(exc):
                             raise
             db.execute("CREATE INDEX IF NOT EXISTS outbox_coalesce ON observation_outbox(coalesce_key)")
+            # Unfinished work is a handful of rows among ~10^6; the reconciler
+            # and startup recovery look them up every 30 s without a scan.
+            db.execute("CREATE INDEX IF NOT EXISTS executions_pending ON executions(selected_at) "
+                       "WHERE status IN ('selected','started')")
+            db.execute("CREATE INDEX IF NOT EXISTS invocations_received ON invocations(received_at) "
+                       "WHERE status='received'")
             db.execute("PRAGMA user_version = 3")
             db.execute("INSERT OR IGNORE INTO observation_metadata(key,value) VALUES('hub_id',?)", (str(uuid.uuid4()),))
             self.hub_id = db.execute("SELECT value FROM observation_metadata WHERE key='hub_id'").fetchone()[0]
         self.path.chmod(0o600)
 
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, timeout=2)
-        try:
+    def _connection(self) -> sqlite3.Connection:
+        """This thread's long-lived connection.
+
+        DW-55: every journal call used to open a connection and close it again.
+        Each close by the last open connection checkpoints the whole WAL into
+        the 400 MB file and deletes it under an exclusive lock: ~10 ms per call
+        against ~1 ms on a kept connection, so hook bursts (165 writes/s) queued
+        past the 2 s busy timeout and the losing write raised. A kept
+        connection per executor thread is reused for the life of the daemon.
+        """
+        db = getattr(self._local, "db", None)
+        if db is None:
+            db = sqlite3.connect(self.path, timeout=self.busy_timeout)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA synchronous=FULL")
+            self._local.db = db
+        return db
+
+    def _discard(self) -> None:
+        db, self._local.db = getattr(self._local, "db", None), None
+        if db is not None:
+            try:
+                db.close()
+            except sqlite3.Error:
+                pass
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        try:
+            db = self._connection()
             with db:
                 yield db
-        finally:
-            # sqlite's transaction context alone does not close a connection.
-            # A continuous publisher must not wait for cyclic GC to release
-            # the handles/caches from thousands of receipt and outbox writes.
-            db.close()
+        except sqlite3.Error:
+            # A connection that failed is rebuilt on next use; cheap, and it
+            # can never carry a broken state into the next hook.
+            self._discard()
+            raise
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        """One write transaction.
+
+        Writers in this process take turns on a mutex rather than racing for
+        SQLite's file lock: the busy handler polls, is not fair, and under a
+        burst let one of 32 executor threads lose for 2 s and raise (DW-55).
+        The busy timeout now only waits for another process (state-maintain).
+        """
+        with self._write_lock, self._transaction() as db:
+            yield db
+
+    @contextmanager
+    def reader(self) -> Iterator[sqlite3.Connection]:
+        """Reads never wait for writers (WAL) and never hold the write mutex."""
+        with self._transaction() as db:
+            yield db
+
+    def close(self) -> None:
+        """Close this thread's connection (others close with their threads)."""
+        self._discard()
 
     def recover(self) -> None:
         """Previously started side effects are uncertain; never replay them."""
@@ -208,25 +270,41 @@ class ReceiptStore:
             return fresh
 
     def select(self, iid: str, handler_id: str, mode: str, *, reason: str | None = None) -> None:
+        self.select_all(iid, [(handler_id, mode, reason)])
+
+    def select_all(self, iid: str, rows: list[tuple[str, str, str | None]]) -> None:
+        """Every selection of one hook in ONE transaction and one revision.
+
+        One write per handler used to leave the publisher `selected` when a
+        later handler's write failed and took the dispatch down with it.
+        """
         at = now_iso()
-        status = "skipped" if reason else "selected"
         with self.connect() as db:
-            cur = db.execute("""INSERT OR IGNORE INTO executions
-                (invocation_id,handler_id,mode,status,reason,selected_at,finished_at)
-                VALUES(?,?,?,?,?,?,?)""", (iid, handler_id, mode, status, reason, at, at if reason else None))
-            if cur.rowcount:
-                db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,?,?,?)", (iid, handler_id, status, reason, at))
+            changed = False
+            for handler_id, mode, reason in rows:
+                status = "skipped" if reason else "selected"
+                cur = db.execute("""INSERT OR IGNORE INTO executions
+                    (invocation_id,handler_id,mode,status,reason,selected_at,finished_at)
+                    VALUES(?,?,?,?,?,?,?)""", (iid, handler_id, mode, status, reason, at, at if reason else None))
+                if cur.rowcount:
+                    db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,?,?,?)", (iid, handler_id, status, reason, at))
+                    changed = True
+            if changed:
                 db.execute("UPDATE invocations SET updated_at=? WHERE invocation_id=?", (at, iid))
                 self._observe(db, iid, at)
 
     def update(self, iid: str, handler_id: str, status: str, *, reason: str | None = None,
                duration_ms: float | None = None, exit_code: int | None = None,
                event_id: str | None = None, event_type: str | None = None,
-               publish_status: str | None = None) -> None:
+               publish_status: str | None = None, mode: str = "async") -> None:
         if status != "started" and status not in TERMINAL:
             raise ValueError("invalid execution status")
         at = now_iso()
         with self.connect() as db:
+            # A selection that was never journaled still gets its outcome.
+            db.execute("""INSERT OR IGNORE INTO executions
+                (invocation_id,handler_id,mode,status,selected_at) VALUES(?,?,?,'selected',?)""",
+                (iid, handler_id, mode, at))
             db.execute("""UPDATE executions SET status=?, reason=?,
                 started_at=CASE WHEN ?='started' THEN ? ELSE started_at END,
                 finished_at=CASE WHEN ?='started' THEN NULL ELSE ? END,
@@ -254,7 +332,7 @@ class ReceiptStore:
     def interrupt_pending(self, reason: str = "shutdown_grace_expired") -> None:
         # A request can be canceled between claim and complete selection, or a
         # queued coroutine before its body starts. Finalize those receipts too.
-        with self.connect() as db:
+        with self.reader() as db:
             pending = db.execute("SELECT invocation_id,handler_id FROM executions WHERE status IN ('selected','started')").fetchall()
         for row in pending:
             self.interrupt(*row, reason=reason)
@@ -265,6 +343,51 @@ class ReceiptStore:
                 db.execute("INSERT INTO receipt_events(invocation_id,status,reason,at) VALUES(?,'interrupted',?,?)", (row[0], reason, at))
                 db.execute("UPDATE invocations SET status='interrupted',updated_at=? WHERE invocation_id=?", (at, row[0]))
                 self._observe(db, row[0], at)
+
+    def stale_work(self, before: str, limit: int = 200) -> dict[str, list[tuple[str, ...]]]:
+        """Unfinished receipts older than `before` (ISO): what the reconciler judges."""
+        with self.reader() as db:
+            executions = [tuple(r) for r in db.execute(
+                "SELECT invocation_id,handler_id FROM executions WHERE status IN ('selected','started') "
+                "AND selected_at<? ORDER BY selected_at LIMIT ?", (before, limit))]
+            received = [r[0] for r in db.execute(
+                "SELECT invocation_id FROM invocations i WHERE status='received' AND received_at<? "
+                "AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.invocation_id=i.invocation_id "
+                "AND e.status IN ('selected','started')) ORDER BY received_at LIMIT ?", (before, limit))]
+        return {"executions": executions, "received": [(iid,) for iid in received]}
+
+    def orphan(self, iid: str, handler_id: str | None, reason: str = "hub_orphaned") -> bool:
+        """Record work the hub selected and lost track of as failed, never silently pending.
+
+        With a handler: that execution, if still selected/started. Without: an
+        invocation stuck `received` whose dispatch died before it finished.
+        """
+        at = now_iso()
+        with self.connect() as db:
+            if handler_id is not None:
+                cur = db.execute("""UPDATE executions SET status='failed',reason=?,finished_at=?,
+                    publish_status=CASE WHEN handler_id='bloodbank-publisher' THEN 'unknown' ELSE publish_status END
+                    WHERE invocation_id=? AND handler_id=? AND status IN ('selected','started')""",
+                    (reason, at, iid, handler_id))
+                if not cur.rowcount:
+                    return False
+                db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,'failed',?,?)", (iid, handler_id, reason, at))
+                self._finish(db, iid, at)
+            else:
+                current = db.execute("SELECT status FROM invocations WHERE invocation_id=?", (iid,)).fetchone()
+                if not current or current[0] != "received" or db.execute(
+                        "SELECT 1 FROM executions WHERE invocation_id=? AND status IN ('selected','started') LIMIT 1", (iid,)).fetchone():
+                    return False
+                if db.execute("SELECT 1 FROM executions WHERE invocation_id=? LIMIT 1", (iid,)).fetchone():
+                    # Every handler ended; only the dispatch's own finish was lost.
+                    self._finish(db, iid, at)
+                    status = db.execute("SELECT status FROM invocations WHERE invocation_id=?", (iid,)).fetchone()[0]
+                    db.execute("INSERT INTO receipt_events(invocation_id,status,at) VALUES(?,?,?)", (iid, status, at))
+                else:
+                    db.execute("UPDATE invocations SET status='failed',updated_at=? WHERE invocation_id=?", (at, iid))
+                    db.execute("INSERT INTO receipt_events(invocation_id,status,reason,at) VALUES(?,'failed',?,?)", (iid, reason, at))
+            self._observe(db, iid, at)
+            return True
 
     @staticmethod
     def _finish(db: sqlite3.Connection, iid: str, at: str) -> None:
@@ -362,19 +485,19 @@ class ReceiptStore:
             return len(rows)
 
     def pending_observations(self, limit: int = 20) -> list[dict]:
-        with self.connect() as db:
+        with self.reader() as db:
             return [dict(row) for row in db.execute("SELECT * FROM observation_outbox ORDER BY sequence LIMIT ?", (min(max(limit, 1), 200),))]
 
     def due_observations(self, limit: int = 20) -> list[dict]:
         """Pending rows whose debounce has elapsed; pre-v3 rows are always due."""
-        with self.connect() as db:
+        with self.reader() as db:
             return [dict(row) for row in db.execute(
                 "SELECT * FROM observation_outbox WHERE due_at IS NULL OR due_at<=? ORDER BY sequence LIMIT ?",
                 (self.clock(), min(max(limit, 1), 200)))]
 
     def next_due_in(self) -> float | None:
         """Seconds until the earliest pending row is due; None when none is pending."""
-        with self.connect() as db:
+        with self.reader() as db:
             row = db.execute("SELECT COUNT(*), MIN(COALESCE(due_at, 0)) FROM observation_outbox").fetchone()
         if not row[0]:
             return None
@@ -393,7 +516,7 @@ class ReceiptStore:
             db.execute("UPDATE observation_outbox SET attempts=attempts+1,last_error=? WHERE sequence=?", (reason, sequence))
 
     def observation_status(self) -> dict:
-        with self.connect() as db:
+        with self.reader() as db:
             pending = db.execute("SELECT COUNT(*) FROM observation_outbox").fetchone()[0]
             metadata = dict(db.execute("SELECT key,value FROM observation_metadata"))
             error = db.execute("SELECT last_error FROM observation_outbox WHERE last_error IS NOT NULL ORDER BY sequence LIMIT 1").fetchone()
@@ -402,7 +525,7 @@ class ReceiptStore:
                 "error": error[0] if error else None}
 
     def detail(self, iid: str) -> dict[str, Any] | None:
-        with self.connect() as db:
+        with self.reader() as db:
             row = db.execute("SELECT * FROM invocations WHERE invocation_id=?", (iid,)).fetchone()
             if row is None:
                 return None
@@ -431,7 +554,7 @@ class ReceiptStore:
         if execution_filters:
             where.append("EXISTS (SELECT 1 FROM executions e WHERE e.invocation_id=i.invocation_id AND " + " AND ".join(execution_filters) + ")")
         clause = " WHERE " + " AND ".join(where) if where else ""
-        with self.connect() as db:
+        with self.reader() as db:
             total = db.execute("SELECT COUNT(*) FROM invocations i" + clause, params).fetchone()[0]
             rows = db.execute("SELECT i.* FROM invocations i" + clause + " ORDER BY received_at DESC,invocation_id DESC LIMIT ? OFFSET ?", [*params, limit, offset]).fetchall()
             items = []
@@ -443,7 +566,7 @@ class ReceiptStore:
                 "next_offset": offset + limit if offset + limit < total else None}
 
     def summary(self) -> dict[str, Any]:
-        with self.connect() as db:
+        with self.reader() as db:
             totals = dict(db.execute("SELECT status,COUNT(*) FROM invocations GROUP BY status").fetchall())
             counts = [dict(r) for r in db.execute("""SELECT cli,native,COUNT(*) AS invocations,
                 MAX(received_at) AS last_received_at,SUM(deduplicated) AS deduplicated,

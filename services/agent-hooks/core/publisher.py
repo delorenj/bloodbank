@@ -41,6 +41,33 @@ DECKARD_ATTENTION_TYPE = "deckard.v1.agent.attention"
 DECKARD_PUBLISH_TIMEOUT = 0.75
 MAX_ATTENTION_ENVELOPE_BYTES = 64 * 1024
 MAX_ATTENTION_SESSION_BYTES = 1024
+# How far an observed hook time may trail its publication and still be used.
+# The hub's queue reached 53 s on 2026-12-05; anything older is a stale value.
+MAX_OBSERVED_AGE_S = 15 * 60
+
+
+def observed_time() -> str:
+    """The envelope `time`: when the hub observed the hook (BB_HOOK_OBSERVED_AT).
+
+    CloudEvents `time` is when the occurrence happened. Under the hub the
+    publisher runs after a per-session lock and a publish-slot queue, so its
+    own clock trailed the hook by 10-50 s at the tail (DW-55). The variable is
+    consumed here so nothing this process spawns inherits another hook's time;
+    an absent, malformed, future or stale value falls back to now.
+    """
+    from datetime import datetime, timezone
+
+    value = os.environ.pop("BB_HOOK_OBSERVED_AT", "")
+    if value:
+        try:
+            seen = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            seen = None
+        if seen is not None and seen.tzinfo is not None and value.endswith("Z"):
+            age = (datetime.now(timezone.utc) - seen).total_seconds()
+            if -5 <= age <= MAX_OBSERVED_AGE_S:
+                return seen.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return now_iso()
 
 
 def _bounded_actor(actor: Any) -> dict[str, Any]:
@@ -111,7 +138,7 @@ def build_attention_envelope(
         "source": adapter.source,
         "type": DECKARD_ATTENTION_TYPE,
         "subject": DECKARD_ATTENTION_SUBJECT,
-        "time": now_iso(),
+        "time": observed_time(),
         "datacontenttype": "application/json",
         "actor": _bounded_actor(adapter.get_actor(payload)),
         "data": adapter.shape_attention_alert(hook_name, payload),
@@ -251,6 +278,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
             causation_id=causation_id,
             ordering_key=f"{bucket_prefix}:{correlation_id}",
             event_id=event_id,
+            occurred_at=observed_time(),
             ephemeral=ephemeral_context(
                 cwd=session.working_directory,
                 harness=adapter.name,

@@ -75,3 +75,33 @@ def test_unsupported_native_event_reports_skip(tmp_path):
     assert report["status"] == "skipped"
     assert report["reason"] == "unsupported_hook"
     publish.assert_not_called()
+
+
+def _published_time(tmp_path, monkeypatch, observed):
+    monkeypatch.setenv("BLOODBANK_ENABLED", "true")
+    monkeypatch.delenv("BLOODBANK_HOOK_STRICT", raising=False)
+    if observed is None:
+        monkeypatch.delenv("BB_HOOK_OBSERVED_AT", raising=False)
+    else:
+        monkeypatch.setenv("BB_HOOK_OBSERVED_AT", observed)
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.nats_publish") as publish:
+        assert run(Adapter(tmp_path), ["publish.py", "AfterTool"], report={}) == 0
+    return json.loads(publish.call_args.args[1])["time"]
+
+
+def test_envelope_time_is_when_the_hook_was_observed_not_when_it_published(tmp_path, monkeypatch):
+    """DW-55: the hub publishes after a per-session lock and a slot queue (p99 44 s on
+    2026-12-05); CloudEvents `time` is the occurrence, so it is the hub's receipt time."""
+    from datetime import datetime, timedelta, timezone
+    observed = (datetime.now(timezone.utc) - timedelta(seconds=13)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    assert _published_time(tmp_path, monkeypatch, observed) == observed
+    import os
+    assert "BB_HOOK_OBSERVED_AT" not in os.environ  # consumed; nothing the publisher spawns inherits it
+
+
+@pytest.mark.parametrize("observed", [None, "", "yesterday", "2999-01-01T00:00:00.000Z", "2020-01-01T00:00:00.000Z",
+                                      "2026-12-05T17:17:50.745"])
+def test_an_unusable_observed_time_falls_back_to_publish_time(tmp_path, monkeypatch, observed):
+    from datetime import datetime, timezone
+    stamped = datetime.fromisoformat(_published_time(tmp_path, monkeypatch, observed).replace("Z", "+00:00"))
+    assert abs((datetime.now(timezone.utc) - stamped).total_seconds()) < 5

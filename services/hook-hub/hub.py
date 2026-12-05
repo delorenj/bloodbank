@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import importlib.util
 import json
 import os
@@ -93,6 +93,13 @@ OBSERVATION_INTERVAL = max(1.0, float(os.environ.get("HOOK_HUB_OBSERVATION_INTER
 OBSERVATION_DEBOUNCE = max(0.0, float(os.environ.get("HOOK_HUB_OBSERVATION_DEBOUNCE", "2.0")))
 OBSERVATION_MAX_DELAY = max(OBSERVATION_DEBOUNCE, float(os.environ.get("HOOK_HUB_OBSERVATION_MAX_DELAY", "10.0")))
 MAX_HANDLER_OUTPUT = 1 << 20
+# Every selected handler ends recorded (DW-55). The reconciler rewrites an
+# outcome the journal refused and records as failed (`hub_orphaned`) any
+# selection that no live task owns once it is ORPHAN_GRACE seconds old.
+RECONCILE_INTERVAL = max(1.0, float(os.environ.get("HOOK_HUB_RECONCILE_INTERVAL", "30")))
+ORPHAN_GRACE = max(0.0, float(os.environ.get("HOOK_HUB_ORPHAN_GRACE", "120")))
+MAX_UNRECORDED_ATTEMPTS = 20
+PUBLISHER_ID = "bloodbank-publisher"
 
 SD_LISTEN_FDS_START = 3
 
@@ -114,6 +121,27 @@ def log(msg: str) -> None:
             fh.write(line)
     except OSError:
         pass
+
+
+def warn(msg: str) -> None:
+    """An accountability line: the hub log AND the unit's journal.
+
+    A handler that could not be recorded must be findable with journalctl, not
+    only in a 1 MiB rotating file (DW-55's drop had no journal entry at all).
+    """
+    log(msg)
+    if not os.environ.get("HOOK_HUB_STDERR"):
+        try:
+            sys.stderr.write(f"hook-hub: {msg}\n")
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
+
+
+def error_name(exc: BaseException) -> str:
+    """Class plus SQLite's code name, e.g. OperationalError/SQLITE_BUSY; never a message."""
+    code = getattr(exc, "sqlite_errorname", None)
+    return f"{type(exc).__name__}/{code}" if code else type(exc).__name__
 
 
 # --------------------------------------------------------------------------
@@ -325,11 +353,18 @@ def handler_path(environment: dict[str, str] | None = None) -> str:
     return os.pathsep.join(dict.fromkeys(directories))
 
 
-def _child_env(req: dict[str, Any], role: str | None) -> dict[str, str]:
+def _child_env(req: dict[str, Any], role: str | None, handler_id: str = "") -> dict[str, str]:
     env = dict(os.environ)
     for key, value in (req.get("env") or {}).items():
         if isinstance(key, str) and isinstance(value, str) and key != "PATH":
             env[key] = value
+    env.pop("BB_HOOK_OBSERVED_AT", None)
+    if handler_id == PUBLISHER_ID and req.get("observed_at"):
+        # The envelope `time` is when the hook happened, not when its turn in
+        # the per-session lock and publish slots came up (10 s+ under load).
+        # Only the publisher gets it: a handler's later, unrelated publishes
+        # must not inherit this hook's time.
+        env["BB_HOOK_OBSERVED_AT"] = str(req["observed_at"])
     env["PATH"] = handler_path()
     env["BB_HOOK_CLI"] = str(req.get("cli", ""))
     env["BB_HOOK_NATIVE"] = str(req.get("native", ""))
@@ -446,7 +481,7 @@ async def run_handler(h: Handler, req: dict[str, Any], role: str | None,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=_child_env(req, role),
+            env=_child_env(req, role, h.id),
             cwd=_child_cwd(req),
             # New session => the handler is a process-group leader, so the
             # timeout path can reap its whole tree with killpg. It does NOT
@@ -486,7 +521,7 @@ async def run_handler(h: Handler, req: dict[str, Any], role: str | None,
     if proc.returncode not in (0, None):
         log(f"handler {h.id}: exit={proc.returncode}")
     result = decode_result(out or b"", err or b"", proc.returncode or 0,
-                           publisher=h.id == "bloodbank-publisher")
+                           publisher=h.id == PUBLISHER_ID)
     if result.status in {"failed", "skipped"} and result.exit_code != 2:
         result.stdout = ""
     result.duration_ms = round((time.monotonic() - started) * 1000, 2)
@@ -642,18 +677,42 @@ class Server:
         self.socket_path: Path | None = None
         self.socket_activated = False
         self.failures = RequestFailures(FAILURE_PATH)
+        # (invocation_id, handler_id) of every selected handler this process
+        # still owns: None while queued or running, (mode, result, attempts)
+        # once it ended and the journal refused the outcome.
+        self.inflight: dict[tuple[str, str], tuple[str, HandlerResult, int] | None] = {}
+        self.accountability = {"journal_failures": 0, "unjournaled_invocations": 0,
+                               "outcomes_rewritten": 0, "outcomes_abandoned": 0, "orphaned": 0}
 
     async def journal(self, method: str, *args, **kwargs):
         try:
             result = await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
             self.journal_error = None
-            if method in {"claim", "select", "update", "finish", "interrupt", "interrupt_pending", "observe_snapshot"}:
+            if method in {"claim", "select", "select_all", "update", "finish", "interrupt", "interrupt_pending",
+                          "observe_snapshot", "orphan"}:
                 self.observations.wake.set()
             return result
         except Exception as exc:
             self.journal_error = type(exc).__name__
-            log(f"receipt journal {method} failed: {self.journal_error}")
+            log(f"receipt journal {method} failed: {error_name(exc)}")
             raise
+
+    async def record(self, method: str, iid: str, *args, what: str = "", **kwargs) -> bool:
+        """A journal write that can fail without costing a handler its run.
+
+        The journal is bookkeeping; the handler is the work. A refused write
+        is counted and leaves an explicit line naming the invocation, so a
+        handler is never silently lost between two receipts (DW-55).
+        """
+        try:
+            await self.journal(method, iid, *args, **kwargs)
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.accountability["journal_failures"] += 1
+            warn(f"receipt {method} lost: invocation={iid} {what} error={error_name(exc)}".rstrip())
+            return False
 
     def task(self, coroutine) -> asyncio.Task:
         task = asyncio.create_task(coroutine)
@@ -663,26 +722,57 @@ class Server:
 
     async def execute(self, h: Handler, req: dict, role: str | None,
                       stdin_bytes: bytes, budget_s: float) -> HandlerResult:
+        """Run one selected handler; its outcome is recorded or explicitly logged.
+
+        Never raises except to propagate cancellation: a journal error used to
+        escape from here, so an async handler was dropped before it started
+        and a sync one took the whole dispatch down.
+        """
         iid = req["invocation_id"]
+        journaled = req.get("journaled", True)
+        key = (iid, h.id)
+        self.inflight.setdefault(key, None)
+        if journaled:
+            await self.record("update", iid, h.id, "started", mode=h.mode,
+                              what=f"handler={h.id} status=started (running anyway)")
         try:
-            await self.journal("update", iid, h.id, "started")
             result = await run_handler(h, req, role, stdin_bytes, budget_s)
-            await self.journal("update", iid, h.id, result.status, reason=result.reason,
-                               duration_ms=result.duration_ms, exit_code=result.exit_code,
-                               event_id=result.event_id, event_type=result.event_type,
-                               publish_status=result.publish_status)
         except asyncio.CancelledError:
-            await self.journal("interrupt", iid, h.id)
+            if journaled:
+                await self.record("interrupt", iid, h.id, what=f"handler={h.id} status=interrupted")
+            self.inflight.pop(key, None)
             raise
+        except Exception as exc:
+            log(f"handler {h.id}: hub error: {error_name(exc)}")
+            result = HandlerResult("failed", reason="hub_error")
+        if not journaled:
+            # No receipt row to attach it to: the log line is the record.
+            warn(f"handler {h.id} invocation={iid} unjournaled outcome={result.status}"
+                 f" reason={result.reason or ''} event_id={result.event_id or ''}")
+            self.inflight.pop(key, None)
+            return result
+        if await self.record_outcome(iid, h.id, h.mode, result):
+            self.inflight.pop(key, None)
+        else:
+            self.inflight[key] = (h.mode, result, 1)
         return result
+
+    async def record_outcome(self, iid: str, handler_id: str, mode: str, result: HandlerResult) -> bool:
+        return await self.record("update", iid, handler_id, result.status, reason=result.reason,
+                                 duration_ms=result.duration_ms, exit_code=result.exit_code,
+                                 event_id=result.event_id, event_type=result.event_type,
+                                 publish_status=result.publish_status, mode=mode,
+                                 what=f"handler={handler_id} status={result.status} (reconciler retries)")
 
     def spawn_async(self, h: Handler, req: dict, role: str | None,
                     stdin_bytes: bytes) -> None:
         key = (str(req.get("cli")), native_session_id(req) or str(req.get("cwd", "")))
         related = self.session_tasks.setdefault(key, {})
         dependencies = [task for task, handler_id in related.items() if handler_id in h.after or (h.id == "orca-status" and handler_id == "orca-status")]
+        iid = req["invocation_id"]
+        self.inflight.setdefault((iid, h.id), None)
         async def work() -> None:
-            slots = self.publish_slots if h.id == "bloodbank-publisher" else self.slots
+            slots = self.publish_slots if h.id == PUBLISHER_ID else self.slots
             async with slots:
                 await self.execute(h, req, role, stdin_bytes, h.timeout_ms / 1000.0)
 
@@ -690,7 +780,7 @@ class Server:
             try:
                 if dependencies:
                     await asyncio.gather(*dependencies, return_exceptions=True)
-                if h.id == "bloodbank-publisher":
+                if h.id == PUBLISHER_ID:
                     # Causation chains and counters belong to one native
                     # session. Preserve event arrival order within it while
                     # independent sessions publish concurrently.
@@ -703,10 +793,21 @@ class Server:
                 else:
                     await work()
             except asyncio.CancelledError:
-                await self.journal("interrupt", req["invocation_id"], h.id)
+                if req.get("journaled", True):
+                    await self.record("interrupt", iid, h.id, what=f"handler={h.id} status=interrupted")
+                self.inflight.pop((iid, h.id), None)
                 raise
             except Exception as exc:
-                log(f"async handler {h.id} failed: {type(exc).__name__}")
+                # execute() contains its own failures; reaching here is a hub
+                # bug between selection and execution. Record it, never drop it.
+                warn(f"async handler {h.id} invocation={iid} failed before running: {error_name(exc)}")
+                if (iid, h.id) in self.inflight and self.inflight[(iid, h.id)] is None:
+                    failure = HandlerResult("failed", reason="hub_error",
+                                            publish_status="unknown" if h.id == PUBLISHER_ID else None)
+                    if not req.get("journaled", True) or await self.record_outcome(iid, h.id, h.mode, failure):
+                        self.inflight.pop((iid, h.id), None)
+                    else:
+                        self.inflight[(iid, h.id)] = (h.mode, failure, 1)
         task = self.task(guarded())
         related[task] = h.id
         def release(done: asyncio.Task) -> None:
@@ -736,6 +837,66 @@ class Server:
             await asyncio.gather(*remaining, return_exceptions=True)
         await self.journal("interrupt_pending")
         log(f"shutdown drain finished; interrupted {len(remaining)} remaining tasks")
+
+    async def reconcile_receipts(self) -> None:
+        """Close the books on every selected handler (DW-55 backstop).
+
+        1. An outcome the journal refused is written now, from memory.
+        2. A selection older than ORPHAN_GRACE that no live task owns is
+           recorded `failed`/`hub_orphaned`, and an invocation stuck `received`
+           with nothing left running is settled. Whatever loses a handler in
+           future (a dropped task, a dispatch bug), it cannot vanish silently.
+        """
+        for key, entry in list(self.inflight.items()):
+            if entry is None:
+                continue
+            mode, result, attempts = entry
+            iid, handler_id = key
+            try:
+                await self.journal("update", iid, handler_id, result.status, reason=result.reason,
+                                   duration_ms=result.duration_ms, exit_code=result.exit_code,
+                                   event_id=result.event_id, event_type=result.event_type,
+                                   publish_status=result.publish_status, mode=mode)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if attempts >= MAX_UNRECORDED_ATTEMPTS:
+                    self.inflight.pop(key, None)
+                    self.accountability["outcomes_abandoned"] += 1
+                    warn(f"handler {handler_id} invocation={iid} outcome={result.status} never recorded "
+                         f"after {attempts} attempts: {error_name(exc)}")
+                else:
+                    self.inflight[key] = (mode, result, attempts + 1)
+                continue
+            self.inflight.pop(key, None)
+            self.accountability["outcomes_rewritten"] += 1
+            log(f"handler {handler_id} invocation={iid}: outcome {result.status} recorded late")
+
+        before = datetime.fromtimestamp(time.time() - ORPHAN_GRACE, timezone.utc).isoformat(
+            timespec="milliseconds").replace("+00:00", "Z")
+        try:
+            stale = await self.journal("stale_work", before)
+        except Exception:
+            return
+        owned = {iid for iid, _ in self.inflight}
+        for iid, handler_id in stale["executions"]:
+            if (iid, handler_id) in self.inflight:
+                continue
+            try:
+                if await self.journal("orphan", iid, handler_id):
+                    self.accountability["orphaned"] += 1
+                    warn(f"handler {handler_id} invocation={iid}: selected and never finished, "
+                         f"no live task owns it; recorded failed hub_orphaned")
+            except Exception:
+                continue
+        for (iid,) in stale["received"]:
+            if iid in self.pending or iid in owned:
+                continue
+            try:
+                if await self.journal("orphan", iid, None):
+                    log(f"invocation {iid}: dispatch never finished; receipt settled")
+            except Exception:
+                continue
 
     def publisher(self, cli: str, native: str, binding: dict | None) -> Handler | None:
         if not PUBLISH_ENABLED or native == "transition" or binding is None:
@@ -767,12 +928,27 @@ class Server:
         role = binding.get("role") if binding else None
         iid, identity_kind = invocation_identity(req)
         base = {"v": 1, "invocation_id": iid, "stdout": "", "exit_code": 0, "handled": []}
-        fresh = await self.journal("claim", {
-            "invocation_id": iid, "cli": cli, "native": native, "role": role,
-            "event_type": binding.get("event_type") if binding else None,
-            "session_id": native_session_id(req) or None,
-            "identity_kind": identity_kind, "received_at": now_iso(),
-        })
+        received_at = now_iso()
+        journaled = True
+        try:
+            fresh = await self.journal("claim", {
+                "invocation_id": iid, "cli": cli, "native": native, "role": role,
+                "event_type": binding.get("event_type") if binding else None,
+                "session_id": native_session_id(req) or None,
+                "identity_kind": identity_kind, "received_at": received_at,
+            })
+        except Exception as exc:
+            # The claim only suppresses redelivery (0 of 67,201 invocations on
+            # 2026-12-05 were redelivered). Losing every handler of the hook,
+            # sync guards and the publisher included, to a journal error costs
+            # far more than a rare duplicate: run unjournaled, deduplicating
+            # against this process's own memory, and say so.
+            self.accountability["journal_failures"] += 1
+            self.accountability["unjournaled_invocations"] += 1
+            warn(f"receipt claim lost: invocation={iid} cli={cli} native={native} "
+                 f"error={error_name(exc)}; dispatching unjournaled")
+            fresh = iid not in self.pending and iid not in self.replies
+            journaled = False
         if not fresh:
             # In-memory replies may contain context; the durable receipt does
             # not. Never rerun a side effect merely to reconstruct old output.
@@ -788,7 +964,10 @@ class Server:
 
         future = asyncio.get_running_loop().create_future()
         self.pending[iid] = future
-        req = {**req, "cli": cli, "native": native, "env": env, "invocation_id": iid}
+        req = {**req, "cli": cli, "native": native, "env": env, "invocation_id": iid,
+               "observed_at": received_at, "journaled": journaled}
+        selected: list[Handler] = []
+        launched: set[str] = set()
         try:
             transition = ""
             if native == "transition" and isinstance(payload, dict) and payload.get("to"):
@@ -802,12 +981,18 @@ class Server:
             publisher = self.publisher(cli, native, binding)
             if publisher is not None:
                 selections.insert(0, (publisher, None))
-            for h, reason in selections:
-                await self.journal("select", iid, h.id, h.mode, reason=reason)
             selected = [h for h, reason in selections if reason is None]
+            # Owned before it is journaled: the reconciler never mistakes a
+            # handler that is about to run for a lost one.
+            for h in selected:
+                self.inflight.setdefault((iid, h.id), None)
+            if journaled and selections:
+                await self.record("select_all", iid, [(h.id, h.mode, reason) for h, reason in selections],
+                                  what=f"selections={len(selections)} (handlers run anyway)")
             stdin_bytes = json.dumps(payload if payload is not None else {}).encode()
             for h in selected:
                 if h.mode == "async":
+                    launched.add(h.id)
                     self.spawn_async(h, req, role, stdin_bytes)
             chunks: list[str] = []
             stderr: list[str] = []
@@ -818,6 +1003,7 @@ class Server:
             for h in selected:
                 if h.mode != "sync":
                     continue
+                launched.add(h.id)
                 result = await self.execute(h, req, role, stdin_bytes, deadline - time.monotonic())
                 if result.stdout.strip():
                     chunks.append(result.stdout)
@@ -825,7 +1011,8 @@ class Server:
                     exit_code = 2
                     if result.stderr:
                         stderr.append(result.stderr)
-            await self.journal("finish", iid)
+            if journaled:
+                await self.record("finish", iid, what="status=finish")
             reply = {**base, "stdout": compose_stdout(chunks), "exit_code": exit_code,
                      "handled": [h.id for h in selected], "deduplicated": False}
             if stderr:
@@ -837,6 +1024,12 @@ class Server:
             return reply
         finally:
             self.pending.pop(iid, None)
+            # A dispatch that died before launching a handler gives up its
+            # claim on it, so the reconciler records the loss instead of the
+            # handler sitting `selected` behind a stale owner.
+            for h in selected:
+                if h.id not in launched and self.inflight.get((iid, h.id), 0) is None:
+                    self.inflight.pop((iid, h.id), None)
             if not future.done():
                 future.set_result(base)
 
@@ -910,6 +1103,9 @@ class Server:
                         "socket": {"path": str(self.socket_path) if self.socket_path else None,
                                    "present": socket_present, "activated": self.socket_activated},
                         "publish_enabled": PUBLISH_ENABLED, "async_running": len(self.background),
+                        "accountability": {**getattr(self, "accountability", {}),
+                                           "unrecorded_outcomes": sum(1 for v in getattr(self, "inflight", {}).values() if v is not None),
+                                           "handlers_owned": len(getattr(self, "inflight", {}))},
                         "observation_delivery": observation_delivery,
                         "request_failures": self.failures.summary()},
                 "bindings": bindings, "handlers": handlers, "installed_inventory": inventory, **summary}
@@ -1188,16 +1384,29 @@ async def main() -> int:
 
     async def maintenance() -> None:
         while True:
-            await server_obj.journal("prune")
+            try:
+                await server_obj.journal("prune")
+            except Exception:
+                pass            # journal() logged it; one failed prune must not end pruning
             await asyncio.sleep(300)
 
+    async def reconciler() -> None:
+        while True:
+            await asyncio.sleep(RECONCILE_INTERVAL)
+            try:
+                await server_obj.reconcile_receipts()
+            except Exception as exc:
+                log(f"receipt reconciler retry: {error_name(exc)}")
+
     maintenance_task = asyncio.create_task(maintenance())
+    reconcile_task = asyncio.create_task(reconciler())
     observation_task = asyncio.create_task(server_obj.observe()) if OBSERVATIONS_ENABLED else None
     await stop
     server.close()
     if http_server is not None:
         http_server.close()
     maintenance_task.cancel()
+    reconcile_task.cancel()
     await server_obj.drain()
     if observation_task is not None:
         # Accepted handler completions are already in the durable outbox.
@@ -1207,7 +1416,7 @@ async def main() -> int:
     await server.wait_closed()
     if http_server is not None:
         await http_server.wait_closed()
-    await asyncio.gather(maintenance_task, return_exceptions=True)
+    await asyncio.gather(maintenance_task, reconcile_task, return_exceptions=True)
     log("shutting down")
     return 0
 
