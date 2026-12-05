@@ -133,3 +133,11 @@ source_spec: `spec-2-1-staging-bucket-and-ref-reads.md`
 severity: medium
 reason: Pipeline._materialize builds a list of Material(bytes) for every file before _write (pipeline.py L493-509, L397-402); this predates story 2.1, but refs now let a command carry far more than 512 KiB. 2000 files at the schema's per-file maximum is unbounded. Matters for epic 3 video; settle it with a cumulative materialized-bytes cap or streaming writes when the heavy lane lands.
 status: open
+
+### DW-18: The share link lint misses some internal links: multi-label hosts (a.b.delo.sh), non-UTF-8 text, text types outside SHARE_LINT_EXT (.xml, .csv, .yaml, .map, .webmanifest, .ipynb) and files over 5 MB.
+origin: spec-deferred 95c5ca65f81c
+location: services/artifact-service/artifact_service/policy.py:48 (INTERNAL_LINK, SHARE_LINT_EXT, LINT_SIZE_LIMIT); skillex artifacts/scripts/publish.py INTERNAL_LINK
+source_spec: `spec-2-3-share-through-the-service.md`
+severity: medium
+reason: Verified on the regex: at `b` the lookbehind (?<![\w.-]) fails after a dot, and from `a` the run [\w-]+ cannot cross `.b`, so a.b.delo.sh has no hit. The regex, extension list and 5 MB limit are publish.py's legacy lint, copied by design (spec Always: parity-tested; matrix row "Lint scope": legacy parity), so the gap predates this story and lives in both copies. Fixing it changes both copies and the parity test together.
+status: open

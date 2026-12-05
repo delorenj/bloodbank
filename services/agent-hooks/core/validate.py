@@ -934,6 +934,8 @@ _CREATE_DEFERRED_ARTIFACT_KEYS = {"video": "3.1", "items": "3.1"}
 _CREATE_DEFERRED_REPLY_KEYS = {"url_changed": "3.1"}
 _CREATE_DEFERRED_KINDS = {"video": "3.1", "gallery": "3.1"}
 _CREATE_DEFERRED_AUDIENCES = {"private": "5.1"}
+# External is page/file/folder (AD-4): a fixed set, so it outlives the 3.1 deferral above.
+_CREATE_EXTERNAL_REFUSED_KINDS = frozenset({"video", "gallery"})
 _CREATE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _CREATE_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CREATE_SHARE_TOKEN_RE = re.compile(r"[0-9a-f]{16,64}")
@@ -1152,6 +1154,13 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
             raise ContractViolation(f"project artifact.create data.artifact.{key} is required")
     name = artifact["name"]
     _published_str(name, "data.artifact.name", lo=1, hi=200, pattern=_CREATE_NAME_RE)
+    # AD-4: external is page/file/folder. Checked by kind so it still holds once epic 3 adds the
+    # video kinds (a video file inside a shared folder is a plain file, as on the legacy --raw path).
+    if artifact["audience"] == "external" and _create_member(artifact["kind"], _CREATE_EXTERNAL_REFUSED_KINDS):
+        raise ContractViolation(
+            f"project artifact.create refuses external video: data.artifact.kind {artifact['kind']!r} "
+            "cannot have audience 'external' (an external artifact is a page, file or folder)"
+        )
     if _create_member(artifact["kind"], _CREATE_DEFERRED_KINDS):
         raise _create_deferred(
             f"data.artifact.kind {artifact['kind']!r}", _CREATE_DEFERRED_KINDS[artifact["kind"]]

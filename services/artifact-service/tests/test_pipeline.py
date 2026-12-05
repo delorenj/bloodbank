@@ -522,6 +522,19 @@ def test_prune_removes_stale_objects_only_under_the_prefix(r):
     )
 
 
+def test_share_prune_removes_stale_objects_only_under_the_token_and_name(r):
+    token, other = "0123456789abcdef" * 2, "fedcba9876543210" * 2
+    r.store.seed("minio-share", f"{token}/shared/stale.txt")
+    r.store.seed("minio-share", f"{token}/shared-2/keep.txt")
+    r.store.seed("minio-share", f"{other}/shared/keep.txt")
+    env = make_command(files={"index.html": "<p>v2</p>\n"}, share=True, token=token, name="shared")
+    assert r.deliver(env)[0].state == "published"
+    assert r.store.keys("minio-share") == sorted(
+        manifest_keys(env) + [f"{token}/shared-2/keep.txt", f"{other}/shared/keep.txt"]
+    )
+    assert f"{token}/shared/stale.txt" not in r.store.keys("minio-share")
+
+
 def test_fact_is_capped_at_255_files_entry_first(r):
     files = {f"f{i:03d}.txt": f"file {i}\n" for i in range(300)}
     files["zz-entry.html"] = "<p>entry</p>\n"

@@ -8,13 +8,18 @@ key-material rule.
 
 The policy is a rule list every producer passes through: a rule is a callable
 ``(view, material) -> Refusal | None`` and ``ContentPolicy`` runs them in order. Story 2.3 adds
-the share ``internal_link`` lint by appending one rule to ``DEFAULT_RULES``.
+the share ``internal_link`` lint by appending one rule to ``DEFAULT_RULES``: an outsider-facing
+artifact (host ``minio-share``) may not point back into private surfaces. The lint reads text-like
+files of at most 5 MB, and it never runs for an internal artifact. Its hits are links, never the share
+token, so the refusal message is safe to carry in the reply.
 
-Messages carry the relative path only, never a byte of content.
+Credential-file and key-material messages carry the relative path only. ``internal_link`` messages carry the
+path plus the regex-matched link substrings (never any other content, never the share token).
 """
 from __future__ import annotations
 
 import re
+from pathlib import PurePosixPath
 from typing import Callable, Sequence
 
 from .contract import CommandView
@@ -25,9 +30,13 @@ __all__ = [
     "KEY_MATERIAL",
     "KEY_SCAN_LIMIT",
     "REFUSE_FILES",
+    "INTERNAL_LINK",
+    "LINT_SIZE_LIMIT",
+    "SHARE_LINT_EXT",
     "ContentPolicy",
     "Rule",
     "credential_file",
+    "internal_link",
     "key_material",
 ]
 
@@ -35,6 +44,13 @@ __all__ = [
 REFUSE_FILES = re.compile(r"(^\.env($|\.)|\.pem$|\.key$|^id_(rsa|ed25519|ecdsa)|^credentials|\.s3cfg$|\.pgpass$)")
 KEY_MATERIAL = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 KEY_SCAN_LIMIT = 5_000_000
+# Links an outsider-facing page must not carry (identical to publish.py's legacy copy, parity-tested).
+INTERNAL_LINK = re.compile(
+    r"(s3\.delo\.sh/(?!share/)[\w.-]+|(?<![\w.-])(?!s3\.|v\.)[\w-]+\.delo\.sh|192\.168\.\d+\.\d+|"
+    r"\b10\.\d+\.\d+\.\d+\b|(?<![\w-])[\w-]+\.ts\.net|op://|localhost:\d+|127\.0\.0\.1)", re.I)
+SHARE_LINT_EXT = {".html", ".htm", ".js", ".mjs", ".css", ".json", ".md", ".txt", ".svg"}
+LINT_SIZE_LIMIT = 5_000_000  # a file over this is not linted (legacy parity: ``> 5_000_000`` skips)
+MAX_HITS = 12
 
 Rule = Callable[[CommandView, Material], "Refusal | None"]
 
@@ -54,7 +70,28 @@ def key_material(view: CommandView, item: Material) -> Refusal | None:
     return None
 
 
-DEFAULT_RULES: tuple[Rule, ...] = (credential_file, key_material)
+def internal_link(view: CommandView, item: Material) -> Refusal | None:
+    """Refuse a shared (``minio-share``) text file that links back into a private surface, unless
+    the hit contains one of the command's ``options.allow_link`` substrings."""
+    if view.host != "minio-share":
+        return None
+    path = item.file.path
+    if PurePosixPath(path).suffix.lower() not in SHARE_LINT_EXT or len(item.data) > LINT_SIZE_LIMIT:
+        return None
+    text = item.data.decode("utf-8", errors="replace")
+    hits = {m.group(0) for m in INTERNAL_LINK.finditer(text)
+            if not any(allowed.lower() in m.group(0).lower() for allowed in view.allow_link)}
+    if not hits:
+        return None
+    listed = "; ".join(sorted(f"{path}: {hit}" for hit in hits)[:MAX_HITS])
+    return Refusal(
+        "internal_link",
+        f"refusing to share {path}: internal links/addresses found (remove them, or pass "
+        f"--allow-link SUBSTRING for a deliberate one): {listed}",
+    )
+
+
+DEFAULT_RULES: tuple[Rule, ...] = (credential_file, key_material, internal_link)
 
 
 class ContentPolicy:

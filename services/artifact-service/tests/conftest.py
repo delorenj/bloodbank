@@ -316,6 +316,7 @@ def make_command(
     media_types: dict | None = None,
     url_date: str = "2026-12-04",
     slug: str = "bloodbank",
+    allow_link: tuple | list = (),
 ) -> dict:
     """A valid artifact.create command. ``files`` maps path -> str | bytes; paths in ``refs``
     are sent as claim-check refs (the test stages the blob), the rest inline."""
@@ -358,7 +359,7 @@ def make_command(
     art["files"] = entries
     art["entry"] = entry or ("index.html" if "index.html" in (files or DEFAULT_FILES) else entries[0]["path"])
     art["manifest_sha256"] = project_artifact_manifest_sha256(entries)
-    data["options"] = {"index": index, "allow_link": []}
+    data["options"] = {"index": index, "allow_link": list(allow_link)}
     data["origin"]["requested_at"] = requested_at
     env["idempotency_key"] = project_artifact_create_idempotency_key(data)
     return env

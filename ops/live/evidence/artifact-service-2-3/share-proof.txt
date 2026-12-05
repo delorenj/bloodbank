@@ -1,0 +1,144 @@
+share proof tag=share-20261204201214 unit=bloodbank-artifact-service project=bloodbank
+A: share-20261204201214-folder --share
+  receipt {"command_id": "411e7778-2641-4e52-a786-ad2413bb0700", "entry_url": "https://s3.delo.sh/share/<token:4748..>/share-20261204201214-folder/index.html", "event_ids": ["e4f9f033-f325-5c61-890c-0708f42a977b"], "files": 3, "idempotency_key": "e4f9f033-f325-5c61-890c-0708f42a977b", "share": true, "state": "published", "verified": 3}
+ok   A: exit 0
+ok   A: state published
+ok   A: receipt is a share receipt
+ok   A: token minted by the client
+ok   A: URL is the share URL, last on stdout
+ok   A: exactly 1 reply for the command_id
+ok   A: reply carries share_token_sha256
+ok   A: reply has no entry_url
+ok   A: reply host minio-share
+ok   A: exactly 1 fact for the command_id
+  GET share/<token:4748..>/share-20261204201214-folder/index.html status=200 sha256=2b8483d0b194cfac7af90f0b12239c318bef41806ee8e8ad51f3f63a789484da
+ok   A index.html: anonymous GET 200
+ok   A index.html: sha256 equals local (2b8483d0b194)
+  GET share/<token:4748..>/share-20261204201214-folder/assets/style.css status=200 sha256=ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78
+ok   A assets/style.css: anonymous GET 200
+ok   A assets/style.css: sha256 equals local (ba789a2cc83d)
+  GET share/<token:4748..>/share-20261204201214-folder/assets/logo.png status=200 sha256=1a368424d311dc0232f42a1b5e56c151bd00b08dfc56667aaf66e23bb56d6333
+ok   A assets/logo.png: anonymous GET 200
+ok   A assets/logo.png: sha256 equals local (1a368424d311)
+B: share-20261204201214-folder --share-token <token:4748..>
+  receipt {"command_id": "cea01c6d-912a-49f3-917a-c213775db882", "entry_url": "https://s3.delo.sh/share/<token:4748..>/share-20261204201214-folder/index.html", "event_ids": ["e4f9f033-f325-5c61-890c-0708f42a977b"], "files": 3, "idempotency_key": "e4f9f033-f325-5c61-890c-0708f42a977b", "share": true, "state": "duplicate", "verified": 3}
+ok   B: exit 0
+ok   B: state duplicate
+ok   B: receipt is a share receipt
+ok   B: token is the one given
+ok   B: URL is the share URL, last on stdout
+ok   B: exactly 1 reply for the command_id
+ok   B: reply carries share_token_sha256
+ok   B: reply has no entry_url
+ok   B: reply host minio-share
+ok   B: no fact for the command_id
+  GET share/<token:4748..>/share-20261204201214-folder/index.html status=200 sha256=2b8483d0b194cfac7af90f0b12239c318bef41806ee8e8ad51f3f63a789484da
+ok   B index.html: anonymous GET 200
+ok   B index.html: sha256 equals local (2b8483d0b194)
+  GET share/<token:4748..>/share-20261204201214-folder/assets/style.css status=200 sha256=ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78
+ok   B assets/style.css: anonymous GET 200
+ok   B assets/style.css: sha256 equals local (ba789a2cc83d)
+  GET share/<token:4748..>/share-20261204201214-folder/assets/logo.png status=200 sha256=1a368424d311dc0232f42a1b5e56c151bd00b08dfc56667aaf66e23bb56d6333
+ok   B assets/logo.png: anonymous GET 200
+ok   B assets/logo.png: sha256 equals local (1a368424d311)
+ok   B: same idempotency key
+ok   B: same URL
+ok   B: a new command_id
+C: share-20261204201214-folder --share
+  receipt {"command_id": "30e15e7a-238f-40d1-b811-84e49e593270", "entry_url": "https://s3.delo.sh/share/<token:9503..>/share-20261204201214-folder/index.html", "event_ids": ["43cc2dee-0bd7-5782-bb07-8f2b6630e0e8"], "files": 3, "idempotency_key": "43cc2dee-0bd7-5782-bb07-8f2b6630e0e8", "share": true, "state": "published", "verified": 3}
+ok   C: exit 0
+ok   C: state published
+ok   C: receipt is a share receipt
+ok   C: token minted by the client
+ok   C: URL is the share URL, last on stdout
+ok   C: exactly 1 reply for the command_id
+ok   C: reply carries share_token_sha256
+ok   C: reply has no entry_url
+ok   C: reply host minio-share
+ok   C: exactly 1 fact for the command_id
+  GET share/<token:9503..>/share-20261204201214-folder/index.html status=200 sha256=2b8483d0b194cfac7af90f0b12239c318bef41806ee8e8ad51f3f63a789484da
+ok   C index.html: anonymous GET 200
+ok   C index.html: sha256 equals local (2b8483d0b194)
+  GET share/<token:9503..>/share-20261204201214-folder/assets/style.css status=200 sha256=ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78
+ok   C assets/style.css: anonymous GET 200
+ok   C assets/style.css: sha256 equals local (ba789a2cc83d)
+  GET share/<token:9503..>/share-20261204201214-folder/assets/logo.png status=200 sha256=1a368424d311dc0232f42a1b5e56c151bd00b08dfc56667aaf66e23bb56d6333
+ok   C assets/logo.png: anonymous GET 200
+ok   C assets/logo.png: sha256 equals local (1a368424d311)
+ok   C: a new token
+ok   C: a new idempotency key
+ok   C: a new artifact_id
+  GET share/<token:4748..>/share-20261204201214-folder/index.html status=200 sha256=2b8483d0b194cfac7af90f0b12239c318bef41806ee8e8ad51f3f63a789484da
+ok   C: share A is untouched index.html: anonymous GET 200
+ok   C: share A is untouched index.html: sha256 equals local (2b8483d0b194)
+  GET share/<token:4748..>/share-20261204201214-folder/assets/style.css status=200 sha256=ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78
+ok   C: share A is untouched assets/style.css: anonymous GET 200
+ok   C: share A is untouched assets/style.css: sha256 equals local (ba789a2cc83d)
+  GET share/<token:4748..>/share-20261204201214-folder/assets/logo.png status=200 sha256=1a368424d311dc0232f42a1b5e56c151bd00b08dfc56667aaf66e23bb56d6333
+ok   C: share A is untouched assets/logo.png: anonymous GET 200
+ok   C: share A is untouched assets/logo.png: sha256 equals local (1a368424d311)
+D: a page with an internal link
+  exit=1 stderr={"ok": false, "state": "rejected", "command_id": "a9c1035f-cead-4855-b5a8-0739aab5cf8c", "entry_url": "https://s3.delo.sh/share/<share-token>/share-20261204201214-link/index.html", "error": "internal_link: refusing to share index.html: internal links/addresses found (remove them, or pass --allow-link SUBSTRING for a deliberate one): index.html: grafana.delo.sh", "error_code": "internal_link", "retryable": false}
+ok   D: exit 1, nothing on stdout
+ok   D: rejected / internal_link
+ok   D: message names the path and the hit
+ok   D: stderr shows no token
+ok   D: nothing was written (the share URL is 404)
+ok   D: a .rejected record exists and holds <share-token>, never the token
+ok   D: the rejected reply carries no token
+ok   D: no fact
+D2: share-20261204201214-link --share-token <token:8445..> --allow-link grafana.delo.sh
+  receipt {"command_id": "0370bfd2-6b17-4795-8925-bd625c9f8575", "entry_url": "https://s3.delo.sh/share/<token:8445..>/share-20261204201214-link/index.html", "event_ids": ["6767fb63-6d33-5d31-bb25-57994d5ec4e5"], "files": 1, "idempotency_key": "6767fb63-6d33-5d31-bb25-57994d5ec4e5", "share": true, "state": "published", "verified": 1}
+ok   D2: exit 0
+ok   D2: state published
+ok   D2: receipt is a share receipt
+ok   D2: token is the one given
+ok   D2: URL is the share URL, last on stdout
+ok   D2: exactly 1 reply for the command_id
+ok   D2: reply carries share_token_sha256
+ok   D2: reply has no entry_url
+ok   D2: reply host minio-share
+ok   D2: exactly 1 fact for the command_id
+  GET share/<token:8445..>/share-20261204201214-link/index.html status=200 sha256=8fccab9207605a8bfa524dc89446b7cf6ccc02a44d18c6ee121c52dd9876ff74
+ok   D2 index.html: anonymous GET 200
+ok   D2 index.html: sha256 equals local (8fccab920760)
+E: the token is on no surface that must not hold it
+ok   E: the unit journal since the start has lines
+  sweep: replies=5 facts=3 sqlite=385848B (wal=135992B) journal=730B tokens=3
+ok   E <token:4748..>: not in any captured reply or fact
+ok   E <token:4748..>: not in any byte of the service sqlite file (+WAL/SHM)
+ok   E <token:4748..>: not in the unit journal
+ok   E <token:4748..>: not in any client spool file (entries are resolved; .rejected is redacted)
+ok   E <token:4748..>: not in any Candystore row
+ok   E <token:4748..>: its sha256 is in a reply and a fact
+ok   E <token:4748..>: its sha256 is in a Candystore fact row
+ok   E <token:9503..>: not in any captured reply or fact
+ok   E <token:9503..>: not in any byte of the service sqlite file (+WAL/SHM)
+ok   E <token:9503..>: not in the unit journal
+ok   E <token:9503..>: not in any client spool file (entries are resolved; .rejected is redacted)
+ok   E <token:9503..>: not in any Candystore row
+ok   E <token:9503..>: its sha256 is in a reply and a fact
+ok   E <token:9503..>: its sha256 is in a Candystore fact row
+ok   E <token:8445..>: not in any captured reply or fact
+ok   E <token:8445..>: not in any byte of the service sqlite file (+WAL/SHM)
+ok   E <token:8445..>: not in the unit journal
+ok   E <token:8445..>: not in any client spool file (entries are resolved; .rejected is redacted)
+ok   E <token:8445..>: not in any Candystore row
+ok   E <token:8445..>: its sha256 is in a reply and a fact
+ok   E <token:8445..>: its sha256 is in a Candystore fact row
+S: the artifact-service credential and the share bucket
+ok   S: put to share is allowed
+ok   S: list in share is allowed
+ok   S: the probe is anonymously readable (GetObject)
+ok   S: delete in share is allowed
+ok   S: put to artifact-staging stays denied
+  attached policies: ['artifact-service-projects-rw', 'artifact-service-share-rw', 'artifact-service-staging-ro']
+ok   S: exactly the three committed policies are attached
+ok   S: policy artifact-service-projects-rw equals the committed file (action order aside)
+ok   S: policy artifact-service-staging-ro equals the committed file (action order aside)
+ok   S: policy artifact-service-share-rw equals the committed file (action order aside)
+ok   S: the anonymous policy on share is unchanged (GetObject only)
+ok   S: anonymous bucket list is refused
+ok   S: anonymous PUT is refused
+
+114/114 checks ok

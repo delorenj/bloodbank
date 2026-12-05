@@ -18,7 +18,7 @@ It builds contract-valid commands (assert_contract + validate_envelope), publish
 After each send it checks the reply state, the anonymous GET (sha256, Content-Type, Cache-Control,
 no BOM), the fact (id == idempotency_key; producer, service, basis, causationid; present in
 Candystore). With ARTIFACT_SERVICE_S3_ACCESS_KEY / _SECRET_KEY in the env (op run supplies them)
-it also proves the credential's scope: a put to `share` is denied, and the access key differs from
+it also proves the credential's scope: a put to `artifact-staging` is denied (`share` joined the grant in story 2.3), and the access key differs from
 the `delo` mc alias. It prints ids, states and digests only: never a secret or a body.
 
 Needs nats-py, jsonschema and (for the scope check) boto3: the mise python has all three.
@@ -242,17 +242,17 @@ class Proof:
         client = make_client(os.environ)
         key = f"{SLUG}/store-proof-scope/{uuid.uuid4().hex}.txt"
         try:
-            client.put_object(Bucket="share", Key=key, Body=b"scope probe", ContentType="text/plain")
+            client.put_object(Bucket="artifact-staging", Key=key, Body=b"scope probe", ContentType="text/plain")
         except Exception as exc:  # botocore ClientError: the grant must refuse it
             code = ((getattr(exc, "response", None) or {}).get("Error") or {}).get("Code", type(exc).__name__)
-            print(f"  put to share refused: {code}")
-            self.check("put to share is denied", code in {"AccessDenied", "403"})
+            print(f"  put to artifact-staging refused: {code}")
+            self.check("put to artifact-staging is denied", code in {"AccessDenied", "403"})
         else:
             try:
-                client.delete_object(Bucket="share", Key=key)
+                client.delete_object(Bucket="artifact-staging", Key=key)
             except Exception:
                 pass
-            self.check("put to share is denied", False)
+            self.check("put to artifact-staging is denied", False)
 
     async def run(self) -> int:
         name = self.args.name

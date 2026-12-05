@@ -13,8 +13,8 @@ writes a metrics textfile. `run` materializes each command, refuses credential-n
 private-key material (`rejected`, nothing written), writes inline artifacts to the `projects`
 bucket through an S3 adapter, verifies each object with an anonymous https GET (sha256), prunes
 stale keys after verify, rewrites the day and project hub pages (when `options.index` is true) and
-answers the command with `indexes`. The in-memory fake stays behind `--fake-storage`. Share is
-refused (`host_unavailable`) until 2.3. Behind the opt-in `ARTIFACTS_VIA_SERVICE=1`, `publish.py` sends the command
+answers the command with `indexes`. The in-memory fake stays behind `--fake-storage`. Share
+(audience `external`, host `minio-share`, bucket `share`) is served since 2.3: see "Share" below. Behind the opt-in `ARTIFACTS_VIA_SERVICE=1`, `publish.py` sends the command
 through this service (story 1.6); the hourly parity reconciler has a `command` leg for the whole command door.
 
 ## Layout
@@ -109,7 +109,7 @@ fact is not in Candystore), `command-outbox:<event_id>` (fact never published), 
 Earlier proofs, with the runtime started by hand under `op run`. Live store proof:
 `op run --no-masking --env-file ops/systemd/artifact-service/artifact-service.env.op -- python3 ops/live/artifact-service-store-proof.py`
 (A, A2 with fewer files, late resend B; anonymous GET checks; fact in Candystore; scope: a put to
-`share` is denied). Policy + hubs proof (runtime up under `op run`): `op run --no-masking --env-file ops/systemd/artifact-service/artifact-service.env.op -- python3 ops/live/artifact-service-policy-hubs-proof.py`
+`artifact-staging` is denied; `share` joined the grant in 2.3). Policy + hubs proof (runtime up under `op run`): `op run --no-masking --env-file ops/systemd/artifact-service/artifact-service.env.op -- python3 ops/live/artifact-service-policy-hubs-proof.py`
 (a published page with `indexes`; anonymous hub bytes equal the legacy `build_indexes` render; a `.env` and a key-material
 command are `rejected` and their URLs are 404). Bus-only probe: `python3 ops/live/artifact-service-command-probe.py`;
 stream size: `python3 ops/live/command-stream-report.py`. Both need nats-py (the mise python has it).
@@ -117,9 +117,28 @@ Evidence: `ops/live/evidence/artifact-service-1-3/`, `artifact-service-1-4/` (be
 
 A verify mismatch, a 404, a 5xx or a network error is transient: the pipeline naks with backoff and
 delivery 20 answers `failed` with a dead letter. A host with no bucket entry is `rejected`
-(`host_unavailable`). A credential-named file or private-key material is `rejected` (`credential_file` / `key_material`)
+(`host_unavailable`; none is unmapped now that `minio-share` is served). A credential-named file or private-key material is `rejected` (`credential_file` / `key_material`)
 before any write. A hub error never fails the command: the reply simply has no `indexes`. The S3 client drops `Expect: 100-continue`, because behind Cloudflare a
 denied put otherwise hangs until the read timeout.
+
+## Share (story 2.3)
+
+`audience: external` maps to host `minio-share` and bucket `share`; objects land at `share/<token>/<name>/<path>`
+and are verified with an anonymous https GET like any other host. The service credential holds three policies:
+`artifact-service-projects-rw`, `artifact-service-staging-ro` and `artifact-service-share-rw` (list, put and delete
+on `share`; reads stay anonymous, and the `share` bucket policy itself stays GetObject-only with no listing). The
+token lives in exactly one envelope field, `command.data.artifact.share_token`; the reply, the fact, the ledger,
+the location row, dead-letter rows, metrics and the journal hold `share_token_sha256` or nothing. Same token and
+bytes is `duplicate`; the same bytes under a new token is a new artifact. A share has no hub pages.
+
+The content policy gains the `internal_link` rule: a shared (`minio-share`) text file (`.html .htm .js .mjs .css
+.json .md .txt .svg`, at most 5,000,000 bytes) that links into a private surface (`*.delo.sh` services, the
+`projects` bucket, 192.168.x.x and 10.x.x.x addresses, `*.ts.net` hosts, `op://`, localhost) is `rejected` with code `internal_link` and
+nothing written. A hit that contains one of the command's `options.allow_link` substrings is allowed. The regex and
+extension list equal the legacy `publish.py` copy (parity-tested). The validator refuses external video and
+gallery by kind. Live proof: `~/.local/share/mise/installs/python/3.14.4/bin/python3.14
+ops/live/artifact-service-share-proof.py` (evidence `ops/live/evidence/artifact-service-2-3/`, including the MinIO
+state saved before the grant).
 
 ## Claim check: staged refs (story 2.1)
 

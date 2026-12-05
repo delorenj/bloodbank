@@ -376,6 +376,20 @@ class NegativeCommand(Gates):
                 env = self.mutate(lambda e, kind=kind: e["data"]["artifact"].update(kind=kind))
                 self.both_fail(env, "3.1")
 
+    def test_external_video_and_gallery_refused(self):
+        """AD-4 (story 2.3): external is page/file/folder, so the refusal is explicit, by kind."""
+        for kind in ("video", "gallery"):
+            with self.subTest(kind=kind):
+                env = self.mutate(lambda e, kind=kind: e["data"]["artifact"].update(kind=kind), base=share_cmd)
+                self.contract_fails(env, "external video")
+                self.schema_fails(env)
+
+    def test_external_page_file_folder_still_accepted(self):
+        for kind in ("page", "file", "folder"):
+            with self.subTest(kind=kind):
+                assert_contract(self.mutate(lambda e, kind=kind: e["data"]["artifact"].update(kind=kind),
+                                            base=share_cmd))
+
     def test_video_and_items_fields_refused_until_story_3_1(self):
         for key, value in (("video", {"title": "t"}), ("items", [])):
             with self.subTest(key=key):

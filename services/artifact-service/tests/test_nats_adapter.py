@@ -503,9 +503,15 @@ def test_the_runtime_passes_policy_and_hubs_to_the_pipeline(nb, tmp_path, monkey
         published=published,
     )
     replies = [doc for subject, doc, _ in published if subject == runtime.REPLY_SUBJECT]
-    assert [r["data"]["state"] for r in replies] == ["published", "rejected"]
-    assert replies[0]["data"]["indexes"]["project_index_url"].endswith("/projects/bloodbank/index-0123456789abcdef.html")
-    assert replies[1]["data"]["error"]["code"] == "credential_file"
+    # The fast lane runs both commands at once, so replies arrive in either order: match by command.
+    by_command = {r["data"]["command_id"]: r["data"] for r in replies}
+    assert len(replies) == 2 and set(by_command) == {ok["command_id"], bad["command_id"]}
+    assert by_command[ok["command_id"]]["state"] == "published"
+    assert by_command[ok["command_id"]]["indexes"]["project_index_url"].endswith(
+        "/projects/bloodbank/index-0123456789abcdef.html"
+    )
+    assert by_command[bad["command_id"]]["state"] == "rejected"
+    assert by_command[bad["command_id"]]["error"]["code"] == "credential_file"
     keys = [k for (_, k) in rt._store._objects]
     assert not any(k.endswith(".env") for k in keys)
     assert 'state="rejected",kind="page",host="minio-projects"' in text

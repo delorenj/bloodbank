@@ -1,0 +1,6 @@
+{"accessKey": "artcraft", "policyName": "artcraft-full", "userStatus": "enabled"}
+{"accessKey": "artifact-service", "policyName": "artifact-service-projects-rw,artifact-service-staging-ro", "userStatus": "enabled"}
+{"accessKey": "damian", "policyName": "damian-upload", "userStatus": "enabled"}
+{"accessKey": "excalidraw", "policyName": "excalidraw-rw", "userStatus": "enabled"}
+{"accessKey": "mobile-deploy-hub", "policyName": "mobile-deploy-hub-builds", "userStatus": "enabled"}
+{"accessKey": "secret-store-backup", "policyName": "secret-store-backups-rw", "userStatus": "enabled"}

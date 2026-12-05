@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import subprocess
 import sys
 import urllib.error
@@ -227,7 +228,7 @@ def test_list_objects_follows_every_page_and_carries_last_modified():
     assert rows[0] == ("p/d/n/f00000.txt", T0) and rows[-1][1] == T0 + timedelta(seconds=2502)
     assert s3.calls.count("list") == 3
     with pytest.raises(Refusal):
-        S3Store(s3).list_objects("minio-share", "x/")
+        S3Store(s3).list_objects("r2-video", "x/")
 
 
 def test_list_stops_on_a_truncated_page_without_a_token():
@@ -275,20 +276,24 @@ def test_unknown_host_is_a_refusal_and_touches_nothing(op):
     store = S3Store(s3)
     with pytest.raises(Refusal) as info:
         if op == "put":
-            store.put("minio-share", "tok/n/index.html", b"x", "text/html")
+            store.put("r2-video", "tok/n/index.html", b"x", "text/html")
         elif op == "list":
-            store.list_keys("minio-share", "tok/n/")
+            store.list_keys("r2-video", "tok/n/")
         else:
-            store.delete("minio-share", "tok/n/index.html")
+            store.delete("r2-video", "tok/n/index.html")
     assert info.value.code == "host_unavailable"
     assert s3.calls == []
 
 
-def test_a_new_host_is_one_map_entry():
-    assert BUCKETS == {"minio-projects": "projects"}
+def test_share_is_served_as_one_map_entry():
+    assert BUCKETS == {"minio-projects": "projects", "minio-share": "share"}
     s3 = FakeS3()
-    S3Store(s3, {**BUCKETS, "minio-share": "share"}).put("minio-share", "t/n/i.html", b"x", "text/html")
+    store = S3Store(s3)
+    store.put("minio-share", "t/n/i.html", b"x", "text/html")
     assert ("share", "t/n/i.html") in s3.objects
+    assert store.list_keys("minio-share", "t/n/") == ["t/n/i.html"]
+    store.delete("minio-share", "t/n/i.html")
+    assert not s3.objects
 
 
 # ---------------------------------------------------------------- make_client
@@ -468,6 +473,7 @@ def test_late_resend_is_superseded_and_objects_are_unchanged(s3rig):
 
 
 def test_unmapped_host_is_rejected_and_nothing_is_written(s3rig):
+    s3rig.pipeline.ports.store = S3Store(s3rig.s3, {"minio-projects": "projects"})  # share not granted
     env = make_command(share=True)
     outcome, delivery = s3rig.deliver(env)
     assert outcome.state == "rejected" and outcome.code == "host_unavailable"
@@ -475,6 +481,66 @@ def test_unmapped_host_is_rejected_and_nothing_is_written(s3rig):
     assert s3rig.s3.objects == {} and s3rig.s3.calls == []
     assert s3rig.opener.requests == []
     assert_wire_valid(s3rig.bus)
+
+
+# ---------------------------------------------------------------- share (story 2.3)
+
+TOKEN = "0123456789abcdef" * 2  # a test constant, not a credential
+OTHER = "fedcba9876543210" * 2
+SHARE_FILES = {"index.html": "<!doctype html><title>Shared</title><p>naïve</p>\n", "assets/a.css": "p{}\n"}
+
+
+def share_keys(rig):
+    return sorted(k for (b, k) in rig.s3.objects if b == "share")
+
+
+def test_share_is_written_to_the_share_bucket_and_verified_anonymously(s3rig, tmp_path, caplog):
+    import logging
+
+    from artifact_service.policy import ContentPolicy
+
+    s3rig.pipeline.ports.policy = ContentPolicy()
+    caplog.set_level(logging.DEBUG)
+    env = make_command(files=SHARE_FILES, share=True, token=TOKEN, name="shared", allow_link=["grafana.delo.sh"])
+    outcome, delivery = s3rig.deliver(env)
+    assert outcome.state == "published" and delivery.acked == 1
+    assert share_keys(s3rig) == [f"{TOKEN}/shared/assets/a.css", f"{TOKEN}/shared/index.html"]
+    assert s3rig.keys() == []  # nothing under projects, no hub pages
+    gets = [r.full_url for r in s3rig.opener.requests]
+    assert gets and all(u.startswith(f"{PUBLIC}/share/{TOKEN}/shared/") for u in gets)
+    sha = hashlib.sha256(TOKEN.encode()).hexdigest()
+    reply = s3rig.bus.reply_docs()[-1]
+    assert reply["data"]["artifact"]["share_token_sha256"] == sha and "entry_url" not in reply["data"]["artifact"]
+    # same token + same bytes (a new command id) is a duplicate; the objects are untouched
+    before = dict(s3rig.s3.objects)
+    again, _ = s3rig.deliver(make_command(files=SHARE_FILES, share=True, token=TOKEN, name="shared",
+                                          allow_link=["grafana.delo.sh"]))
+    assert again.state == "duplicate" and s3rig.s3.objects == before
+    # a new token is a new artifact at a new prefix; the old share is untouched
+    other, _ = s3rig.deliver(make_command(files=SHARE_FILES, share=True, token=OTHER, name="shared"))
+    assert other.state == "published"
+    assert len(share_keys(s3rig)) == 4
+    assert set(before) <= set(s3rig.s3.objects)
+    docs = s3rig.bus.reply_docs()
+    assert docs[-1]["data"]["artifact"]["artifact_id"] != docs[0]["data"]["artifact"]["artifact_id"]
+    # the token is in no reply, no fact, no sqlite byte (db, wal, shm) and no log record
+    s3rig.ledger.close()
+    wire = "".join(p.decode() for p, _ in s3rig.bus.replies) + json.dumps(s3rig.bus.fact_docs())
+    disk = b"".join(f.read_bytes() for f in (tmp_path / "state").iterdir() if f.is_file())
+    logs = "\n".join(r.getMessage() for r in caplog.records)
+    for secret in (TOKEN, OTHER):
+        assert secret not in wire and secret.encode() not in disk and secret not in logs
+    assert_wire_valid(s3rig.bus)
+
+
+def test_an_internal_link_in_a_share_writes_nothing_through_s3(s3rig):
+    from artifact_service.policy import ContentPolicy
+
+    s3rig.pipeline.ports.policy = ContentPolicy()
+    env = make_command(files={"index.html": "<a href='http://192.168.1.5/'>x</a>\n"}, share=True, token=TOKEN)
+    outcome, _ = s3rig.deliver(env)
+    assert outcome.state == "rejected" and outcome.code == "internal_link"
+    assert s3rig.s3.objects == {} and s3rig.s3.calls == [] and s3rig.opener.requests == []
 
 
 # ---------------------------------------------------------------- misc

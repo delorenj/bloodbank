@@ -98,5 +98,12 @@ def test_the_request_is_anonymous_and_uncached():
 def test_an_unmapped_host_is_a_refusal_and_sends_nothing():
     rec = Recorder(Resp(b"x"))
     with pytest.raises(Refusal) as info:
-        HttpsVerifier(BASE, opener=rec).sha256("minio-share", "tok/n/index.html")
+        HttpsVerifier(BASE, opener=rec).sha256("r2-video", "tok/n/index.html")
     assert info.value.code == "host_unavailable" and rec.requests == []
+
+
+def test_share_url_is_the_share_bucket_with_the_token_path():
+    rec = Recorder(Resp(b"x"))
+    HttpsVerifier(BASE, opener=rec).sha256("minio-share", "0123456789abcdef0123456789abcdef/n/a b.html")
+    (request,) = rec.requests
+    assert request.full_url == f"{BASE}/share/0123456789abcdef0123456789abcdef/n/a%20b.html"

@@ -39,8 +39,10 @@ DEFAULT_ENDPOINT = "https://s3.delo.sh"
 # Same value as publish.py's CACHE_CONTROL: no-transform stops Cloudflare rewriting HTML.
 CACHE_CONTROL = "no-cache, no-transform"
 
-# Host -> bucket. Share joins in story 2.3 as one entry here plus a grant on the credential.
-BUCKETS: dict[str, str] = {"minio-projects": "projects"}
+# Host -> bucket. A host is served only when its bucket is here AND the credential is granted on it
+# (``artifact-service-projects-rw``, ``artifact-service-share-rw``; the ``share`` bucket stays anonymous
+# GetObject-only, no list). A missing share key is an anonymous 404, so HttpsVerifier reuses this map.
+BUCKETS: dict[str, str] = {"minio-projects": "projects", "minio-share": "share"}
 
 # The private claim-check bucket (story 2.1): producers stage a blob at ``sha256/<hex>`` and send
 # a ``ref``. Unversioned, ILM expiry 10 days; the service only reads it and never deletes.

@@ -1,0 +1,12 @@
+{"status":"success","policy":"artifact-service-projects-rw","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"artifact-service-staging-ro","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"mobile-deploy-hub-builds","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"readwrite","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"secret-store-backups-rw","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"consoleAdmin","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"damian-upload","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"diagnostics","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"excalidraw-rw","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"readonly","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"writeonly","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
+{"status":"success","policy":"artcraft-full","policyInfo":{"PolicyName":"","Policy":null},"isGroup":false}
