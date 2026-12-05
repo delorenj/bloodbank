@@ -150,7 +150,7 @@ ALL_INPUTS = ("created", "published")
 MAX_DELIVER = 10  # consumer max_deliver for both durables; the last published delivery records a retry-exhausted hold
 # Above this a fact is a pointer note only (story 4.2), never fetched.
 MAX_FETCH_BYTES_TOTAL = 64 * 1024 * 1024
-_MAX_SEGMENT_CHARS = 200  # room for a -<sha8> sibling inside a 255-byte name limit
+_MAX_SEGMENT_BYTES = 200  # UTF-8 bytes: room for a -<sha8> sibling inside a 255-BYTE filesystem name limit
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS projections (
@@ -704,7 +704,12 @@ class ProjectorState:
         with self._db:
             self._db.execute(
                 "INSERT INTO holds (hold_id, kind, reason, event_id, envelope_json, held_at) "
-                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (hold_id) DO NOTHING",
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (hold_id) DO UPDATE SET "
+                # A fact that cycles back to a hold kind it was superseded out of
+                # must re-open that hold; DO NOTHING would leave every hold of the
+                # fact resolved and the fact silently unprojected.
+                "resolution = NULL, reason = excluded.reason, held_at = excluded.held_at "
+                "WHERE holds.resolution IS NOT NULL",
                 (hold_id, kind, reason, event_id, json.dumps(envelope, ensure_ascii=False), _now()),
             )
         return hold_id
@@ -940,8 +945,8 @@ class Projector:
     @staticmethod
     def _unsafe_segment(segment: str) -> bool:
         """The published safe-segment rule (NOT _SAFE_NAME_RE, which is the created
-        input's title rule): unsafe is empty, `.`/`..`, hidden (leading `.`), too
-        long, containing `/`, a backslash, or any control/format/surrogate/
+        input's title rule): unsafe is empty, `.`/`..`, hidden (leading `.`), over
+        200 UTF-8 bytes (filesystems cap names in bytes, not characters), containing `/`, a backslash, or any control/format/surrogate/
         private/unassigned character (unicodedata category C*, so `\\n` and
         `\\x00` never slip through). `_static`, `_next`, spaces and non-ASCII
         letters are fine: artifact-service publishes them."""
@@ -949,7 +954,7 @@ class Projector:
             not segment
             or segment in (".", "..")
             or segment.startswith(".")
-            or len(segment) > _MAX_SEGMENT_CHARS
+            or len(segment.encode("utf-8", "surrogatepass")) > _MAX_SEGMENT_BYTES
             or "/" in segment
             or "\\" in segment
             or any(unicodedata.category(ch).startswith("C") for ch in segment)

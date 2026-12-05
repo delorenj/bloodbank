@@ -429,9 +429,10 @@ class HoldTests(PublishedBase):
     def test_unsafe_segment_rule_directly(self):
         # `..` and NUL are already refused by the contract validator; the rule must not depend on that.
         for bad in ("", ".", "..", ".x", "a\nb", "a\x00b", "a\tb", "a\x7fb", "a\\b", "a/b", "x\n", "x" * 201,
-                    "a\u200bb", "a\ud800b"):
+                    "a\u200bb", "a\ud800b", "\u65e5" * 67, "\u00e9" * 101):
             self.assertTrue(pm.Projector._unsafe_segment(bad), repr(bad))
-        for good in ("index.html", "_static", "_next", "a b", "caf\u00e9", "\u65e5\u672c", "x" * 200, "~tmp", "a-b_c.d"):
+        for good in ("index.html", "_static", "_next", "a b", "caf\u00e9", "\u65e5\u672c", "x" * 200, "~tmp", "a-b_c.d",
+                     "\u65e5" * 66, "\u00e9" * 100):
             self.assertFalse(pm.Projector._unsafe_segment(good), repr(good))
 
     def test_safe_segment_rule_accepts_what_the_service_publishes(self):
@@ -480,6 +481,32 @@ class HoldTests(PublishedBase):
         [again] = list(proj.reproject_iter("newproj", {}))
         self.assertEqual(again["kind"], "deadletter")
         self.assertEqual([h["kind"] for h in proj.state.holds()], ["unsafe-path"])
+
+    def test_a_fact_cycling_back_to_a_superseded_hold_kind_reopens_it(self):
+        # fetch-mismatch -> missing-target -> fetch-mismatch: the first hold was
+        # superseded (resolved); landing in it again must re-open it, or every
+        # hold of the fact ends resolved and the fact is silently lost.
+        fact = make_fact(PAGE, slug="newproj")
+        fetcher = FakeFetcher(fact, {**PAGE, "index.html": b"wrong"})
+        target = self.vault / "Projects" / "NewProj"
+        target.mkdir(parents=True)
+        proj = self.projector(fetcher, mapping={"bloodbank": "Projects/Bloodbank", "newproj": "Projects/NewProj"})
+        self.assertEqual(proj.handle(fact)["hold_kind"], "fetch-mismatch")
+        [mismatch_id] = [h["hold_id"] for h in proj.state.holds()]
+        fetcher.put(fact, "index.html", PAGE["index.html"])
+        target.rmdir()
+        second = proj.handle(proj.state.hold_envelope(mismatch_id))
+        self.assertEqual(second["hold_kind"], "missing-target")
+        proj.settle_hold(mismatch_id, second, {})
+        self.assertEqual([h["kind"] for h in proj.state.holds()], ["missing-target"])
+        fetcher.put(fact, "index.html", b"wrong")
+        target.mkdir()
+        [third] = list(proj.reproject_iter("newproj", {}))
+        self.assertEqual(third["hold_kind"], "fetch-mismatch")
+        unresolved = proj.state.holds()
+        self.assertEqual([h["kind"] for h in unresolved], ["fetch-mismatch"])
+        self.assertEqual(unresolved[0]["hold_id"], mismatch_id)  # the same hold, re-opened
+        self.assertEqual(proj.state.held_slugs(), {})
 
     def test_the_same_hold_kind_again_is_not_superseded(self):
         fact = make_fact(PAGE, slug="newproj")
