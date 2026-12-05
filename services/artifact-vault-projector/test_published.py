@@ -83,6 +83,8 @@ def make_fact(
     else:
         art.pop("url_date", None)
         art.pop("entry_url", None)
+        if host == "r2-video":
+            art["entry_url"] = f"https://v.delo.sh/7e2c4f9a0b1d3856/{name}"
     if host == "minio-share":
         art["share_token_sha256"] = share_token_sha256 or sha(b"token")
     data["origin"]["published_at"] = published_at
@@ -522,31 +524,414 @@ class HoldTests(PublishedBase):
         self.assertEqual(result["kind"], "ignored")
 
 
-class PointerOnlyTests(PublishedBase):
-    def _deferred(self, fact):
+NOTE_DATE_DIR = ("Projects", "Bloodbank")
+
+
+class PointerNoteTests(PublishedBase):
+    """Story 4.2: every accepted published fact gets a `<name>.md` note."""
+
+    def note_dir(self, date="2026-12-04") -> Path:
+        return self.vault.joinpath(*NOTE_DATE_DIR, date)
+
+    def _pointer_only(self, fact, *, date="2026-12-04", name=None):
         fetcher = FakeFetcher()
         proj = self.projector(fetcher)
         result = proj.handle(fact)
-        self.assertEqual(result["kind"], "deferred", result)
-        self.assertEqual(fetcher.calls, [])
+        self.assertEqual(result["kind"], "projected", result)
+        self.assertEqual(fetcher.calls, [])  # never fetched
+        name = name or fact["data"]["artifact"]["name"]
+        note = self.note_dir(date) / f"{name}.md"
+        self.assertEqual(self.tree(), [str(note.relative_to(self.vault))])  # the note and nothing else
+        [row] = self.rows(proj)
+        self.assertEqual(row["event_id"], fact["id"])
+        self.assertEqual(row["vault_path"], str(note))
+        self.assertEqual(proj.state.counts(), {"bloodbank": 1})
+        self.assertEqual(proj.state.holds(), [])
+        return proj, note, note.read_text()
+
+    def test_video_note_has_title_kind_host_date_and_the_public_link(self):
+        fact = _load("project.artifact.published.video.json")  # published_at 2026-12-04T16:10:40Z, no url_date
+        proj, note, text = self._pointer_only(fact)
+        self.assertEqual(note.name, "contract-probe-video.md")
+        self.assertIn('title: "Contract probe: video"', text)
+        self.assertIn('kind: "video"', text)
+        self.assertIn('host: "r2-video"', text)
+        self.assertIn('date: "2026-12-04"', text)
+        self.assertIn('entry_url: "https://v.delo.sh/7e2c4f9a0b1d3856/contract-probe-video"', text)
+        self.assertIn("# Contract probe: video", text)
+        self.assertIn("- Link: <https://v.delo.sh/7e2c4f9a0b1d3856/contract-probe-video>", text)
+        self.assertIn("Bytes: not in the vault (host r2-video is pointer-only)", text)
+        self.assertNotIn("vault_folder", text)
+        self.assertNotIn("big-chungus", text)  # origin.machine
+        self.assertNotIn("contract-probe\"", text)  # origin.agent
+        self.assertEqual(proj.handle(fact)["kind"], "duplicate")
+
+    def test_video_date_rolls_the_new_york_day(self):
+        fact = _load("project.artifact.published.video.json")
+        fact["data"]["origin"]["published_at"] = "2026-12-05T03:30:00Z"  # 22:30 on the 4th in NY
+        self._pointer_only(fact, date="2026-12-04")
+        self.setUp()
+        fact["data"]["origin"]["published_at"] = "2026-12-05T05:30:00Z"  # 00:30 on the 5th
+        self._pointer_only(fact, date="2026-12-05")
+
+    def test_gallery_note_carries_the_gallery_kind(self):
+        fact = make_fact({"index.html": b"<h1>g</h1>"}, host="r2-video", kind="gallery", name="shots")
+        _proj, _note, text = self._pointer_only(fact)
+        self.assertIn('kind: "gallery"', text)
+        self.assertIn("Kind: gallery", text)
+
+    def test_share_note_records_no_link_and_no_token(self):
+        token_hash = sha(b"bearer-token-SECRET")
+        fact = make_fact(PAGE, host="minio-share", share_token_sha256=token_hash, published_at="2026-12-04T16:00:02Z")
+        proj, note, text = self._pointer_only(fact)
+        self.assertIn('host: "minio-share"', text)
+        self.assertIn("not recorded (share links are bearer secrets)", text)
+        self.assertNotIn("entry_url", text)
+        self.assertNotIn("Link: <", text)
+        self.assertNotIn("/share/", text)
+        self.assertNotIn(token_hash, text)
+        self.assertNotIn("share_token_sha256", text)
+        self.assertIsNone(pm._SHARE_URL_RE.search(text))
+
+    def test_over_64_mib_is_a_note_only_with_the_entry_url(self):
+        fact = make_fact({"big.bin": b"x"}, declared_bytes={"big.bin": 65 * 1024 * 1024}, name="bigfile")
+        _proj, _note, text = self._pointer_only(fact)
+        self.assertIn('entry_url: "https://s3.delo.sh/projects/bloodbank/2026-12-04/bigfile/big.bin"', text)
+        self.assertIn("Bytes: not in the vault (over 64 MiB)", text)
+        self.assertNotIn("vault_folder", text)
+
+    def test_a_null_sha256_is_a_note_only_with_the_entry_url(self):
+        fact = make_fact(PAGE, null_sha=("assets/style.css",))
+        _proj, _note, text = self._pointer_only(fact, name="probe-page")
+        self.assertIn("entry_url:", text)
+        self.assertIn("Bytes: not in the vault (a file has no sha256)", text)
+
+    def test_page_gets_files_plus_a_note_next_to_the_folder(self):
+        fact = make_fact(PAGE)
+        fetcher = FakeFetcher(fact, PAGE)
+        proj = self.projector(fetcher)
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "projected", result)
+        self.assertEqual(
+            self.tree(self.folder.parent),
+            ["probe-page.md", "probe-page/assets/style.css", "probe-page/index.html"],
+        )
+        text = (self.folder.parent / "probe-page.md").read_text()
+        art = fact["data"]["artifact"]
+        self.assertIn(f'entry_url: "{art["entry_url"]}"', text)
+        self.assertIn('vault_folder: "probe-page"', text)
+        self.assertIn("Vault copy: `probe-page/` next to this note", text)
+        [row] = self.rows(proj)
+        self.assertEqual(row["vault_path"], str(self.folder))  # the folder, not the note
+        # replay writes nothing new
+        files, calls = self.tree(), len(fetcher.calls)
+        self.assertEqual(proj.handle(fact)["kind"], "duplicate")
+        self.assertEqual((self.tree(), len(fetcher.calls)), (files, calls))
+
+    def test_the_note_carries_the_actual_folder_name_after_a_clash(self):
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        self.folder.parent.mkdir(parents=True)
+        self.folder.write_bytes(b"a created-input file")  # a file where the folder goes
+        self.assertEqual(proj.handle(fact)["kind"], "projected")
+        sibling = f"probe-page-{fact['data']['artifact']['manifest_sha256'][:8]}"
+        text = (self.folder.parent / "probe-page.md").read_text()
+        self.assertIn(f'vault_folder: "{sibling}"', text)
+        self.assertEqual(self.rows(proj)[0]["vault_path"], str(self.folder.parent / sibling))
+
+    def test_crash_replay_lands_identical_with_one_row_and_no_extra_files(self):
+        for fact, label in ((make_fact(PAGE), "page"), (_load("project.artifact.published.video.json"), "video")):
+            with self.subTest(label):
+                self.setUp()
+                proj = self.projector(FakeFetcher(fact, PAGE) if label == "page" else FakeFetcher())
+                self.assertEqual(proj.handle(fact)["kind"], "projected")
+                files = self.tree()
+                proj.state._db.execute("DELETE FROM projections")  # crash after the writes, before the row
+                proj.state._db.commit()
+                result = proj.handle(fact)
+                self.assertEqual((result["kind"], result["write"]), ("projected", "identical"))
+                self.assertEqual(self.tree(), files)
+                self.assertEqual(len(self.rows(proj)), 1)
+
+    def test_republish_of_the_same_location_leaves_the_note_identical(self):
+        first = make_fact(PAGE)
+        second = make_fact({**PAGE, "index.html": b"<h1>new bytes</h1>"})  # new fact id, new manifest, same location
+        self.assertNotEqual(first["id"], second["id"])
+        new_bytes = b"<h1>new bytes</h1>"
+        fetcher = FakeFetcher(first, PAGE)  # the same URLs serve whatever the object holds now
+        proj = self.projector(fetcher)
+        self.assertEqual(proj.handle(first)["kind"], "projected")
+        note = self.folder.parent / "probe-page.md"
+        before = note.read_bytes()
+        # the republished object now serves the new bytes at the same URL
+        fetcher.put(second, "index.html", new_bytes)
+        self.assertEqual(proj.handle(second)["kind"], "projected")
+        self.assertEqual(note.read_bytes(), before)
+        self.assertEqual([p.name for p in self.folder.parent.glob("*.md")], ["probe-page.md"])  # no -<sha8> sibling
+
+    def test_republished_video_with_a_new_id_is_one_note(self):
+        fact = _load("project.artifact.published.video.json")
+        proj = self.projector(FakeFetcher())
+        proj.handle(fact)
+        again = json.loads(json.dumps(fact))
+        again["id"] = "bf71492a-ba45-58cb-a5a7-58a2e5f9eab6"
+        again["data"]["artifact"]["manifest_sha256"] = "0" * 64  # a different manifest
+        with unittest.mock.patch.object(pm, "validate_envelope"):
+            self.assertEqual(proj.handle(again)["kind"], "projected")
+        self.assertEqual(len(self.tree()), 1)
+        self.assertEqual(len(self.rows(proj)), 2)
+
+    def test_note_name_taken_by_a_file_keeps_it_and_lands_at_a_sha8_sibling(self):
+        fact = _load("project.artifact.published.video.json")
+        proj = self.projector(FakeFetcher())
+        taken = self.note_dir() / "contract-probe-video.md"
+        taken.parent.mkdir(parents=True)
+        taken.write_bytes(b"a created-input file titled like the note")
+        self.assertEqual(proj.handle(fact)["kind"], "projected")
+        self.assertEqual(taken.read_bytes(), b"a created-input file titled like the note")
+        [row] = self.rows(proj)
+        landed = Path(row["vault_path"])
+        self.assertRegex(landed.name, r"^contract-probe-video-[0-9a-f]{8}\.md$")
+        self.assertIn("# Contract probe: video", landed.read_text())
+        # replay lands on the same sibling
+        proj.state._db.execute("DELETE FROM projections")
+        proj.state._db.commit()
+        files = self.tree()
+        proj.handle(fact)
+        self.assertEqual(self.tree(), files)
+
+    @staticmethod
+    def _obsidian_rewrite(path: Path) -> None:
+        """What the vault's Obsidian plugin does to a new note: unquote the
+        frontmatter values and add `pipeline-status: new`."""
+        lines = path.read_text().split("\n")
+        end = lines.index("---", 1)
+        front = []
+        for line in lines[1:end]:
+            key, _, value = line.partition(": ")
+            front.append(f"{key}: {json.loads(value) if value.startswith(chr(34)) else value}")
+        path.write_text("\n".join(["---", *front, "pipeline-status: new", *lines[end:]]))
+
+    def test_a_note_rewritten_by_the_vault_editor_is_still_recognised(self):
+        fact = _load("project.artifact.published.video.json")
+        proj = self.projector(FakeFetcher())
+        self.assertEqual(proj.handle(fact)["kind"], "projected")
+        note = self.note_dir() / "contract-probe-video.md"
+        self._obsidian_rewrite(note)
+        rewritten = note.read_bytes()
+        self.assertIn(b"pipeline-status: new", rewritten)
+        # crash replay (no row) and a republish of the same location with a new title
+        proj.state._db.execute("DELETE FROM projections")
+        proj.state._db.commit()
+        result = proj.handle(fact)
+        self.assertEqual((result["kind"], result["write"]), ("projected", "identical"), result)
+        again = json.loads(json.dumps(fact))
+        again["id"] = "bf71492a-ba45-58cb-a5a7-58a2e5f9eab6"
+        again["data"]["artifact"]["title"] = "A new title"
+        with unittest.mock.patch.object(pm, "validate_envelope"):
+            result = proj.handle(again)
+        self.assertEqual((result["kind"], result["write"]), ("projected", "identical"), result)
+        self.assertEqual(self.tree(), ["Projects/Bloodbank/2026-12-04/contract-probe-video.md"])
+        self.assertEqual(note.read_bytes(), rewritten)  # never overwritten
+        self.assertEqual({r["vault_path"] for r in self.rows(proj)}, {str(note)})
+
+    def test_a_rewritten_sibling_note_is_recognised_and_never_a_collision_loop(self):
+        fact = _load("project.artifact.published.video.json")
+        proj = self.projector(FakeFetcher())
+        taken = self.note_dir() / "contract-probe-video.md"
+        taken.parent.mkdir(parents=True)
+        taken.write_bytes(b"someone else's note")
+        proj.handle(fact)
+        sibling = Path(self.rows(proj)[0]["vault_path"])
+        self.assertNotEqual(sibling, taken)
+        self._obsidian_rewrite(sibling)
+        proj.state._db.execute("DELETE FROM projections")
+        proj.state._db.commit()
+        result = proj.handle(fact)
+        self.assertEqual((result["kind"], result["write"]), ("projected", "identical"), result)
+        self.assertEqual(len(self.tree()), 2)
+
+    def test_another_artifacts_pointer_note_at_the_name_is_not_ours(self):
+        fact = _load("project.artifact.published.video.json")
+        proj = self.projector(FakeFetcher())
+        taken = self.note_dir() / "contract-probe-video.md"
+        taken.parent.mkdir(parents=True)
+        taken.write_text("---\nartifact: pointer\nartifact_id: 00000000-0000-5000-8000-000000000000\n---\n")
+        self.assertEqual(proj.handle(fact)["write"], "kept-new")
+        self.assertRegex(Path(self.rows(proj)[0]["vault_path"]).name, r"^contract-probe-video-[0-9a-f]{8}\.md$")
+
+    def test_a_symlink_at_the_note_name_is_not_read_through(self):
+        fact = _load("project.artifact.published.video.json")
+        proj = self.projector(FakeFetcher())
+        _result, plan = proj.prepare_published(fact)
+        outside = self.tmp / "outside.md"
+        outside.write_bytes(pm.pointer_note(plan, None))  # a valid pointer note for this very artifact_id
+        before = outside.read_bytes()
+        link = self.note_dir() / "contract-probe-video.md"
+        link.parent.mkdir(parents=True)
+        os.symlink(outside, link)
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "error", result)
+        self.assertEqual(self.rows(proj), [])
+        self.assertEqual(outside.read_bytes(), before)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(sorted(p.name for p in link.parent.iterdir()), ["contract-probe-video.md"])
+
+    def test_pointer_note_identity(self):
+        self.assertEqual(pm.pointer_note_identity(b'---\nartifact: pointer\nartifact_id: "x-1"\n---\n'), "x-1")
+        self.assertEqual(pm.pointer_note_identity(b"---\nartifact: 'pointer'\nartifact_id: x-1\n---\n"), "x-1")
+        self.assertIsNone(pm.pointer_note_identity(b"---\nartifact_id: x-1\n---\n"))
+        self.assertIsNone(pm.pointer_note_identity(b"# no frontmatter\nartifact: pointer\n"))
+        self.assertIsNone(pm.pointer_note_identity(b"\xff\xfe"))
+
+    def test_note_name_taken_by_a_directory_lands_at_a_sha8_sibling(self):
+        fact = _load("project.artifact.published.video.json")
+        proj = self.projector(FakeFetcher())
+        (self.note_dir() / "contract-probe-video.md").mkdir(parents=True)
+        self.assertEqual(proj.handle(fact)["kind"], "projected")
+        [row] = self.rows(proj)
+        landed = Path(row["vault_path"])
+        self.assertRegex(landed.name, r"^contract-probe-video-[0-9a-f]{8}\.md$")
+        self.assertTrue(landed.is_file())
+        self.assertTrue((self.note_dir() / "contract-probe-video.md").is_dir())
+
+    def test_unmapped_pointer_only_fact_is_held_then_projects_once_mapped(self):
+        fact = _load("project.artifact.published.video.json")  # slug bloodbank
+        proj = self.projector(FakeFetcher(), mapping={"other": "Projects/Other"})
+        result = proj.handle(fact)
+        self.assertEqual((result["kind"], result["hold_kind"]), ("held", "unmapped"))
         self.assertEqual(self.tree(), [])
         self.assertEqual(self.rows(proj), [])
+        (self.vault / "Projects" / "Bloodbank").mkdir(parents=True)
+        proj.writer.mapping["bloodbank"] = "Projects/Bloodbank"
+        [again] = list(proj.reproject_iter("bloodbank", {"mapped_to": "Projects/Bloodbank"}))
+        self.assertEqual(again["kind"], "projected", again)
+        self.assertEqual(self.tree(), ["Projects/Bloodbank/2026-12-04/contract-probe-video.md"])
         self.assertEqual(proj.state.holds(), [])
 
-    def test_video_host_is_deferred(self):
-        self._deferred(_load("project.artifact.published.video.json"))
+    def test_pointer_only_fact_with_a_missing_project_dir_is_held_and_nothing_is_created(self):
+        fact = make_fact(PAGE, host="minio-share")
+        proj = self.projector(FakeFetcher(), create_targets=False)
+        result = proj.handle(fact)
+        self.assertEqual((result["kind"], result["hold_kind"]), ("held", "missing-target"))
+        self.assertFalse((self.vault / "Projects").exists())
 
-    def test_share_host_is_deferred_even_when_unmapped(self):
-        fact = make_fact(PAGE, host="minio-share", slug="elsewhere")
-        self._deferred(fact)
+    def test_unsafe_name_on_a_pointer_only_fact_is_a_deadletter(self):
+        for name in ("a/b", ".hidden", "line\nbreak", ".."):
+            with self.subTest(name=name):
+                self.setUp()
+                fact = make_fact(PAGE, host="minio-share", name=name)
+                proj = self.projector(FakeFetcher())
+                result = proj.handle(fact)
+                self.assertEqual((result["kind"], result["hold_kind"]), ("deadletter", "unsafe-path"))
+                self.assertEqual(self.tree(), [])
+                self.assertEqual(self.rows(proj), [])
 
-    def test_over_64_mib_is_deferred(self):
-        fact = make_fact({"big.bin": b"x"}, declared_bytes={"big.bin": 65 * 1024 * 1024})
-        self._deferred(fact)
+    def test_manifest_paths_of_a_pointer_only_fact_are_not_checked_because_they_are_not_written(self):
+        fact = make_fact({"index.html": b"a", ".hidden/x": b"b"}, host="r2-video", name="clip")
+        proj = self.projector(FakeFetcher())
+        self.assertEqual(proj.handle(fact)["kind"], "projected")
+        self.assertEqual(self.tree(), ["Projects/Bloodbank/2026-12-04/clip.md"])
 
-    def test_a_null_sha256_is_deferred(self):
-        fact = make_fact(PAGE, null_sha=("assets/style.css",))
-        self._deferred(fact)
+    def test_note_is_valid_yaml_for_any_title(self):
+        title = 'He said "hi"\nline two: \\ \u2028 \x85 # {x} \ud800'
+        fact = make_fact(PAGE, host="r2-video")
+        fact["data"]["artifact"]["title"] = title
+        proj = self.projector(FakeFetcher())
+        with unittest.mock.patch.object(pm, "validate_envelope"):
+            self.assertEqual(proj.handle(fact)["kind"], "projected")
+        raw = Path(self.rows(proj)[0]["vault_path"]).read_bytes()
+        text = raw.decode("utf-8")  # valid UTF-8 even with a lone surrogate in the title
+        front = text.split("---\n")[1]
+        title_line = [ln for ln in front.splitlines() if ln.startswith("title: ")]
+        self.assertEqual(len(title_line), 1)  # the newline did not break out of the scalar
+        self.assertNotIn("\u2028", front)
+        self.assertNotIn("\x85", front)
+        body_title = [ln for ln in text.splitlines() if ln.startswith("# ")]
+        self.assertEqual(len(body_title), 1)  # collapsed to one line
+
+    def test_note_is_built_only_from_an_allowlist_and_unknown_hosts_get_no_link(self):
+        base = dict(
+            envelope={}, event_id="e", artifact_id="a", slug="bb", name="n", date_folder="2026-12-05",
+            manifest_sha256="m" * 64, files=[], title="T", kind="page",
+        )
+        share = "https://s3.delo.sh/share/abc/def/index.html?X-Amz-Signature=zzz"
+        for host in ("minio-share", "minio-private", "some-future-host"):
+            with self.subTest(host=host):
+                text = pm.pointer_note(pm.PublishedPlan(**base, host=host, entry_url="https://example.invalid/x"), None).decode()
+                self.assertNotIn("example.invalid", text)
+                self.assertIn("not recorded", text)
+        for host in pm.PUBLIC_HOSTS:  # even a public host never writes a share-shaped URL
+            with self.subTest(host=host, share=True):
+                text = pm.pointer_note(pm.PublishedPlan(**base, host=host, entry_url=share), None).decode()
+                self.assertNotIn("/share/", text)
+                self.assertIsNone(pm._SHARE_URL_RE.search(text))
+        text = pm.pointer_note(pm.PublishedPlan(**base, host="r2-video", entry_url="https://v.delo.sh/t/n"), None).decode()
+        self.assertIn('entry_url: "https://v.delo.sh/t/n"', text)
+
+    def test_a_link_with_angle_brackets_does_not_use_the_autolink_form(self):
+        base = dict(
+            envelope={}, event_id="e", artifact_id="a", slug="bb", name="n", date_folder="2026-12-05",
+            manifest_sha256="m" * 64, files=[], title="T", kind="video", host="r2-video",
+        )
+        for url in ("https://v.delo.sh/t/a>b", "https://v.delo.sh/t/a<b"):
+            with self.subTest(url=url):
+                text = pm.pointer_note(pm.PublishedPlan(**base, entry_url=url), None).decode()
+                lines = [ln for ln in text.splitlines() if ln.startswith("- Link: ")]
+                self.assertEqual(len(lines), 1)
+                self.assertNotIn("- Link: <", lines[0])
+
+
+class ShareLeakTests(PublishedBase):
+    """No share token, share URL or share_token_sha256 in the vault, logs, results or hold/projection rows."""
+
+    TOKEN = "tok-SECRET-9f3a"
+
+    def _dump(self, proj) -> str:
+        parts = []
+        for path in sorted(self.vault.rglob("*")):
+            if path.is_file():
+                parts.append(path.read_text(errors="replace"))
+        parts += [json.dumps(self.rows(proj)), json.dumps(proj.state.holds(include_resolved=True), default=str)]
+        return "\n".join(parts)
+
+    def _assert_clean(self, text: str, token_hash: str, label: str):
+        self.assertIsNone(pm._SHARE_URL_RE.search(text), label)
+        self.assertNotIn(token_hash, text, label)
+        self.assertNotIn(self.TOKEN, text, label)
+        self.assertNotIn("s3.delo.sh/share/", text, label)
+        self.assertNotIn("share_token_sha256", text, label)
+
+    def test_share_fact_through_handle_leaves_no_secret_anywhere(self):
+        token_hash = sha(self.TOKEN.encode())
+        fact = make_fact(PAGE, host="minio-share", share_token_sha256=token_hash)
+        self.assertIn(token_hash, json.dumps(fact))  # the fact does carry the hash
+        proj = self.projector(FakeFetcher())
+        with self.assertLogs(level="DEBUG") as logs:
+            result = proj.handle(fact)
+            pm.log.debug("flush")  # assertLogs needs at least one record
+        self.assertEqual(result["kind"], "projected")
+        self._assert_clean(self._dump(proj) + json.dumps(result) + "\n".join(logs.output), token_hash, "handle")
+
+    def test_unmapped_share_fact_then_mapped_through_the_runtime_leaves_no_secret(self):
+        token_hash = sha(self.TOKEN.encode())
+        fact = make_fact(PAGE, host="minio-share", slug="newproj", share_token_sha256=token_hash)
+        proj = self.projector(FakeFetcher(), mapping={"bloodbank": "Projects/Bloodbank"})
+        rt = pm.Runtime(proj, resolve_mode="off")
+        msg = FakeMsg(pm.PUBLISHED_SUBJECT, fact)
+        with self.assertLogs(level="DEBUG") as logs:
+            asyncio.run(rt._handle(msg))
+            self.assertTrue(msg.acked)
+            self.assertEqual([h["kind"] for h in proj.state.holds()], ["unmapped"])
+            (self.vault / "Projects" / "NewProj").mkdir(parents=True)
+            proj.writer.mapping["newproj"] = "Projects/NewProj"
+            counts = asyncio.run(rt._reproject("newproj", {"mapped_to": "Projects/NewProj"}))
+            pm.log.debug("flush")
+        self.assertEqual(counts["projected"], 1)
+        self.assertEqual(self.tree(), ["Projects/NewProj/2026-12-04/probe-page.md"])
+        self._assert_clean(self._dump(proj) + "\n".join(logs.output) + json.dumps(counts), token_hash, "runtime")
+        # the held envelope is preserved for re-projection, and that is the only place the fact's hash lives
+        # (it is a hash, not the token): the hold row's reason and detail columns stay clean.
 
 
 class TwoInputTests(PublishedBase):
@@ -585,7 +970,7 @@ class TwoInputTests(PublishedBase):
         self.assertTrue((self.folder / "index.html").exists())  # the folder is untouched
         # the same write again is identical, not another sibling
         self.assertEqual(self._created_write(proj, "probe-page", data)[0], "kept-new")
-        self.assertEqual(len([p for p in self.folder.parent.iterdir()]), 2)
+        self.assertEqual(len([p for p in self.folder.parent.iterdir()]), 3)  # folder, created sibling, note
 
     def test_a_symlink_where_the_folder_goes_is_still_refused(self):
         fact = make_fact(PAGE)
@@ -630,11 +1015,11 @@ class RuntimeRoutingTests(PublishedBase):
         self.assertTrue(msg.acked and not msg.naked)
         self.assertTrue((self.folder / "index.html").exists())
 
-    def test_published_message_held_deferred_and_deadlettered_are_acked(self):
+    def test_published_message_held_note_and_deadlettered_are_acked(self):
         proj = self.projector(FakeFetcher(), mapping={"bloodbank": "Projects/Bloodbank"})
         for fact in (
             make_fact(PAGE, slug="newproj"),  # held unmapped
-            _load("project.artifact.published.video.json"),  # deferred
+            _load("project.artifact.published.video.json"),  # projected as a pointer note
             {**make_fact(PAGE, name="other"), "id": "not-a-uuid"},  # malformed
         ):
             msg = self._send(proj, pm.PUBLISHED_SUBJECT, fact)

@@ -1,0 +1,31 @@
+# Real greps (patterns only; the share token and share URL are never written here). rc=1 means no match.
+# Positive controls must hit (rc=0 / count>=1), otherwise rc=1 above proves nothing.
+
+$ ls $D | grep proof-4-2
+proof-4-2-share.md
+proof-4-2-video.md
+rc=0
+$ grep -rl 'share proof 4.2' $D   # positive control: the share note's title is in its body
+~/code/DeLoDocs/Projects/Bloodbank/2026-12-05/proof-4-2-share.md
+rc=0
+$ sqlite3 "file:$DB?mode=ro" .dump | grep -c 'proof-4-2-share'   # positive control: its projections row
+1
+rc=0
+
+$ grep -rliE -- '/share/' $D
+rc=1
+$ sqlite3 "file:$DB?mode=ro" .dump | grep -ciE -- '/share/'
+0
+rc=1
+
+$ grep -rliE -- 'X-Amz' $D
+rc=1
+$ sqlite3 "file:$DB?mode=ro" .dump | grep -ciE -- 'X-Amz'
+0
+rc=1
+
+$ grep -rliE -- 'share_token' $D
+rc=1
+$ sqlite3 "file:$DB?mode=ro" .dump | grep -ciE -- 'share_token'
+0
+rc=1

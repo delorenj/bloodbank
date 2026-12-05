@@ -1,0 +1,40 @@
+$ cat Projects/Bloodbank/2026-12-05/proof-4-2-video.md
+---
+artifact: pointer
+title: Proof 4.2 video
+kind: video
+host: r2-video
+project: bb
+date: 2026-12-05
+artifact_id: 8121422b-9ceb-54c4-8f45-1d55594a15f3
+entry_url: https://v.delo.sh/95fa4bedf0eaa47f/proof-4-2-video
+pipeline-status: new
+---
+
+# Proof 4.2 video
+
+- Kind: video · Host: r2-video · Date: 2026-12-05
+- Link: <https://v.delo.sh/95fa4bedf0eaa47f/proof-4-2-video>
+- Bytes: not in the vault (host r2-video is pointer-only)
+
+$ cat Projects/Bloodbank/2026-12-05/proof-4-2-share.md
+---
+artifact: pointer
+title: share proof 4.2
+kind: page
+host: minio-share
+project: bb
+date: 2026-12-05
+artifact_id: 95927fd2-fa84-5e8a-bf14-eb8c24213999
+pipeline-status: new
+---
+
+# share proof 4.2
+
+- Kind: page · Host: minio-share · Date: 2026-12-05
+- Link: not recorded (share links are bearer secrets)
+- Bytes: not in the vault (host minio-share is pointer-only)
+
+$ ls Projects/Bloodbank/2026-12-05 (proof entries)
+proof-4-2-share.md
+proof-4-2-video.md

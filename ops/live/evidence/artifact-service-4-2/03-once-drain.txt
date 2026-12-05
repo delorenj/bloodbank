@@ -1,0 +1,5 @@
+2026-12-05 03:14:29,165 [artifact-vault-projector] INFO connecting nats://127.0.0.1:4222 inputs=published created=bloodbank-artifact-vault-projector@bloodbank.evt.project.artifact.created published=bloodbank-artifact-vault-published@bloodbank.evt.project.artifact.published
+2026-12-05 03:14:29,169 [artifact-vault-projector] INFO subscribed; projecting
+2026-12-05 03:14:29,231 [artifact-vault-projector] INFO projection kind=projected :: written: pointer note at Projects/Bloodbank/2026-12-05/proof-4-2-video.md (1 written)
+2026-12-05 03:14:29,252 [artifact-vault-projector] INFO projection kind=projected :: written: pointer note at Projects/Bloodbank/2026-12-05/proof-4-2-share.md (1 written)
+rc=0

@@ -12,8 +12,11 @@ one state DB and one VaultWriter:
              of it is written, and lands at
              <mapped project dir>/<url_date>/<name>/<path>. The fetch runs in a
              worker thread; every sqlite and vault touch stays on the loop
-             thread. Pointer-only facts (r2-video, minio-share, over 64 MiB, a
-             null sha256) are `deferred`: acked, nothing written (story 4.2).
+             thread. Every accepted fact also gets a `<name>.md` pointer note beside
+             its folder; pointer-only facts (r2-video, minio-share, over
+             64 MiB, a null sha256) get only the note (never fetched, one row
+             whose vault_path is the note). The note is built from an
+             allowlist of fact fields: no share token or share URL, ever.
              A sha/length mismatch or a gone object is a durable
              `fetch-mismatch` hold; a transient failure naks; an unsafe path
              segment is an `unsafe-path` deadletter. When a file and a folder
@@ -131,7 +134,7 @@ import resolver
 import vault_moves
 
 sys.path.insert(0, str(_HERE.parents[1] / "agent-hooks"))
-from core.validate import ContractViolation, validate_envelope  # type: ignore[import-not-found] # noqa: E402
+from core.validate import ContractViolation, _SHARE_URL_RE, validate_envelope  # type: ignore[import-not-found] # noqa: E402
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
@@ -150,6 +153,10 @@ ALL_INPUTS = ("created", "published")
 MAX_DELIVER = 10  # consumer max_deliver for both durables; the last published delivery records a retry-exhausted hold
 # Above this a fact is a pointer note only (story 4.2), never fetched.
 MAX_FETCH_BYTES_TOTAL = 64 * 1024 * 1024
+# Hosts whose entry_url is a public link a note may carry. Anything else (the
+# share bucket, a future private bucket) gets a note with no link: an unknown
+# host defaults to no URL.
+PUBLIC_HOSTS = ("minio-projects", "r2-video")
 _MAX_SEGMENT_BYTES = 200  # UTF-8 bytes: room for a -<sha8> sibling inside a 255-BYTE filesystem name limit
 
 _SCHEMA = """
@@ -256,6 +263,107 @@ def object_url(base: str, slug: str, url_date: str, name: str, path: str) -> str
     return base.rstrip("/") + "/" + "/".join(urllib.parse.quote(p) for p in parts)
 
 
+_JSON_ESCAPE_RE = re.compile("[\x7f-\x9f\u2028\u2029\ufeff\ud800-\udfff]")
+_TITLE_COLLAPSE_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]+")
+
+
+def _yaml_str(value: Any) -> str:
+    """A YAML double-quoted scalar: JSON string syntax, with the characters JSON
+    leaves raw but YAML does not (C1 controls, line separators, lone surrogates)
+    written as \\uXXXX escapes."""
+    text = json.dumps(str(value), ensure_ascii=False)
+    return _JSON_ESCAPE_RE.sub(lambda m: "\\u%04x" % ord(m.group(0)), text)
+
+
+def pointer_reason_for(artifact: dict[str, Any]) -> str | None:
+    """Why a fact is pointer-only (host, then size, then a null sha256), or None
+    when its files are fetchable."""
+    host = artifact.get("host")
+    if host != "minio-projects":
+        return f"host {host} is pointer-only"
+    if int(artifact.get("bytes_total") or 0) > MAX_FETCH_BYTES_TOTAL:
+        return "over 64 MiB"
+    if any(item.get("sha256") is None for item in artifact.get("files") or []):
+        return "a file has no sha256"
+    return None
+
+
+def pointer_note(plan: "PublishedPlan", vault_folder: str | None) -> bytes:
+    """The `<name>.md` pointer note for a published fact.
+
+    Built only from an allowlist of fact fields (title, kind, host, slug, date,
+    artifact id, and the entry URL of a PUBLIC host), so a share token, a share
+    URL, `share_token_sha256`, the agent and the machine can never reach the
+    vault. Deterministic for a fact and its actual folder name, and
+    location-stable: no fact id, manifest digest, file list or byte count, so a
+    republish of one location with other bytes rewrites nothing.
+    """
+    title = plan.title or plan.name
+    link = plan.entry_url if plan.host in PUBLIC_HOSTS and plan.entry_url else None
+    if link is not None and _SHARE_URL_RE.search(link):
+        link = None  # a share-shaped URL is a bearer secret whatever the host says
+    heading = _TITLE_COLLAPSE_RE.sub(" ", title).strip() or plan.name
+    front = [
+        "---",
+        "artifact: pointer",
+        f"title: {_yaml_str(title)}",
+        f"kind: {_yaml_str(plan.kind)}",
+        f"host: {_yaml_str(plan.host)}",
+        f"project: {_yaml_str(plan.slug)}",
+        f"date: {_yaml_str(plan.date_folder)}",
+        f"artifact_id: {_yaml_str(plan.artifact_id)}",
+    ]
+    if link is not None:
+        front.append(f"entry_url: {_yaml_str(link)}")
+    if vault_folder is not None:
+        front.append(f"vault_folder: {_yaml_str(vault_folder)}")
+    front.append("---")
+    if link is not None:
+        link_line = f"- Link: <{link}>" if not re.search(r"[\s<>]", link) else f"- Link: {_TITLE_COLLAPSE_RE.sub(' ', link)}"
+    elif plan.host == "minio-share":
+        link_line = "- Link: not recorded (share links are bearer secrets)"
+    else:
+        link_line = "- Link: not recorded (this host has no public link)"
+    if vault_folder is not None:
+        where = f"- Vault copy: `{_TITLE_COLLAPSE_RE.sub(' ', vault_folder)}/` next to this note"
+    else:
+        where = f"- Bytes: not in the vault ({plan.pointer_reason or 'pointer-only'})"
+    body = [
+        f"# {heading}",
+        "",
+        f"- Kind: {_TITLE_COLLAPSE_RE.sub(' ', plan.kind)} \u00b7 Host: {plan.host} \u00b7 Date: {plan.date_folder}",
+        link_line,
+        where,
+    ]
+    return ("\n".join(front) + "\n\n" + "\n".join(body) + "\n").encode("utf-8")
+
+
+def pointer_note_identity(data: bytes) -> str | None:
+    """The artifact_id of a pointer note (as written, or after an editor
+    re-serialised its frontmatter with or without quotes), else None."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    fields: dict[str, str] = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        fields[key.strip()] = value
+    if fields.get("artifact") != "pointer":
+        return None
+    return fields.get("artifact_id") or None
+
+
 @dataclass
 class PublishedFile:
     path: str
@@ -276,6 +384,11 @@ class PublishedPlan:
     date_folder: str
     manifest_sha256: str
     files: list[PublishedFile]
+    title: str = ""
+    kind: str = ""
+    host: str = ""
+    entry_url: str | None = None
+    pointer_reason: str | None = None  # set: pointer-only (note only, nothing fetched)
 
 
 @dataclass
@@ -529,6 +642,32 @@ class VaultWriter:
             fd = child
             actual.append(comp)
         return fd, actual
+
+    def read_existing(self, path: Path) -> bytes | None:
+        """Bytes of the regular file at path, or None when it (or a directory on
+        the way) does not exist or is not a regular file. Creates nothing; every
+        component is opened through its parent's fd with O_NOFOLLOW."""
+        rel = path.relative_to(self.root)
+        try:
+            fd = _open_dir_nofollow(str(self.root))
+        except OSError:
+            return None
+        try:
+            for comp in rel.parts[:-1]:
+                try:
+                    child = _open_dir_nofollow(comp, fd)
+                except OSError:
+                    return None
+                os.close(fd)
+                fd = child
+            if not self._is_regular_entry(fd, rel.parts[-1]):
+                return None
+            try:
+                return self._read_file_via_fd(fd, rel.parts[-1])
+            except (MappingError, OSError):
+                return None
+        finally:
+            os.close(fd)
 
     def _link_no_clobber(self, dir_fd: int, tmp_name: str, final_name: str) -> bool:
         """Atomically link tmp -> final; False when final already exists."""
@@ -911,9 +1050,8 @@ class Projector:
     def handle(self, envelope: dict[str, Any]) -> dict[str, Any]:
         """Project one artifact event (created or published). Returns a status dict.
 
-        Outcomes: projected | duplicate | ignored | deferred (pointer-only
-        fact, nothing written) | held (durable, needs operator mapping or a
-        fetch-mismatch look) | deadletter (malformed envelope or unsafe path,
+        Outcomes: projected (files and/or the pointer note written) | duplicate
+        | ignored | held (durable, needs operator mapping or a fetch-mismatch look) | deadletter (malformed envelope or unsafe path,
         durable) | error (transient: missing blob, fetch failure — nak/retry).
         """
         if envelope.get("type") == PUBLISHED_TYPE:
@@ -934,7 +1072,8 @@ class Projector:
         result, plan = self.prepare_published(envelope)
         if result is not None:
             return result
-        outcome = await asyncio.to_thread(self.fetch_published, plan)
+        # A pointer-only plan has no files: nothing to fetch, so no worker thread.
+        outcome = await asyncio.to_thread(self.fetch_published, plan) if plan.files else self.fetch_published(plan)
         return self.commit_published(plan, outcome)
 
     # ── published input: fact-only fetch, verify, write ────────────────────
@@ -990,17 +1129,6 @@ class Projector:
         if not isinstance(slug, str):
             return {"kind": "error", "detail": "event has no project slug"}, None
 
-        # Pointer-only facts (a note, story 4.2): nothing fetched, nothing written, no row.
-        reasons = []
-        if artifact.get("host") != "minio-projects":
-            reasons.append(f"host {artifact.get('host')!r} is pointer-only")
-        if int(artifact.get("bytes_total") or 0) > MAX_FETCH_BYTES_TOTAL:
-            reasons.append("bytes_total over 64 MiB")
-        if any(item.get("sha256") is None for item in files):
-            reasons.append("a file has no sha256")
-        if reasons:
-            return {"kind": "deferred", "detail": "pointer-only fact, not fetched: " + "; ".join(reasons)}, None
-
         if slug not in self.writer.mapping:
             hold_id = self._published_hold(
                 "unmapped", f"slug {slug!r} has no explicit vault mapping", event_id, envelope
@@ -1029,10 +1157,15 @@ class Projector:
             }, None
 
         name = str(artifact.get("name"))
-        paths = [str(item.get("path")) for item in files]
+        # Pointer-only facts get a note and are never fetched, so only the name
+        # (which becomes the note's file name) must be safe; manifest paths are
+        # not written. Mapping and holds above apply to them like to bytes.
+        pointer_reason = pointer_reason_for(artifact)
         bad = [name] if self._unsafe_segment(name) else []
-        bad += [p for p in paths if any(self._unsafe_segment(seg) for seg in p.split("/"))]
-        if bad or not files:
+        if pointer_reason is None:
+            paths = [str(item.get("path")) for item in files]
+            bad += [p for p in paths if any(self._unsafe_segment(seg) for seg in p.split("/"))]
+        if bad or (pointer_reason is None and not files):
             reason = "unsafe or empty path in the fact: " + ", ".join(repr(b) for b in bad[:3]) if bad else "fact has no files"
             hold_id = self._published_hold("unsafe-path", reason, event_id, envelope)
             return {
@@ -1056,7 +1189,7 @@ class Projector:
             name=name,
             date_folder=date_folder,
             manifest_sha256=str(artifact.get("manifest_sha256")),
-            files=[
+            files=[] if pointer_reason is not None else [
                 PublishedFile(
                     path=str(item["path"]),
                     sha256=str(item["sha256"]),
@@ -1065,6 +1198,11 @@ class Projector:
                 )
                 for item in files
             ],
+            title=str(artifact.get("title") or name),
+            kind=str(artifact.get("kind") or ""),
+            host=str(artifact.get("host") or ""),
+            entry_url=artifact.get("entry_url") if isinstance(artifact.get("entry_url"), str) else None,
+            pointer_reason=pointer_reason,
         )
         return None, plan
 
@@ -1104,7 +1242,8 @@ class Projector:
             return {"kind": "error", "detail": f"fetch failed (retry): {outcome.reason}"}
 
         project_parts = Path(self.writer.mapping[plan.slug]).parts
-        folder = self.writer.project_dir_for(plan.slug) / plan.date_folder / plan.name
+        date_dir = self.writer.project_dir_for(plan.slug) / plan.date_folder
+        folder = date_dir / plan.name
         subst_from = len(project_parts) + 1  # the artifact folder is the first sibling-able component
         counts: dict[str, int] = {}
         folder_path: Path | None = None
@@ -1124,24 +1263,51 @@ class Projector:
                 folder_path = actual
                 for _ in item.path.split("/"):
                     folder_path = folder_path.parent
-        assert folder_path is not None
+        # The pointer note goes after every file and before the row; each write is
+        # idempotent, so a crash anywhere replays to the same paths.
+        note = pointer_note(plan, folder_path.name if folder_path is not None else None)
+        try:
+            write, note_path = self._write_note(date_dir, plan, note)
+        except MappingError as exc:
+            return {"kind": "error", "detail": f"vault write refused: {exc}"}
+        counts[write] = counts.get(write, 0) + 1
         self.state.record(
             {
                 "event_id": plan.event_id,
                 "artifact_id": plan.artifact_id,
                 "revision": 1,
                 "project_slug": plan.slug,
-                "vault_path": str(folder_path),
+                "vault_path": str(folder_path if folder_path is not None else note_path),
                 "projected_at": _now(),
             }
         )
         summary = ", ".join(f"{n} {k}" for k, n in sorted(counts.items()))
         kind = "written" if counts.get("written") else ("kept-new" if counts.get("kept-new") else "identical")
-        return {
-            "kind": "projected",
-            "detail": f"{kind}: {len(plan.files)} files at {folder_path.relative_to(self.writer.root)} ({summary})",
-            "write": kind,
-        }
+        note_rel = note_path.relative_to(self.writer.root)
+        if folder_path is None:
+            where = f"pointer note at {note_rel}"
+        else:
+            where = f"{len(plan.files)} files at {folder_path.relative_to(self.writer.root)} + note {note_rel}"
+        return {"kind": "projected", "detail": f"{kind}: {where} ({summary})", "write": kind}
+
+    def _write_note(self, date_dir: Path, plan: PublishedPlan, note: bytes) -> tuple[str, Path]:
+        """Write the pointer note, unless this location's note is already there.
+
+        The vault is an Obsidian tree: a plugin rewrites every new note's
+        frontmatter within seconds (unquotes values, adds `pipeline-status`), so
+        byte identity cannot recognise our own earlier note. A file at
+        `<name>.md`, or at the deterministic sibling this note would take, that
+        is a pointer note (`artifact: pointer`) for the same artifact_id is that
+        note: it is kept as is (`identical`), never duplicated as a `-<sha8>`
+        sibling and never a suffix-collision error loop.
+        """
+        sha = sha256_bytes(note)
+        target = date_dir / f"{plan.name}.md"
+        for candidate in (target, date_dir / f"{plan.name}-{sha[:8]}.md"):
+            existing = self.writer.read_existing(candidate)
+            if existing is not None and pointer_note_identity(existing) == plan.artifact_id:
+                return "identical", candidate
+        return self.writer.write(path=target, data=note, sha=sha)
 
     def _handle_created(self, envelope: dict[str, Any]) -> dict[str, Any]:
         """Project one artifact.created event (the original input; behavior unchanged)."""
@@ -1668,7 +1834,7 @@ class Runtime:
         if result["kind"] == "held" and result.get("hold_kind") in RESOLVABLE_HOLDS:
             self.schedule_resolution(result["slug"])
         # held (unmapped, fetch-mismatch), deadletter (malformed, unsafe-path)
-        # and deferred (pointer-only fact) are durable or lossless terminal
+        # and projected (files and/or pointer note) are durable terminal
         # states -> ack (their outcome is durably recorded in the holds
         # table with an explicit CLI). errors (missing blob, digest
         # mismatch, transient store or fetch failure) nak for redelivery — they
@@ -1879,8 +2045,12 @@ async def amain(args: argparse.Namespace) -> int:
                     "published date folder = data.artifact.url_date, else origin.published_at in " + tz,
                     "published sha/length mismatch or gone object (403/404/410) -> durable fetch-mismatch hold; "
                     "timeout/5xx -> nak; unsafe path segment -> durable unsafe-path deadletter",
-                    "published pointer-only facts (r2-video, minio-share, over 64 MiB, a null sha256) -> deferred "
-                    "(acked, nothing fetched or written; pointer notes are story 4.2)",
+                    "every accepted published fact gets a <date>/<name>.md pointer note (no-clobber, -<sha8>); "
+                    "pointer-only facts (host not minio-projects, over 64 MiB, a null sha256) get only the note, "
+                    "never fetched, one row whose vault_path is the note, and are held when unmapped like bytes",
+                    "pointer note content: allowlisted fact fields only, location-stable (no fact id, digest, "
+                    "sizes), entry_url only for hosts " + "/".join(PUBLIC_HOSTS) + "; a share note says the link "
+                    "is not recorded; no share token, share URL or share_token_sha256 ever reaches the vault",
                     "file/folder name clash between the two inputs -> deterministic -<sha8> sibling, never overwritten",
                 ],
             }, indent=2))

@@ -1,0 +1,5 @@
+$ ARTIFACT_VAULT_INPUTS=published ARTIFACT_VAULT_RESOLVE=off python3 services/artifact-vault-projector/main.py --once   # before the publishes (drained held facts of the unmapped slug bloodbank)
+2026-12-05 03:14:05,923 [artifact-vault-projector] INFO subscribed; projecting
+2026-12-05 03:14:05,985 [artifact-vault-projector] INFO projection kind=held :: slug 'bloodbank' has no explicit vault mapping; held (965da491…), never a guessed directory
+2026-12-05 03:14:05,988 [artifact-vault-projector] INFO projection kind=held :: slug 'bloodbank' has no explicit vault mapping; held (965da491…), never a guessed directory
+rc=0

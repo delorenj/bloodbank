@@ -1,0 +1,9 @@
+# The vault's Obsidian note-status plugin rewrote both live notes within seconds of the write
+# (values unquoted, `pipeline-status: new` added; see 04-notes.txt), so byte identity cannot
+# recognise them. The fix recognises a pointer note by `artifact: pointer` + artifact_id:
+$ python3 -c '... pm.pointer_note_identity(VaultWriter(~/code/DeLoDocs).read_existing(<note>)) ...'
+proof-4-2-video.md 8121422b-9ceb-54c4-8f45-1d55594a15f3
+proof-4-2-share.md 95927fd2-fa84-5e8a-bf14-eb8c24213999
+# A replay or a same-location republish of either fact now lands `identical` on the existing
+# note instead of a `-<sha8>` sibling (unit tests: test_a_note_rewritten_by_the_vault_editor_is_still_recognised,
+# test_a_rewritten_sibling_note_is_recognised_and_never_a_collision_loop; both fail without the fix).

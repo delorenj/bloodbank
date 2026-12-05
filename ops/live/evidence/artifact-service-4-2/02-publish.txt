@@ -1,0 +1,40 @@
+$ video.py <tiny clip> --name proof-4-2-video --title "Proof 4.2 video" --project bb   # the r2-video token is part of the public entry_url, not a secret
+artifacts: publishing https://v.delo.sh/95fa4bedf0eaa47f/proof-4-2-video through artifact-service (waits up to 30 min)
+{
+  "name": "proof-4-2-video",
+  "title": "Proof 4.2 video",
+  "share_token": "95fa4bedf0eaa47f",
+  "token_source": "minted",
+  "entry_url": "https://v.delo.sh/95fa4bedf0eaa47f/proof-4-2-video",
+  "ok": true,
+  "state": "published",
+  "command_id": "2791b096-ead2-467b-91a0-9ae600ca83c1",
+  "idempotency_key": "61f127bb-5035-5e70-bac1-70b639d4598c",
+  "event_ids": [
+    "d95a82fc-4d37-5a2f-9892-769ce6bf1cda"
+  ],
+  "url_changed": false,
+  "staged": 1,
+  "linkedin_preview_refresh": "https://www.linkedin.com/post-inspector/inspect/https%3A%2F%2Fv.delo.sh%2F95fa4bedf0eaa47f%2Fproof-4-2-video"
+}
+https://v.delo.sh/95fa4bedf0eaa47f/proof-4-2-video
+rc=0
+
+$ publish.py /tmp/proof42page --name proof-4-2-share --share --project bb   # share token and URL redacted
+{
+  "share": true,
+  "share_token": "<share-token>",
+  "name": "proof-4-2-share",
+  "files": 1,
+  "entry_url": "https://s3.delo.sh/share/<share-token>/proof-4-2-share/index.html",
+  "verified": 1,
+  "ok": true,
+  "state": "published",
+  "command_id": "03b5a36b-7e3a-45bb-adcc-b6176b56c19a",
+  "idempotency_key": "5aaca55f-fefa-54f1-a844-f16edc747fc5",
+  "event_ids": [
+    "5aaca55f-fefa-54f1-a844-f16edc747fc5"
+  ]
+}
+https://s3.delo.sh/share/<share-token>/proof-4-2-share/index.html
+rc=0
