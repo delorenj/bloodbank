@@ -1,0 +1,216 @@
+{
+  "story": "5.3",
+  "when": "2026-12-05T13:09:16+00:00",
+  "tag": "delete-proof-20261205080902",
+  "project": "bloodbank",
+  "steps": {
+    "page": {
+      "name": "delete-proof-20261205080902-page",
+      "create_command_id": "5bfcfc0f-a355-4df7-a75f-3b2821aa86ca",
+      "create_state": "published",
+      "delete_command_id": "3b915960-97ca-4126-98f4-e6e0819e3154",
+      "delete_state": "deleted",
+      "objects_deleted": 1,
+      "fact_id": "7b7ac23e-aa14-5d37-a470-1ae7f856057f",
+      "url_after_delete": 404,
+      "second_delete_state": "absent"
+    },
+    "republish": {
+      "create_state": "published",
+      "delete_state": "deleted",
+      "url_after_delete": 404
+    },
+    "video": {
+      "name": "delete-proof-20261205080902-clip",
+      "create_state": "published",
+      "delete_command_id": "33554d1a-fc05-4176-8e5e-d4309fd591e8",
+      "delete_state": "deleted",
+      "objects_deleted": 3,
+      "page_after_delete": 404,
+      "media_after_delete": 404,
+      "second_delete_state": "absent",
+      "fact_id": "eb7aff5a-2fa7-56cb-8c76-fa0ca018e483"
+    },
+    "vault": {
+      "note": "Projects/Bloodbank/2026-12-05/delete-proof-20261205080902-page.md",
+      "files": 1
+    }
+  },
+  "checks": [
+    {
+      "check": "1: publish.py exits 0",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "1: state published",
+      "ok": true,
+      "detail": "published"
+    },
+    {
+      "check": "1: the URL answers 200",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "check": "1: publish.py --delete exits 0",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "1: delete state deleted",
+      "ok": true,
+      "detail": "deleted"
+    },
+    {
+      "check": "1: the receipt names the page and counts its objects",
+      "ok": true,
+      "detail": "1"
+    },
+    {
+      "check": "1: one reply on the delete reply subject, state deleted",
+      "ok": true,
+      "detail": "[('delete', 'deleted')]"
+    },
+    {
+      "check": "1: exactly one deleted fact on the wire for the command_id",
+      "ok": true,
+      "detail": "1"
+    },
+    {
+      "check": "1: the fact is stored on BLOODBANK_EVENTS with causationid = command_id",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "1: the fact names the location's artifact and the object count",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "1: the fact carries no URL, token or path",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "1: the reply event_ids name the fact",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "1: no `published` fact was emitted for the delete",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "1: the URL answers 404",
+      "ok": true,
+      "detail": "404"
+    },
+    {
+      "check": "1: a second delete exits 1 with state absent",
+      "ok": true,
+      "detail": "rc=1"
+    },
+    {
+      "check": "1: absent emits no fact",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "2: publish.py exits 0",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "2: the same bytes answer published (never duplicate)",
+      "ok": true,
+      "detail": "published"
+    },
+    {
+      "check": "2: the URL answers 200 again",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "2: the cleanup delete answers deleted",
+      "ok": true,
+      "detail": "deleted"
+    },
+    {
+      "check": "2: the URL answers 404 again",
+      "ok": true,
+      "detail": "404"
+    },
+    {
+      "check": "3: video.py exits 0",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "3: state published",
+      "ok": true,
+      "detail": "published"
+    },
+    {
+      "check": "3: the page URL answers 200",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "check": "3: the page has a media URL that answers 200",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "3: video.py --delete exits 0",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "3: delete state deleted with objects counted",
+      "ok": true,
+      "detail": "deleted 3"
+    },
+    {
+      "check": "3: the fact is on BLOODBANK_EVENTS with causationid = command_id",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "3: the fact is r2-video and carries no URL or token",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "3: the page URL answers 404",
+      "ok": true,
+      "detail": "404"
+    },
+    {
+      "check": "3: the media URL answers 404 (edge purged)",
+      "ok": true,
+      "detail": "404"
+    },
+    {
+      "check": "3: a second delete exits 1 with state absent",
+      "ok": true,
+      "detail": "rc=1"
+    },
+    {
+      "check": "4: the project has a vault mapping",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "4: the pointer note exists after the delete",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "4: the vault folder and its files exist after the delete",
+      "ok": true,
+      "detail": "1"
+    }
+  ]
+}

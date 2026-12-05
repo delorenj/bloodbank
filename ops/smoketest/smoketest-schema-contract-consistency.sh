@@ -107,6 +107,12 @@ def minimal_envelope(ce_type: str, kind: str) -> dict:
         # contract fixtures (the project-contracts fixture file holds facts only).
         fixture = {"command": "command.inline", "reply": "reply.published"}[kind]
         return json.loads(Path(f"services/agent-hooks/tests/fixtures/project.artifact.create.{fixture}.json").read_text())
+    if ce_type == "bloodbank.project.artifact.delete":
+        # Command and reply share one type and one schema, as create's do.
+        fixture = {"command": "command.projects", "reply": "reply.deleted"}[kind]
+        return json.loads(Path(f"services/agent-hooks/tests/fixtures/project.artifact.delete.{fixture}.json").read_text())
+    if ce_type == "bloodbank.project.artifact.deleted":
+        return json.loads(Path("services/agent-hooks/tests/fixtures/project.artifact.deleted.projects.json").read_text())
     if domain == "project":
         # data: {} cannot satisfy assert_project_invariants; use the internal
         # fixture and bind the two cross-field keys the validator checks.

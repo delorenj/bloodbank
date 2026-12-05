@@ -135,6 +135,17 @@ class R2VideoSink:
                 hits.append((item["LastModified"], token))
         return max(hits)[1] if hits else None
 
+    def find_tokens(self, name: str) -> list[str]:
+        """Every token whose ``<token>/<name>`` page exists, oldest first (the same bucket-wide listing
+        as ``find_token``). A delete takes all of them down: a name left behind under an older token
+        would still be served."""
+        hits = []
+        for item in self._list(""):
+            token, _, rest = item["Key"].partition("/")
+            if rest == name and _TOKEN.fullmatch(token):
+                hits.append((item["LastModified"], token))
+        return [token for _, token in sorted(hits)]
+
 
 # --------------------------------------------------------------------------- purge
 

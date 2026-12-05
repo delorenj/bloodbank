@@ -30,6 +30,8 @@ if str(_HOOKS) not in sys.path:
 
 from core.validate import (  # noqa: E402
     PROJECT_ARTIFACT_CREATE_VIDEO_HOST,
+    PROJECT_ARTIFACT_DELETE_TYPE,
+    PROJECT_ARTIFACT_DELETED_TYPE,
     PROJECT_ARTIFACT_PUBLISHED_MAX_FILES,
     PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
     ContractViolation,
@@ -37,6 +39,7 @@ from core.validate import (  # noqa: E402
     ValidationUnavailable,
     project_artifact_create_host,
     project_artifact_create_idempotency_key,
+    project_artifact_delete_idempotency_key,
     project_artifact_location,
     project_artifact_manifest_sha256,
     project_artifact_published_ids,
@@ -51,15 +54,25 @@ __all__ = [
     "EnvelopeInvalid",
     "ValidationUnavailable",
     "CommandView",
+    "DeleteView",
     "FileSpec",
     "Recovered",
     "COMMAND_TYPE",
     "FACT_TYPE",
+    "DELETE_TYPE",
+    "DELETED_TYPE",
+    "COMMAND_SUBJECT",
+    "DELETE_SUBJECT",
+    "REPLY_SUBJECT",
+    "DELETE_REPLY_SUBJECT",
     "SERVICE",
     "SERVICE_ACTOR",
     "DEFAULT_PUBLIC_BASE",
     "DEFAULT_VIDEO_BASE",
     "MAX_FACT_FILES",
+    "build_delete_reply",
+    "deleted_fact_id",
+    "build_deleted_fact",
     "build_fact",
     "build_reply",
     "cap_files",
@@ -72,11 +85,18 @@ __all__ = [
     "parse_time",
     "recover_ids",
     "validate_command",
+    "validate_delete",
     "video_object_url",
 ]
 
 COMMAND_TYPE = "bloodbank.project.artifact.create"
 FACT_TYPE = "bloodbank.project.artifact.published"
+DELETE_TYPE = PROJECT_ARTIFACT_DELETE_TYPE
+DELETED_TYPE = PROJECT_ARTIFACT_DELETED_TYPE
+COMMAND_SUBJECT = "bloodbank.cmd.project.artifact.create"
+DELETE_SUBJECT = "bloodbank.cmd.project.artifact.delete"
+REPLY_SUBJECT = "bloodbank.rpy.project.artifact.create"
+DELETE_REPLY_SUBJECT = "bloodbank.rpy.project.artifact.delete"
 SERVICE = "artifact-service"
 SOURCE = "urn:33god:service:artifact-service"
 SERVICE_ACTOR = {
@@ -111,6 +131,7 @@ _TEXT_TYPES = frozenset(
     }
 )
 _REPLY_ARTIFACT_STATES = frozenset({"accepted", "published", "duplicate", "superseded"})
+_DELETE_ARTIFACT_STATES = frozenset({"deleted", "absent", "superseded"})
 
 
 # --------------------------------------------------------------------------- helpers
@@ -395,6 +416,7 @@ class Recovered:
     correlation_id: str
     actor: dict | None
     secrets: tuple[str, ...]
+    type: str = COMMAND_TYPE  # which command it was: the answer goes out in that command's reply shape
 
 
 def recover_ids(envelope: object) -> Recovered | None:
@@ -411,8 +433,13 @@ def recover_ids(envelope: object) -> Recovered | None:
         slug = bucket.group(1) if bucket and len(bucket.group(1)) <= 64 else None
     key = _uuid_or_none(envelope.get("idempotency_key"))
     if key is None:
+        derive = (
+            project_artifact_delete_idempotency_key
+            if envelope.get("type") == DELETE_TYPE
+            else project_artifact_create_idempotency_key
+        )
         try:
-            key = project_artifact_create_idempotency_key(data)
+            key = derive(data)
         except (KeyError, TypeError, AttributeError, ValueError):  # ValueError: lone surrogates
             key = None
     if not (command_id and slug and key):
@@ -435,6 +462,7 @@ def recover_ids(envelope: object) -> Recovered | None:
         correlation_id=_uuid_or_none(envelope.get("correlationid")) or command_id,
         actor=copy.deepcopy(actor) if actor else None,
         secrets=(token,) if isinstance(token, str) and token else (),
+        type=DELETE_TYPE if envelope.get("type") == DELETE_TYPE else COMMAND_TYPE,
     )
 
 
@@ -524,6 +552,14 @@ def build_reply(
         "ordering_key": f"project:{slug}",
     }
 
+    return _finish_reply(base, data, state, actor, error, secrets)
+
+
+def _finish_reply(
+    base: dict, data: dict, state: str, actor: dict | None, error: dict | None, secrets: tuple[str, ...]
+) -> dict:
+    """Validate a reply under the command's actor, then under the service's; a refused detailed
+    error text falls back to a generic one (the client must still get an answer)."""
     attempts: list[tuple[dict, dict | None]] = []
     if error is not None:
         generic = _GENERIC_ERRORS.get(state, _GENERIC_ERRORS["failed"])
@@ -656,6 +692,208 @@ def build_fact(
         "actor": copy.deepcopy(SERVICE_ACTOR),
         "ordering_key": f"project:{view.slug}",
         "data": data,
+    }
+    validate_envelope(envelope)
+    return envelope
+
+
+# --------------------------------------------------------------------------- delete (story 5.3)
+
+
+@dataclass(frozen=True)
+class DeleteView:
+    """What the pipeline needs from a validated ``artifact.delete`` command. Never log or persist
+    one whole: it holds the share token."""
+
+    command_id: str
+    correlation_id: str
+    slug: str
+    project_name: str
+    host: str
+    name: str
+    url_date: str | None
+    location: str  # the internal ordering location: the same string create's view computes
+    wire_location: str  # the AD-5 location the artifact_id and the idempotency_key are made of
+    artifact_id: str
+    idempotency_key: str
+    requested_at: datetime
+    origin: dict
+    actor: dict
+    share_token_sha256: str | None
+    prefix: str | None  # storage key prefix of a MinIO host, trailing "/"; None for r2-video
+    share_token: str | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_envelope(cls, envelope: dict) -> "DeleteView":
+        data = envelope["data"]
+        artifact = data["artifact"]
+        slug = data["project"]["slug"]
+        host = artifact["host"]
+        name = artifact["name"]
+        token = artifact.get("share_token") if host == "minio-share" else None
+        token_sha = hashlib.sha256(token.encode("utf-8")).hexdigest() if token else None
+        url_date = artifact.get("url_date")
+        wire_location = project_artifact_location(host, slug, url_date, name, token_sha)
+        artifact_id = str(uuid.uuid5(PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, wire_location))
+        # The same ordering location create uses, so a delete and a create of one URL serialize on
+        # one lock and compare against one head and one watermark.
+        if host == "minio-share":
+            location = f"minio-share|{token_sha}|{name}"
+            prefix: str | None = f"{token}/{name}/"
+        elif host == VIDEO_HOST:
+            location = f"{VIDEO_HOST}|{name}"
+            prefix = None
+        elif host == "minio-projects":
+            location = wire_location
+            prefix = f"{slug}/{url_date}/{name}/"
+        else:
+            location = wire_location
+            prefix = f"{slug}/{name}/"
+        return cls(
+            command_id=envelope["command_id"],
+            correlation_id=envelope["correlationid"],
+            slug=slug,
+            project_name=data["project"]["name"],
+            host=host,
+            name=name,
+            url_date=url_date,
+            location=location,
+            wire_location=wire_location,
+            artifact_id=artifact_id,
+            idempotency_key=envelope["idempotency_key"],
+            requested_at=parse_time(data["origin"]["requested_at"]),
+            origin=copy.deepcopy(data["origin"]),
+            actor=copy.deepcopy(envelope["actor"]),
+            share_token_sha256=token_sha,
+            prefix=prefix,
+            share_token=token,
+        )
+
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        return (self.share_token,) if self.share_token else ()
+
+
+def validate_delete(envelope: object) -> DeleteView:
+    """Validate an ``artifact.delete`` command (stdlib contract + JSON Schema) and return its view.
+
+    Raises ContractViolation / EnvelopeInvalid for a command the contract refuses, and
+    ValidationUnavailable when the validator itself cannot run (a transient, not a refusal).
+    """
+    if not isinstance(envelope, dict):
+        raise ContractViolation(f"envelope must be an object, got {type(envelope).__name__}")
+    if envelope.get("type") != DELETE_TYPE or envelope.get("kind") != "command":
+        raise ContractViolation(f"not a {DELETE_TYPE} command")
+    try:
+        validate_envelope(envelope)
+        return DeleteView.from_envelope(envelope)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ContractViolation(f"malformed command ({type(exc).__name__})") from None
+
+
+def build_delete_reply(
+    *,
+    command_id: str,
+    idempotency_key: str,
+    slug: str,
+    state: str,
+    now: datetime,
+    correlation_id: str | None = None,
+    actor: dict | None = None,
+    view: DeleteView | None = None,
+    objects_deleted: int = 0,
+    event_ids: list[str] | None = None,
+    error: dict | None = None,
+    secrets: tuple[str, ...] = (),
+) -> dict:
+    """A delete reply envelope (same type as the command, ``kind reply``), validated before it is
+    returned. ``artifact`` is present for deleted, absent and superseded; ``event_ids`` exactly
+    for deleted. A refused detailed error text falls back to a generic one."""
+    data: dict = {
+        "schema_version": 1,
+        "command_id": command_id,
+        "idempotency_key": idempotency_key,
+        "state": state,
+    }
+    if state in _DELETE_ARTIFACT_STATES:
+        if view is None:
+            raise ValueError(f"a {state!r} reply needs the command view")
+        artifact: dict = {
+            "artifact_id": view.artifact_id,
+            "host": view.host,
+            "name": view.name,
+        }
+        if view.host == "minio-projects":
+            artifact["url_date"] = view.url_date
+        elif view.host == "minio-share":
+            artifact["share_token_sha256"] = view.share_token_sha256
+        artifact["objects_deleted"] = int(objects_deleted)
+        data["artifact"] = artifact
+    if event_ids:
+        data["event_ids"] = list(event_ids)
+    base = {
+        "specversion": "1.0",
+        "id": str(uuid.uuid4()),
+        "source": SOURCE,
+        "type": DELETE_TYPE,
+        "subject": DELETE_REPLY_SUBJECT,
+        "time": iso(now),
+        "datacontenttype": "application/json",
+        "dataschema": f"apicurio://holyfields/{DELETE_TYPE}/versions/1",
+        "correlationid": correlation_id or command_id,
+        "causationid": command_id,
+        "producer": SERVICE,
+        "service": SERVICE,
+        "domain": "project",
+        "kind": "reply",
+        "schemaref": f"{DELETE_TYPE}.v1",
+        "ordering_key": f"project:{slug}",
+    }
+    return _finish_reply(base, data, state, actor, error, secrets)
+
+
+def deleted_fact_id(idempotency_key: str) -> str:
+    """The id of the fact a delete command commits: one command, one fact, deterministic."""
+    return str(uuid.uuid5(PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, f"{idempotency_key}|deleted"))
+
+
+def build_deleted_fact(view: DeleteView, *, now: datetime, objects_deleted: int) -> dict:
+    """The ``project.artifact.deleted`` fact for a delete command, validated. Carries no URL, token
+    or path; causation is the command."""
+    artifact: dict = {"artifact_id": view.artifact_id, "host": view.host, "name": view.name}
+    if view.host == "minio-projects":
+        artifact["url_date"] = view.url_date
+    elif view.host == "minio-share":
+        artifact["share_token_sha256"] = view.share_token_sha256
+    artifact["objects_deleted"] = int(objects_deleted)
+    origin = {"basis": "artifact_service", "tool": view.origin["tool"], "machine": view.origin["machine"]}
+    if "agent" in view.origin:
+        origin["agent"] = copy.deepcopy(view.origin["agent"])
+    origin["deleted_at"] = iso(now)
+    envelope = {
+        "specversion": "1.0",
+        "id": deleted_fact_id(view.idempotency_key),
+        "source": SOURCE,
+        "type": DELETED_TYPE,
+        "subject": "bloodbank.evt.project.artifact.deleted",
+        "time": iso(now),
+        "datacontenttype": "application/json",
+        "dataschema": f"apicurio://holyfields/{DELETED_TYPE}/versions/1",
+        "correlationid": view.correlation_id,
+        "causationid": view.command_id,
+        "producer": SERVICE,
+        "service": SERVICE,
+        "domain": "project",
+        "kind": "event",
+        "schemaref": f"{DELETED_TYPE}.v1",
+        "actor": copy.deepcopy(SERVICE_ACTOR),
+        "ordering_key": f"project:{view.slug}",
+        "data": {
+            "schema_version": 1,
+            "project": {"slug": view.slug, "name": view.project_name},
+            "artifact": artifact,
+            "origin": origin,
+        },
     }
     validate_envelope(envelope)
     return envelope

@@ -416,3 +416,44 @@ def test_fact_by_key_reads_through_an_index(tmp_path):
     names = {r[1] for r in led._db.execute("PRAGMA index_list(ledger)")}
     assert "ledger_idempotency_key" in names
     led.close()
+
+
+# ---------------------------------------------------------------- purge queue (story 5.3)
+
+
+def test_the_purge_queue_is_durable_per_command_and_insert_or_ignore(tmp_path):
+    path = tmp_path / "q.sqlite3"
+    ledger = Ledger(path)
+    ledger.queue_purge("c1", ["https://v.delo.sh/t/page", "https://v.delo.sh/t/a.mp4"], "2026-12-05T10:00:00Z")
+    ledger.queue_purge("c1", ["https://v.delo.sh/t/page"], "2026-12-05T10:00:05Z")  # a redelivery re-queues
+    ledger.queue_purge("c2", ["https://v.delo.sh/u/page"], "2026-12-05T10:00:06Z")
+    ledger.close()
+    ledger = Ledger(path)  # survives a restart
+    try:
+        assert ledger.queued_purges("c1") == ["https://v.delo.sh/t/page", "https://v.delo.sh/t/a.mp4"]
+        ledger.clear_purges("c1")
+        assert ledger.queued_purges("c1") == [] and ledger.queued_purges("c2") == ["https://v.delo.sh/u/page"]
+    finally:
+        ledger.close()
+
+
+def test_release_video_name_drops_the_binding_whoever_made_it(tmp_path):
+    ledger = Ledger(tmp_path / "q.sqlite3")
+    try:
+        ledger.bind_video_token("clip", "a" * 16, "sent", "c1", "2026-12-05T10:00:00Z")
+        assert ledger.release_video_name("clip") is True
+        assert ledger.video_token("clip") is None and ledger.release_video_name("clip") is False
+    finally:
+        ledger.close()
+
+
+def test_a_deleted_command_counts_as_a_success_for_the_seed(tmp_path):
+    ledger = Ledger(tmp_path / "q.sqlite3")
+    try:
+        ledger.commit(
+            command_id="c1", idempotency_key="k1", artifact_id=None, state="deleted", final=True,
+            reply_json="{}", now="2026-12-05T10:00:00Z",
+        )
+        assert ledger.last_success_time() == "2026-12-05T10:00:00Z"
+    finally:
+        ledger.close()

@@ -26,7 +26,7 @@ from ..pipeline import Pipeline, Ports
 from ..runtime import (
     DURABLE,
     FACT_SUBJECT,
-    FILTER_SUBJECT,
+    FILTER_SUBJECTS,
     REPLY_SUBJECT,
     STOP_GRACE_S,
     STREAM,
@@ -107,11 +107,11 @@ class JsBus:
             self._js.publish(subject, payload, timeout=5, headers={"Nats-Msg-Id": msg_id}),
         )
 
-    def publish_reply(self, payload: bytes, msg_id: str) -> None:
-        self._publish(REPLY_SUBJECT, payload, msg_id)
+    def publish_reply(self, payload: bytes, msg_id: str, subject: str | None = None) -> None:
+        self._publish(subject or REPLY_SUBJECT, payload, msg_id)
 
-    def publish_fact(self, payload: bytes, msg_id: str) -> None:
-        self._publish(FACT_SUBJECT, payload, msg_id)
+    def publish_fact(self, payload: bytes, msg_id: str, subject: str | None = None) -> None:
+        self._publish(subject or FACT_SUBJECT, payload, msg_id)
 
 
 # --------------------------------------------------------------------------- durable
@@ -204,7 +204,9 @@ class Runtime:
         try:
             js = nc.jetstream()
             await ensure_consumer(nc, self.settings)
-            sub = await js.pull_subscribe(FILTER_SUBJECT, durable=DURABLE, stream=STREAM)
+            # The durable (filter_subjects) is made by ensure_consumer; bind to it, never re-derive
+            # a filter from a subject (a pull_subscribe with one subject would drift it back).
+            sub = await js.pull_subscribe_bind(DURABLE, stream=STREAM)
 
             ports = Ports(
                 store=self._store,

@@ -229,6 +229,22 @@ def test_find_token_picks_the_newest_page_for_the_name_across_pages(tmp_path):
     assert r2.calls.count("list") >= 3  # paged through the whole bucket
 
 
+def test_find_tokens_returns_every_token_holding_the_name_oldest_first(tmp_path):
+    r2 = FakeR2(page_size=2)
+    sink = R2VideoSink(r2)
+    f = tmp_path / "x"
+    f.write_bytes(b"x")
+    sink.put_file(f"{TOKEN_A}/clip", f, "text/html", "c", sha(b"x"))  # oldest page for `clip`
+    sink.put_file(f"{TOKEN_A}/clip-sibling", f, "text/html", "c", sha(b"x"))  # a sibling name never matches
+    sink.put_file(f"{TOKEN_B}/clip", f, "text/html", "c", sha(b"x"))  # newest page for `clip`
+    sink.put_file("not-a-token/clip", f, "text/html", "c", sha(b"x"))  # a non-token prefix is ignored
+    sink.put_file(f"{TOKEN_B}/sub/clip", f, "text/html", "c", sha(b"x"))  # not a page at the token root
+    assert sink.find_tokens("clip") == [TOKEN_A, TOKEN_B]
+    assert sink.find_tokens("clip-sibling") == [TOKEN_A]
+    assert sink.find_tokens("absent") == []
+    assert r2.calls.count("list") >= 3  # paged through the whole bucket
+
+
 def test_find_token_accepts_names_with_dots_and_underscores(tmp_path, r2):
     sink = R2VideoSink(r2)
     f = tmp_path / "x"

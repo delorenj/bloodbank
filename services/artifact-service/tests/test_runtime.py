@@ -28,7 +28,8 @@ from artifact_service.runtime import (
 from conftest import PUBLIC, T0, FakeBus, FakeDelivery, make_command, manifest_keys, view_of
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "jsz_commands.json"
-FILTER = runtime.FILTER_SUBJECT
+CREATE_FILTER, DELETE_FILTER = runtime.FILTER_SUBJECTS
+FILTER = CREATE_FILTER
 
 
 def jsz():
@@ -58,8 +59,12 @@ def eventually(predicate, timeout=5.0):
 def test_consumer_config_is_canonical():
     cfg = consumer_config()
     assert cfg["durable_name"] == "bloodbank-artifact-service"
-    assert cfg["filter_subject"] == "bloodbank.cmd.project.artifact.create"
-    assert "filter_subjects" not in cfg
+    # One durable serves both commands (story 5.3): the plain single filter is gone.
+    assert cfg["filter_subjects"] == [
+        "bloodbank.cmd.project.artifact.create",
+        "bloodbank.cmd.project.artifact.delete",
+    ]
+    assert "filter_subject" not in cfg
     assert cfg["ack_policy"] == "explicit"
     assert cfg["deliver_policy"] == "all"  # a workqueue stream refuses "new"
     assert cfg["ack_wait"] == 120 * 1_000_000_000
@@ -106,6 +111,18 @@ def test_overlap_reads_filter_subject_and_filter_subjects_and_skips_our_own_dura
     assert names == {"wide", "multi", "nofilter"}
 
 
+def test_the_delete_subject_is_overlap_checked_too():
+    for flt in ("bloodbank.cmd.project.artifact.delete", "bloodbank.cmd.project.artifact.*"):
+        doc = with_consumer(jsz(), "grabs-delete", filter_subject=flt)
+        with pytest.raises(OverlapError) as info:
+            plan_consumer(None, doc)
+        assert "grabs-delete" in str(info.value)
+        assert "artifact.delete" in str(info.value) and "artifact.create" in str(info.value)
+    # a durable on create only still overlaps (create is half of ours)
+    with pytest.raises(OverlapError):
+        plan_consumer(consumer_config(), with_consumer(jsz(), "grabs-create", filter_subject=CREATE_FILTER))
+
+
 def test_incomplete_inventory_or_missing_stream_is_refused():
     doc = jsz()
     doc["account_details"][0]["stream_detail"][0]["state"]["consumer_count"] += 1
@@ -144,6 +161,13 @@ def test_plan_binds_an_identical_durable_and_updates_a_drifted_one():
     assert plan.action == "update" and set(plan.drift) == {"ack_wait", "max_deliver"}
     multi = consumer_config() | {"filter_subjects": [FILTER, "bloodbank.cmd.x.y.z"]}
     assert "filter_subjects" in plan_consumer(multi, jsz()).drift
+    # the old single filter (the live durable before story 5.3) is drift, not a bind
+    legacy = {k: v for k, v in consumer_config().items() if k != "filter_subjects"} | {"filter_subject": FILTER}
+    plan = plan_consumer(legacy, jsz())
+    assert plan.action == "update" and set(plan.drift) == {"filter_subject", "filter_subjects"}
+    # a reordered list is the same config
+    reordered = consumer_config() | {"filter_subjects": [DELETE_FILTER, CREATE_FILTER]}
+    assert plan_consumer(reordered, jsz()) == ConsumerPlan("bind")
 
 
 # ---------------------------------------------------------------- lanes
@@ -157,6 +181,8 @@ def test_lane_classification():
         assert lane_for(payload(kind)) == "fast"
     for kind in ("video", "gallery"):
         assert lane_for(payload(kind)) == "heavy"
+    # a delete carries no kind (the artifact is addressed, not described): it takes the fast lane
+    assert lane_for(json.dumps({"data": {"artifact": {"host": "r2-video", "name": "x"}}})) == "fast"
     for junk in (b"not json", b"{}", b"[]", b"null", json.dumps({"data": {"artifact": {"kind": 7}}})):
         assert lane_for(junk) == "fast"
 

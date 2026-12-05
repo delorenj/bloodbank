@@ -97,6 +97,23 @@ def test_ensure_consumer_updates_a_drifted_durable(nb, monkeypatch):
     assert nc.subjects() == [INFO, CREATE] and nc.calls[1][1]["action"] == "update"
 
 
+def test_ensure_consumer_updates_the_live_single_filter_durable_to_two_filters(nb, monkeypatch):
+    """The durable that ran before story 5.3 has a plain ``filter_subject``: it is drift, and the
+    update carries both subjects as ``filter_subjects`` (no plain filter alongside)."""
+    clean_jsz(monkeypatch, nb)
+    legacy = {k: v for k, v in consumer_config().items() if k != "filter_subjects"}
+    legacy["filter_subject"] = "bloodbank.cmd.project.artifact.create"
+    nc = StubConn({INFO: {"config": legacy}, CREATE: {"config": {}}})
+    assert asyncio.run(nb.ensure_consumer(nc, Settings())) == "update"
+    sent = nc.calls[1][1]
+    assert sent["action"] == "update"
+    assert sent["config"]["filter_subjects"] == [
+        "bloodbank.cmd.project.artifact.create",
+        "bloodbank.cmd.project.artifact.delete",
+    ]
+    assert "filter_subject" not in sent["config"]
+
+
 def test_ensure_consumer_binds_an_identical_durable_without_a_create_call(nb, monkeypatch):
     clean_jsz(monkeypatch, nb)
     nc = StubConn({INFO: {"config": consumer_config()}})
@@ -131,6 +148,27 @@ def test_jsbus_publishes_reply_and_fact_with_the_envelope_id_as_msg_id(nb, loop_
     assert sent[0][2] == {"Nats-Msg-Id": reply["id"]}
     assert sent[1][0] == "bloodbank.evt.project.artifact.published"
     assert sent[1][2] == {"Nats-Msg-Id": fact["id"]}
+
+
+def test_jsbus_publishes_on_the_envelopes_own_subject(nb, loop_thread):
+    sent = []
+
+    class Js:
+        async def publish(self, subject, payload, timeout=None, headers=None):
+            sent.append((subject, headers))
+
+    bus = nb.JsBus(Js(), loop_thread)
+    bus.publish_reply(b"{}", "r1", subject="bloodbank.rpy.project.artifact.delete")
+    bus.publish_fact(b"{}", "f1", subject="bloodbank.evt.project.artifact.deleted")
+    bus.publish_reply(b"{}", "r2", subject=None)  # no subject: the create default
+    bus.publish_fact(b"{}", "f2")
+    assert [s for s, _ in sent] == [
+        "bloodbank.rpy.project.artifact.delete",
+        "bloodbank.evt.project.artifact.deleted",
+        "bloodbank.rpy.project.artifact.create",
+        "bloodbank.evt.project.artifact.published",
+    ]
+    assert [h["Nats-Msg-Id"] for _, h in sent] == ["r1", "f1", "r2", "f2"]
 
 
 def test_jsdelivery_nak_passes_the_delay_through(nb, loop_thread):
@@ -177,8 +215,14 @@ def _runtime(
     from artifact_service.ledger import Ledger
 
     class Js:
-        async def pull_subscribe(self, *a, **k):
+        bound: list = []  # (durable, stream) of every pull_subscribe_bind
+
+        async def pull_subscribe_bind(self, durable, stream=None, **k):
+            self.bound.append((durable, stream))
             return sub
+
+        async def pull_subscribe(self, *a, **k):  # the old single-subject path must not come back
+            raise AssertionError("the runtime must bind the durable, not derive a filter from a subject")
 
         async def stream_info(self, name):
             if stream_state is None:

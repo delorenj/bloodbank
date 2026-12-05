@@ -1,0 +1,49 @@
+{
+  "specversion": "1.0",
+  "id": "09758524-df31-5943-89da-d9886f0ff521",
+  "source": "urn:33god:service:artifact-service",
+  "type": "bloodbank.project.artifact.deleted",
+  "subject": "bloodbank.evt.project.artifact.deleted",
+  "time": "2026-12-05T10:15:03Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.artifact.deleted/versions/1",
+  "correlationid": "04a1f7d5-8e62-4db9-8f30-a1524ebd9f68",
+  "causationid": "04a1f7d5-8e62-4db9-8f30-a1524ebd9f68",
+  "producer": "artifact-service",
+  "service": "artifact-service",
+  "domain": "project",
+  "kind": "event",
+  "schemaref": "bloodbank.project.artifact.deleted.v1",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.service.artifact-service",
+    "cli": null,
+    "provider": null,
+    "model": null
+  },
+  "ordering_key": "project:bloodbank",
+  "data": {
+    "schema_version": 1,
+    "project": {
+      "slug": "bloodbank",
+      "name": "bloodbank"
+    },
+    "artifact": {
+      "artifact_id": "10605598-fd4b-5e39-a446-d98d6efafae2",
+      "name": "contract-probe-video",
+      "host": "r2-video",
+      "objects_deleted": 3
+    },
+    "origin": {
+      "basis": "artifact_service",
+      "tool": "video.py",
+      "machine": "big-chungus",
+      "agent": {
+        "cli": "claude",
+        "session_id": "00000000-0000-4000-8000-000000000000",
+        "agent_name": "contract-probe"
+      },
+      "deleted_at": "2026-12-05T10:15:03Z"
+    }
+  }
+}

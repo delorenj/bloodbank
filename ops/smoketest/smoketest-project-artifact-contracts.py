@@ -30,6 +30,7 @@ HOOK_TESTS = REPO / "services" / "agent-hooks" / "tests"
 HOOK_MODULES = (
     "test_project_artifact_create",
     "test_project_artifact_published",
+    "test_project_artifact_delete",
     "test_bb_emit_artifact_create",
 )
 

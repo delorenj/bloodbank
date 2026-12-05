@@ -1230,6 +1230,24 @@ class LocalVideoSink:
                 continue
         return max(found)[1] if found else None
 
+    def find_tokens(self, name: str) -> list[str]:
+        """Every token directory that holds a page called ``name``, oldest first."""
+        found: list[tuple[float, str]] = []
+        try:
+            entries = list(self.root.iterdir())
+        except OSError:
+            return []
+        for entry in entries:
+            if not entry.is_dir() or not _TOKEN_DIR.fullmatch(entry.name):
+                continue
+            try:
+                page = entry / name
+                if page.is_file():
+                    found.append((page.stat().st_mtime, entry.name))
+            except OSError:
+                continue
+        return [token for _, token in sorted(found)]
+
     def sha256(self, key: str) -> str | None:
         try:
             target = self._path(key)

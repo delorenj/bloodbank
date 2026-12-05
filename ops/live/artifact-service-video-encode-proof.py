@@ -83,10 +83,10 @@ class RecordingBus:
         self.replies: list[dict] = []
         self.facts: list[dict] = []
 
-    def publish_reply(self, payload: bytes, msg_id: str) -> None:
+    def publish_reply(self, payload: bytes, msg_id: str, subject: str | None = None) -> None:
         self.replies.append(json.loads(payload))
 
-    def publish_fact(self, payload: bytes, msg_id: str) -> None:
+    def publish_fact(self, payload: bytes, msg_id: str, subject: str | None = None) -> None:
         self.facts.append(json.loads(payload))
 
 

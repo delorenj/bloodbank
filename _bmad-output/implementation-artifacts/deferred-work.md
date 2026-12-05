@@ -309,3 +309,19 @@ source_spec: `spec-5-2-sidecar-sends-commands.md`
 severity: medium
 reason: .bmad-loop/policy.toml [verify] runs test_sidecar.py and test_artifact_parity.py but not test_broker.py; smoketest-project-artifact-contracts.py loads only test_sidecar; no mise task or CI workflow names test_broker. Its assertions (Nats-Msg-Id == command_id on a real WorkQueue stream, no Bb-Resend on the first send, the reply over the core subscription, no durable on BLOODBANK_COMMANDS, crash-recovery resend) are protected only when someone runs it by hand. The gap predates story 5.2; the story moved more of the broker contract into this file.
 status: open
+
+### DW-40: An r2-video delete sent from a different project directory carries a deleted fact and reply whose artifact_id differs from the original published fact's.
+origin: spec-deferred 35d255af23df
+location: services/artifact-service/artifact_service/contract.py:736
+source_spec: `spec-5-3-delete-through-the-service.md`
+severity: low
+reason: video.py takes the project slug from the current directory (video_project). The r2-video ledger location is name-only (`r2-video|<name>`), but artifact_id is uuid5 of the wire location, which includes the slug (contract.py:736-744). The delete still removes the right objects because the lock and head key on the name. Create from a second directory already has the same mismatch, so the root cause is the pre-existing r2-video identity model (story 3.x), not the delete path. Settle it by choosing one rule: make r2-video artifact_id name-only, or use the head's artifact_id in the deleted fact and reply.
+status: open
+
+### DW-41: A minio-share delete sent under a different project than the share's create carries a deleted fact and reply whose artifact_id differs from the published fact's.
+origin: spec-deferred 356593121a39
+location: services/artifact-service/artifact_service/contract.py:737
+source_spec: `spec-5-3-delete-through-the-service.md`
+severity: low
+reason: The share ordering location is `minio-share|<token_sha>|<name>` (no slug), so the delete finds and removes the right share whatever project it names. But DeleteView.artifact_id is uuid5 of the wire location `minio-share|<slug>||<name>|<token_sha>`, which includes the slug. publish.py --delete takes the project from the current directory. This is the same pre-existing identity model as the r2-video item above (slug-free ordering location, slug-scoped artifact_id), on a second host. Settle it with the same one-rule choice for both hosts.
+status: open

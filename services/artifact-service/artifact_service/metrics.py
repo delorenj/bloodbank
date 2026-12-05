@@ -25,10 +25,10 @@ __all__ = [
 ]
 
 UNKNOWN = "unknown"
-STATES = frozenset({"published", "duplicate", "superseded", "rejected", "failed"})
+STATES = frozenset({"published", "duplicate", "superseded", "rejected", "failed", "deleted", "absent"})
 KINDS = frozenset({"page", "file", "folder", "video", "gallery"})
 HOSTS = frozenset({"minio-projects", "minio-share", "minio-private", "r2-video"})
-SUCCESS_STATES = frozenset({"published", "duplicate"})
+SUCCESS_STATES = frozenset({"published", "duplicate", "deleted"})
 
 _GAUGES = (
     ("artifact_service_stream_bytes", "stream_bytes", "Bytes held by the BLOODBANK_COMMANDS stream."),

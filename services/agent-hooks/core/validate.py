@@ -174,6 +174,8 @@ EVENT_ACTIONS = frozenset({
     "published",
     # agent.invocation.cancel_rejected: the typed answer to an agent.invocation.cancel with nothing to stop
     "cancel_rejected",
+    # project.artifact.deleted: artifact-service removed an artifact's objects (event pair of the delete command)
+    "deleted",
 })
 
 COMMAND_ACTIONS = frozenset({
@@ -185,6 +187,8 @@ COMMAND_ACTIONS = frozenset({
     "steward",
     # audio.harvest.publish: publish a reviewed harvest as tickets (event pair: published)
     "publish",
+    # project.artifact.delete: remove one artifact location through artifact-service (event pair: deleted)
+    "delete",
 })
 
 # (domain, entity) pairs that are allowlisted individually but retired together.
@@ -380,6 +384,10 @@ PROJECT_ARTIFACT_TYPE = "bloodbank.project.artifact.created"
 PROJECT_ARTIFACT_PUBLISHED_TYPE = "bloodbank.project.artifact.published"
 # I-16: the one door for creating an artifact (command + reply share one type and one schema).
 PROJECT_ARTIFACT_CREATE_TYPE = "bloodbank.project.artifact.create"
+# I-16 (story 5.3): the one door for deleting one (command + reply share one type and one schema),
+# and the fact artifact-service emits after it removed the objects.
+PROJECT_ARTIFACT_DELETE_TYPE = "bloodbank.project.artifact.delete"
+PROJECT_ARTIFACT_DELETED_TYPE = "bloodbank.project.artifact.deleted"
 # PROJECT_DEVICE_ENROLL_TYPE is the command+reply type for device enrollment; the reply retains it.
 PROJECT_DEVICE_ENROLL_TYPE = "bloodbank.project.device.enroll"
 # Lifecycle facts for device enrollment (all events are narrow, no project object).
@@ -1734,6 +1742,338 @@ def _assert_project_artifact_create_reply(envelope: dict, data: dict) -> None:
     _project_refuse_share_token_key(data, "data")
 
 
+# --------------------------------------------------------------------------
+# §11.4.2 - bloodbank.project.artifact.delete (command + reply) and .deleted (fact), I-16
+# --------------------------------------------------------------------------
+
+PROJECT_ARTIFACT_DELETE_MAX_BYTES = PROJECT_ARTIFACT_CREATE_MAX_BYTES
+# A delete names an EXISTING location, and a location starts with its host (AD-5): so the host
+# is sent here (a create derives it from the audience and kind instead).
+PROJECT_ARTIFACT_DELETE_HOSTS = frozenset({"minio-projects", "minio-share", "minio-private", PROJECT_ARTIFACT_CREATE_VIDEO_HOST})
+PROJECT_ARTIFACT_DELETE_STATES = frozenset({"deleted", "absent", "superseded", "rejected", "failed"})
+_DELETE_ARTIFACT_STATES = frozenset({"deleted", "absent", "superseded"})
+PROJECT_ARTIFACT_SERVICE_ACTOR_ID = "bloodbank.service.artifact-service"
+
+
+def project_artifact_delete_idempotency_key(data: dict) -> str:
+    """The idempotency_key (and command envelope id basis) of a delete command: uuid5(NS,
+    '<location>|delete|<origin.requested_at>') where the location is the AD-5 location of the
+    artifact (a minio-share location appends sha256(share_token)).
+
+    Raises KeyError/TypeError on a payload too broken to derive it (callers then leave it to
+    assert_contract to name the real problem); ValueError on a lone surrogate.
+    """
+    artifact = data["artifact"]
+    host = artifact["host"]
+    token_sha = None
+    if host == "minio-share":
+        token_sha = hashlib.sha256(artifact["share_token"].encode("utf-8")).hexdigest()
+    location = project_artifact_location(
+        host, data["project"]["slug"], artifact.get("url_date"), artifact["name"], token_sha
+    )
+    return str(
+        uuid.uuid5(PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, f"{location}|delete|{data['origin']['requested_at']}")
+    )
+
+
+def _delete_envelope_fields(envelope: dict, ce_type: str, label: str) -> None:
+    for field, expected in (
+        ("specversion", "1.0"),
+        ("schemaref", f"{ce_type}.v1"),
+        ("dataschema", f"apicurio://holyfields/{ce_type}/versions/1"),
+        ("datacontenttype", "application/json"),
+    ):
+        if envelope.get(field) != expected:
+            raise ContractViolation(f"project {label} envelope.{field} must equal {expected!r}")
+    if not isinstance(envelope.get("subject"), str):
+        raise ContractViolation(f"project {label} envelope.subject is required")
+    if not isinstance(envelope.get("source"), str) or not envelope["source"]:
+        raise ContractViolation(f"project {label} envelope.source must be a non-empty string")
+    if not _is_rfc3339_datetime(envelope.get("time")):
+        raise ContractViolation(f"project {label} envelope.time must be an RFC 3339 date-time")
+    _create_uuid(envelope.get("id"), f"{label} envelope.id")
+    _create_uuid(envelope.get("correlationid"), f"{label} envelope.correlationid")
+
+
+def _assert_project_artifact_delete(envelope: dict) -> None:
+    """Cross-field invariants for bloodbank.project.artifact.delete (§11.4.2), command and reply.
+
+    Mirrors the JSON Schema for stdlib-only producers and adds what a schema cannot see: the
+    envelope id equals command_id, the idempotency_key is recomputed (AD-5), the host decides
+    which of url_date / share_token exist, a reply is caused by its command, and the share token
+    travels only in the command.
+    """
+    _delete_envelope_fields(envelope, PROJECT_ARTIFACT_DELETE_TYPE, "artifact.delete")
+    if "causationid" not in envelope:
+        raise ContractViolation("project artifact.delete envelope.causationid is required (null or a uuid)")
+    if envelope["causationid"] is not None:
+        _create_uuid(envelope["causationid"], "artifact.delete envelope.causationid")
+    data = envelope.get("data")
+    if not isinstance(data, dict):
+        raise ContractViolation("project artifact.delete data must be an object")
+    if envelope.get("kind") == "command":
+        _assert_project_artifact_delete_command(envelope, data)
+    else:
+        _assert_project_artifact_delete_reply(envelope, data)
+
+
+def _assert_project_artifact_delete_command(envelope: dict, data: dict) -> None:
+    try:
+        size = len(json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError, UnicodeError):
+        raise ContractViolation("project artifact.delete command is not serializable JSON") from None
+    if size > PROJECT_ARTIFACT_DELETE_MAX_BYTES:
+        raise ContractViolation(
+            f"project artifact.delete command is {size} bytes serialized; at most "
+            f"{PROJECT_ARTIFACT_DELETE_MAX_BYTES} (512 KiB)"
+        )
+    _create_keys(data, {"schema_version", "project", "artifact", "origin"}, "data")
+    for key in ("project", "artifact", "origin"):
+        if key not in data:
+            raise ContractViolation(f"project artifact.delete data.{key} is required")
+    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+        raise ContractViolation("project data.schema_version must be 1")
+
+    project = _create_keys(data["project"], {"slug", "name"}, "data.project")
+    slug = project.get("slug")
+    _published_str(slug, "data.project.slug", lo=1, hi=64, pattern=_PUBLISHED_SLUG_RE)
+    _published_str(project.get("name"), "data.project.name", lo=1, hi=120)
+    if envelope.get("ordering_key") != f"project:{slug}":
+        raise ContractViolation(
+            f"project envelope.ordering_key must be 'project:{slug}' (§11.1), "
+            f"got {envelope.get('ordering_key')!r}"
+        )
+
+    artifact = _create_keys(data["artifact"], {"host", "name", "url_date", "share_token"}, "data.artifact")
+    for key in ("host", "name"):
+        if key not in artifact:
+            raise ContractViolation(f"project artifact.delete data.artifact.{key} is required")
+    host = artifact["host"]
+    if not _create_member(host, PROJECT_ARTIFACT_DELETE_HOSTS):
+        raise ContractViolation(
+            f"project data.artifact.host must be one of {sorted(PROJECT_ARTIFACT_DELETE_HOSTS)}"
+        )
+    _published_str(artifact["name"], "data.artifact.name", lo=1, hi=200, pattern=_CREATE_NAME_RE)
+    if host == "minio-projects":
+        if "url_date" not in artifact:
+            raise ContractViolation("project data.artifact.url_date is required for host 'minio-projects'")
+        _create_date(artifact["url_date"], "data.artifact.url_date")
+    elif "url_date" in artifact:
+        raise ContractViolation("project data.artifact.url_date is only for host 'minio-projects'")
+    if host == "minio-share":
+        if "share_token" not in artifact:
+            raise ContractViolation("project data.artifact.share_token is required for host 'minio-share'")
+        _published_str(
+            artifact["share_token"], "data.artifact.share_token", lo=16, hi=64, pattern=_CREATE_SHARE_TOKEN_RE
+        )
+    elif "share_token" in artifact:
+        raise ContractViolation("project data.artifact.share_token is only for host 'minio-share'")
+
+    origin = _create_keys(data["origin"], {"tool", "machine", "agent", "requested_at"}, "data.origin")
+    if not _create_member(origin.get("tool"), PROJECT_ARTIFACT_CREATE_TOOLS):
+        raise ContractViolation(
+            f"project data.origin.tool must be one of {sorted(PROJECT_ARTIFACT_CREATE_TOOLS)}"
+        )
+    _published_str(origin.get("machine"), "data.origin.machine", lo=1, hi=63, pattern=_PUBLISHED_MACHINE_RE)
+    if "agent" in origin:
+        _create_agent(origin["agent"], "data.origin.agent")
+    if not _is_rfc3339_datetime(origin.get("requested_at")):
+        raise ContractViolation("project data.origin.requested_at must be an RFC 3339 date-time")
+
+    _project_refuse_paths_anywhere(data, "data")
+    _project_refuse_share_urls(data, "data")
+
+    command_id = _create_uuid(envelope.get("command_id"), "artifact.delete envelope.command_id")
+    if command_id != envelope.get("id"):
+        raise ContractViolation(
+            "project artifact.delete envelope.id must equal command_id (one uuid4 minted once, "
+            "identical on every resend: it is also the Nats-Msg-Id)"
+        )
+    expected_key = project_artifact_delete_idempotency_key(data)
+    if envelope.get("idempotency_key") != expected_key:
+        raise ContractViolation(
+            "project artifact.delete envelope.idempotency_key must be "
+            "uuid5(NS, 'host|project|url_date|name[|share_token_sha256]|delete|requested_at') "
+            f"= {expected_key}"
+        )
+
+
+def _delete_artifact_shape(artifact: dict, where: str, slug: str) -> None:
+    """The reply artifact and the fact artifact share one host rule and one artifact_id formula."""
+    host = artifact.get("host")
+    if not _create_member(host, PROJECT_ARTIFACT_DELETE_HOSTS):
+        raise ContractViolation(
+            f"project {where}.host must be one of {sorted(PROJECT_ARTIFACT_DELETE_HOSTS)}"
+        )
+    _published_str(artifact.get("name"), f"{where}.name", lo=1, hi=200, pattern=_CREATE_NAME_RE)
+    _create_uuid(artifact.get("artifact_id"), f"{where}.artifact_id")
+    _create_uint(artifact.get("objects_deleted"), f"{where}.objects_deleted")
+    if host == "minio-projects":
+        if "url_date" not in artifact:
+            raise ContractViolation(f"project {where}.url_date is required for host 'minio-projects'")
+        _create_date(artifact["url_date"], f"{where}.url_date")
+    elif "url_date" in artifact:
+        raise ContractViolation(f"project {where}.url_date is only for host 'minio-projects'")
+    if host == "minio-share":
+        if not _is_sha256_hex(artifact.get("share_token_sha256")):
+            raise ContractViolation(
+                f"project {where}.share_token_sha256 (sha256 hex) is required for host 'minio-share'"
+            )
+    elif "share_token_sha256" in artifact:
+        raise ContractViolation(f"project {where}.share_token_sha256 is only for host 'minio-share'")
+    expected = str(
+        uuid.uuid5(
+            PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
+            project_artifact_location(
+                host, slug, artifact.get("url_date"), artifact["name"], artifact.get("share_token_sha256")
+            ),
+        )
+    )
+    if artifact["artifact_id"] != expected:
+        raise ContractViolation(
+            f"project {where}.artifact_id must be uuid5(NS, 'host|project|url_date|name"
+            f"[|share_token_sha256]') = {expected}"
+        )
+
+
+def _assert_project_artifact_delete_reply(envelope: dict, data: dict) -> None:
+    for field in ("producer", "service"):
+        if envelope.get(field) != PROJECT_ARTIFACT_SERVICE:
+            raise ContractViolation(
+                f"project artifact.delete reply envelope.{field} must be {PROJECT_ARTIFACT_SERVICE!r}"
+            )
+    # A reply carries no project object: the ordering_key bucket is the slug's only carrier.
+    bucket = _CREATE_ORDERING_RE.fullmatch(str(envelope.get("ordering_key")))
+    if not bucket or len(bucket.group(1)) > 64:
+        raise ContractViolation(
+            "project artifact.delete reply envelope.ordering_key must be 'project:<slug>' (§11.1)"
+        )
+    slug = bucket.group(1)
+
+    _create_keys(
+        data,
+        {"schema_version", "command_id", "idempotency_key", "state", "artifact", "event_ids", "error"},
+        "data",
+    )
+    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+        raise ContractViolation("project data.schema_version must be 1")
+    command_id = _create_uuid(data.get("command_id"), "artifact.delete reply data.command_id")
+    _create_uuid(data.get("idempotency_key"), "artifact.delete reply data.idempotency_key")
+    if envelope.get("causationid") != command_id:
+        raise ContractViolation(
+            "project artifact.delete reply envelope.causationid must equal data.command_id "
+            "(a reply is caused by its command)"
+        )
+    state = data.get("state")
+    if not _create_member(state, PROJECT_ARTIFACT_DELETE_STATES):
+        raise ContractViolation(
+            f"project artifact.delete reply data.state must be one of {sorted(PROJECT_ARTIFACT_DELETE_STATES)}"
+        )
+
+    if "artifact" in data:
+        artifact = _create_keys(
+            data["artifact"],
+            {"artifact_id", "host", "name", "url_date", "share_token_sha256", "objects_deleted"},
+            "data.artifact",
+        )
+        for key in ("artifact_id", "host", "name", "objects_deleted"):
+            if key not in artifact:
+                raise ContractViolation(f"project artifact.delete reply data.artifact.{key} is required")
+        _delete_artifact_shape(artifact, "data.artifact", slug)
+    elif state in _DELETE_ARTIFACT_STATES:
+        raise ContractViolation(f"project artifact.delete reply state {state!r} requires data.artifact")
+
+    if state == "deleted":
+        ids = data.get("event_ids")
+        if not isinstance(ids, list) or not ids:
+            raise ContractViolation("project artifact.delete reply state 'deleted' requires data.event_ids")
+        for index, event_id in enumerate(ids):
+            _create_uuid(event_id, f"artifact.delete reply data.event_ids[{index}]")
+    elif "event_ids" in data:
+        raise ContractViolation(
+            f"project artifact.delete reply state {state!r} must not carry data.event_ids "
+            "(only deleted names a fact)"
+        )
+
+    if state in _CREATE_ERROR_STATES:
+        error = _create_keys(data.get("error"), {"code", "message", "retryable"}, "data.error")
+        _published_str(error.get("code"), "data.error.code", lo=1, hi=64, pattern=_CREATE_ERROR_CODE_RE)
+        _published_str(error.get("message"), "data.error.message", lo=1, hi=1000)
+        if type(error.get("retryable")) is not bool:
+            raise ContractViolation("project data.error.retryable must be a boolean")
+        if state == "rejected" and error["retryable"] is not False:
+            raise ContractViolation("project artifact.delete reply 'rejected' is permanent: error.retryable must be false")
+    elif "error" in data:
+        raise ContractViolation(
+            f"project artifact.delete reply state {state!r} must not carry data.error "
+            "(only rejected and failed)"
+        )
+
+    _project_refuse_paths_anywhere(data, "data")
+    _project_refuse_share_urls(data, "data")
+    _project_refuse_share_token_key(data, "data")
+
+
+def _assert_project_artifact_deleted(envelope: dict, data: dict, slug: str) -> None:
+    """Cross-field invariants for bloodbank.project.artifact.deleted (§11.4.2): the fact the
+    artifact-service emits after it removed a location's objects. Produced by the service only,
+    caused by its delete command, and it carries no URL, no share token and no path."""
+    _delete_envelope_fields(envelope, PROJECT_ARTIFACT_DELETED_TYPE, "artifact.deleted")
+    for field in ("producer", "service"):
+        if envelope.get(field) != PROJECT_ARTIFACT_SERVICE:
+            raise ContractViolation(
+                f"project artifact.deleted envelope.{field} must be {PROJECT_ARTIFACT_SERVICE!r}"
+            )
+    actor = envelope.get("actor")
+    if (
+        not isinstance(actor, dict)
+        or actor.get("type") != "service"
+        or actor.get("agent_id") != PROJECT_ARTIFACT_SERVICE_ACTOR_ID
+    ):
+        raise ContractViolation(
+            f"project artifact.deleted envelope.actor must be the service actor ({PROJECT_ARTIFACT_SERVICE_ACTOR_ID!r})"
+        )
+    _create_uuid(envelope.get("causationid"), "artifact.deleted envelope.causationid (the delete command_id)")
+
+    _project_refuse_paths_anywhere(data, "data")
+    _project_refuse_share_token_key(data, "data")
+    _project_refuse_share_urls(data, "data")
+    _create_keys(data, {"schema_version", "project", "artifact", "origin"}, "data")
+    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+        raise ContractViolation("project data.schema_version must be 1")
+    for key in ("project", "artifact", "origin"):
+        if key not in data:
+            raise ContractViolation(f"project artifact.deleted data.{key} is required")
+    project = _create_keys(data["project"], {"slug", "name"}, "data.project")
+    _published_str(project.get("slug"), "data.project.slug", lo=1, hi=64, pattern=_PUBLISHED_SLUG_RE)
+    _published_str(project.get("name"), "data.project.name", lo=1, hi=120)
+
+    artifact = _create_keys(
+        data["artifact"],
+        {"artifact_id", "name", "host", "url_date", "share_token_sha256", "objects_deleted"},
+        "data.artifact",
+    )
+    for key in ("artifact_id", "name", "host", "objects_deleted"):
+        if key not in artifact:
+            raise ContractViolation(f"project artifact.deleted data.artifact.{key} is required")
+    _delete_artifact_shape(artifact, "data.artifact", slug)
+
+    origin = _create_keys(
+        data["origin"], {"basis", "tool", "machine", "agent", "deleted_at"}, "data.origin"
+    )
+    if origin.get("basis") != "artifact_service":
+        raise ContractViolation("project artifact.deleted data.origin.basis must be 'artifact_service'")
+    if not _create_member(origin.get("tool"), PROJECT_ARTIFACT_CREATE_TOOLS):
+        raise ContractViolation(
+            f"project data.origin.tool must be one of {sorted(PROJECT_ARTIFACT_CREATE_TOOLS)}"
+        )
+    _published_str(origin.get("machine"), "data.origin.machine", lo=1, hi=63, pattern=_PUBLISHED_MACHINE_RE)
+    if "agent" in origin:
+        _create_agent(origin["agent"], "data.origin.agent")
+    if not _is_rfc3339_datetime(origin.get("deleted_at")):
+        raise ContractViolation("project data.origin.deleted_at must be an RFC 3339 date-time")
+
+
 def _project_refuse_paths_anywhere(value: object, where: str) -> None:
     """No workstation path in any string of a project payload (§11.4 hygiene)."""
     if isinstance(value, str):
@@ -1828,6 +2168,11 @@ def assert_project_invariants(envelope: dict) -> None:
         _assert_project_artifact_create(envelope)
         return
 
+    if envelope.get("type") == PROJECT_ARTIFACT_DELETE_TYPE:
+        # Same shape: a reply carries no project object, so this branch owns the bucket rule too.
+        _assert_project_artifact_delete(envelope)
+        return
+
     data = envelope.get("data")
     if not isinstance(data, dict):
         raise ContractViolation("project event data must be an object")
@@ -1852,6 +2197,10 @@ def assert_project_invariants(envelope: dict) -> None:
 
     if envelope.get("type") == PROJECT_ARTIFACT_PUBLISHED_TYPE:
         _assert_project_artifact_published(envelope, data, slug)
+        return
+
+    if envelope.get("type") == PROJECT_ARTIFACT_DELETED_TYPE:
+        _assert_project_artifact_deleted(envelope, data, slug)
         return
 
     if envelope.get("type") != PROJECT_ACTIVITY_TYPE:
@@ -2430,6 +2779,9 @@ __all__ = [
     "PROJECT_ARTIFACT_BASES",
     "PROJECT_ARTIFACT_CREATE_MAX_BYTES",
     "PROJECT_ARTIFACT_CREATE_TYPE",
+    "PROJECT_ARTIFACT_DELETED_TYPE",
+    "PROJECT_ARTIFACT_DELETE_MAX_BYTES",
+    "PROJECT_ARTIFACT_DELETE_TYPE",
     "PROJECT_ARTIFACT_PUBLISHED_BASES",
     "PROJECT_ARTIFACT_PUBLISHED_NAMESPACE",
     "PROJECT_ARTIFACT_PUBLISHED_TYPE",
@@ -2448,6 +2800,7 @@ __all__ = [
     "assert_type_shape",
     "load_schema_for",
     "project_artifact_create_idempotency_key",
+    "project_artifact_delete_idempotency_key",
     "project_artifact_idempotency_key",
     "project_artifact_location",
     "project_artifact_manifest_sha256",

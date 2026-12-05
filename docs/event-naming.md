@@ -431,7 +431,7 @@ Segment 4 of `type` MUST be one of:
 | `escalation`       | (none)                   | Reserved generic entity; no live schema (the `portfolio` domain was retired, BB-78). |
 | `activity`         | `project`                | One audience-specific activity report over a bounded window of a project's repos, boards and agent sessions. |
 | `deployment`       | `project`                | One install of a project's built artifact on a target (phone, host service, site); version, commit, checksum and target live in data. |
-| `artifact`         | `project`                | One durable user-facing deliverable of a project (diagram, chart, document, idea, BMAD artifact) captured into content-addressed storage before publication; digest, media type, revision and provenance live in data, never paths or bytes. `created` was the sidecar's capture of an agent-written deliverable (no longer emitted since story 5.2: the sidecar sends an `artifact.create` command instead, 11.4.1); `published` is the artifacts skill pushing a page, file, folder, video or gallery to a host (MinIO projects/share, R2 video): entry URL, per-file digest manifest and publisher identity live in data. |
+| `artifact`         | `project`                | One durable user-facing deliverable of a project (diagram, chart, document, idea, BMAD artifact) captured into content-addressed storage before publication; digest, media type, revision and provenance live in data, never paths or bytes. `created` was the sidecar's capture of an agent-written deliverable (no longer emitted since story 5.2: the sidecar sends an `artifact.create` command instead, 11.4.1); `published` is the artifacts skill pushing a page, file, folder, video or gallery to a host (MinIO projects/share, R2 video): entry URL, per-file digest manifest and publisher identity live in data. `delete` is the command that removes one artifact location on any of the four hosts and `deleted` the fact that it happened (11.4.2): host, name, the one locator the host needs and an object count live in data, never a URL, token or path. |
 | `duty`             | `crank`                  | One Wingman duty session: from going on duty to going off. `data.duty_id` is the session and the envelope `correlationid`. |
 | `binding`          | `crank`                  | One crank bound to one live interactive agent session (cli + native session id + pid/start time; the pane is location only), with its own Candybar. Born on `binding.created`, gone on `binding.ended`, whose `data.reason` says how (`orphan_reaped` = terminated non-explicitly). |
 | `alert`            | `crank`, `genesis`       | `crank`: one line Wingman said to the operator about crank tabs (a tab waiting, finished, broken, waiting too long, or the focused tab's progress); the signals behind it live in data. `genesis`: one thing that needs the operator (a desk asked for help, a gateway failure, a private-content guard firing); `data.reason` and `data.severity` say which. |
@@ -493,6 +493,7 @@ an enrollment clashed with an enrolled device; the validator refuses it for any 
 `fired` (`cron.tick.fired`: the UTC minute heartbeat every candybar schedule keys off),
 `queued` (`agent.invocation.queued`: the Hermes gateway durably claimed a command and it waits for a slot; `cron.steward_task.queued`: a steward task was accepted and waits for the steward; `audio.harvest.queued`: the harvest worker accepted a start command and waits for wax enrichment),
 `published` (`audio.harvest.published`: a reviewed harvest was published as tickets),
+`deleted` (`project.artifact.deleted`: the artifact-service removed one artifact location and tombstoned it; one fact per delete that changed something),
 `detected` (`watch.target.detected`: an inbound message was matched to a watched target), `routed` (`watch.target.routed`: the watch sink acted on a detection),
 `uploaded`, `transcribed`, `dispatched`, `replied`, `played` (the `audio.memo.*`
 journey stages: a voice memo that is uploaded, transcribed, dispatched to an agent,
@@ -511,7 +512,8 @@ file publishes one, chunk 1 of 1, when that file is up), `mirrored`
 `checkout`, `invoke`, `request`, `toggle`, `clock_in`, `clock_out`,
 `enroll`,
 `steward` (`cron.candybar.steward`: run one steward task for a candybar),
-`publish` (`audio.harvest.publish`: publish a reviewed transcript harvest as tickets; event pair `published`).
+`publish` (`audio.harvest.publish`: publish a reviewed transcript harvest as tickets; event pair `published`),
+`delete` (`project.artifact.delete`: remove one artifact location through artifact-service; event pair `deleted`).
 
 Pairing across kinds is by semantic intent, not lexical: command `start`
 yields event `started`; command `kill` yields event `exited`; command
@@ -1080,6 +1082,73 @@ destination only subscribes to the fact.
   fixture's `idempotency_key`. `bb-emit` infers `kind command` for a 4-token `--type` whose
   action only a command may carry (`create`, `resume`, `invoke`, ...);
   `--kind` still overrides.
+
+#### 11.4.2 `bloodbank.project.artifact.delete` (command and reply) and `bloodbank.project.artifact.deleted` (fact), I-16 AD-17
+
+The delete half of the one door (story 5.3). A producer names an existing artifact
+location; `artifact-service` removes its objects, tombstones the location and announces
+the fact. No client deletes storage itself.
+
+- **Command.** Type `bloodbank.project.artifact.delete`, `kind command`, subject
+  `bloodbank.cmd.project.artifact.delete`, `delivery single_consumer`, `id == command_id`
+  (uuid4, stable across resends), `ordering_key project:<slug>`, `schemaref
+  bloodbank.project.artifact.delete.v1`, `dataschema
+  apicurio://holyfields/bloodbank.project.artifact.delete/versions/1`. `data` is
+  `{schema_version 1, project {slug, name}, artifact {host, name, url_date?, share_token?},
+  origin {tool, machine, agent?, requested_at}}`, `additionalProperties: false` at every
+  level, at most 512 KiB. **A delete sends `host`** (unlike create, which derives it): a
+  delete names an existing location, and the location string starts with its host (AD-5).
+  `host` is `minio-projects | minio-share | minio-private | r2-video`; `url_date` is
+  required for `minio-projects` and refused elsewhere; `share_token` (16-64 hex) is
+  required for `minio-share` and refused elsewhere. `idempotency_key =
+  uuid5(NAMESPACE, "<location>|delete|<origin.requested_at>")`, the location being the
+  AD-5 one (a share appends `sha256(share_token)`); the validator recomputes it. The same
+  request time is the same command; a later one is a new command.
+- **Reply.** Same `type`, `kind reply`, subject `bloodbank.rpy.project.artifact.delete`,
+  `causationid == data.command_id`; ONE schema file, `artifact.delete.json`, selected on
+  `kind`. `data` is `{schema_version, command_id, idempotency_key, state, artifact?,
+  event_ids?, error?}` with `state` one of `deleted`, `absent`, `superseded`, `rejected`,
+  `failed`. `artifact` is `{artifact_id, host, name, url_date?, share_token_sha256?,
+  objects_deleted}` and is required for `deleted`, `absent` and `superseded` (a share is
+  named by the token's hash, never the token). `event_ids` is present exactly when the
+  state is `deleted`; `error` exactly when it is `rejected` or `failed` (a `rejected`
+  error is not retryable).
+- **States.** `deleted`: objects were removed, or a live head existed with its storage
+  already gone (`objects_deleted` 0); one fact. `absent`: nothing there or already
+  deleted; no fact, but the watermark still moves so an older create resend cannot
+  resurrect the location. `superseded`: a create or delete ordered after this one owns the
+  location (AD-12: `Bb-Resend` with `requested_at` below the watermark, or a lower stream
+  sequence than the head); nothing is deleted. `rejected contract_violation` and
+  `rejected host_not_served` (an `r2-video` delete on a service with no video sink) are
+  final; `failed` retries (delivery 20 ends in `retries_exhausted`).
+- **Fact.** `bloodbank.project.artifact.deleted`, `kind event`, subject
+  `bloodbank.evt.project.artifact.deleted`, `producer`/`service` `artifact-service`,
+  `causationid` the command id, `id = uuid5(NAMESPACE, "<idempotency_key>|deleted")`.
+  `data` is `{schema_version 1, project {slug, name}, artifact {artifact_id, name, host,
+  url_date?, share_token_sha256?, objects_deleted}, origin {basis "artifact_service",
+  tool, machine, agent?, deleted_at}}`. It carries no URL, no share token and no path.
+  The vault sink never deletes on it: a delete leaves the vault copy, the pointer note and
+  the projection row (AD-16).
+- **Service.** One durable, `bloodbank-artifact-service`, with `filter_subjects [create,
+  delete]`; a delete takes create's per-location lock and AD-12 watermark, so the two
+  serialize per URL. It lists and deletes the location's objects (`r2-video`: every
+  `<token>/` prefix the name ever held), queues the public URLs in a durable purge queue
+  before deleting and purges the Cloudflare edge afterwards (a failed purge naks and the
+  redelivery purges what is still queued), rewrites the hubs of a `minio-projects` page,
+  sets the tombstone, then commits ledger row, fact and location in one transaction. A
+  republish of the same bytes after a delete is applied and answered `published`, never
+  `duplicate`.
+- **Clients.** `video.py --delete NAME_OR_TOKEN` (`r2-video`) and `publish.py --delete
+  NAME` (`minio-projects` by `--project`/`--date`, `minio-share` with `--share-token`,
+  `minio-private` with `--private`) send this command, wait up to 120 s and print
+  `{ok, state, command_id, name, objects_deleted}`; a timeout is `pending`, spooled and
+  resent.
+- **Fixtures and dry run.** `services/agent-hooks/tests/fixtures/project.artifact.delete.command.{projects,share,private,video}.json`,
+  `project.artifact.delete.reply.{deleted,absent,superseded,rejected,failed}.json` and
+  `project.artifact.deleted.{projects,video}.json`.
+  `jq .data services/agent-hooks/tests/fixtures/project.artifact.delete.command.projects.json | bb emit --check --type bloodbank.project.artifact.delete`
+  prints `kind command`, the subject, the `schemaref`, the `dataschema` and the
+  recomputed key, equal to the fixture's `idempotency_key`.
 
 ---
 

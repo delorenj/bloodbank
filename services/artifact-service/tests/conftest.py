@@ -177,24 +177,28 @@ class FakeBus:
         self.log = log if log is not None else []
         self.chaos = chaos or Chaos()
         self.replies: list[tuple[bytes, str]] = []
+        self.reply_subjects: list[str | None] = []  # the subject each reply went out on (parallel to replies)
         self.fact_publishes: list[tuple[bytes, str]] = []
+        self.fact_subjects: list[str | None] = []
         self.facts_by_id: dict[str, bytes] = {}
         self.fail_fact: Exception | None = None
         self.fail_reply: Exception | None = None
 
-    def publish_reply(self, payload, msg_id):
+    def publish_reply(self, payload, msg_id, subject=None):
         self.chaos.hit("reply.before")
         if self.fail_reply is not None:
             raise self.fail_reply
         self.log.append("reply")
         self.replies.append((bytes(payload), msg_id))
+        self.reply_subjects.append(subject)
 
-    def publish_fact(self, payload, msg_id):
+    def publish_fact(self, payload, msg_id, subject=None):
         self.chaos.hit("fact.before")
         if self.fail_fact is not None:
             raise self.fail_fact
         self.log.append("fact")
         self.fact_publishes.append((bytes(payload), msg_id))
+        self.fact_subjects.append(subject)
         self.facts_by_id.setdefault(msg_id, bytes(payload))
         self.chaos.hit("fact.after")
 
@@ -322,6 +326,7 @@ class FakeVideoSink:
 
     def delete(self, key):
         self.log.append("vdelete")
+        self.chaos.hit("vdelete")
         self.deletes.append(key)
         self.objects.pop(key, None)
         self.shas.pop(key, None)
@@ -348,6 +353,18 @@ class FakeVideoSink:
             if rest == name and len(token) >= 16:
                 hits.append((self.stamps.get(key, 0), token))
         return max(hits)[1] if hits else None
+
+    def find_tokens(self, name):
+        self.log.append("vfind")
+        self.find_calls += 1
+        if self.fail_find is not None:
+            raise self.fail_find
+        hits = []
+        for key in self.objects:
+            token, _, rest = key.partition("/")
+            if rest == name and len(token) >= 16:
+                hits.append((self.stamps.get(key, 0), token))
+        return [token for _, token in sorted(set(hits))]
 
     def keys(self):
         return sorted(self.objects)
@@ -566,6 +583,37 @@ def make_command(
     data["options"] = {"index": index, "allow_link": list(allow_link)}
     data["origin"]["requested_at"] = requested_at
     env["idempotency_key"] = project_artifact_create_idempotency_key(data)
+    return env
+
+
+def make_delete_command(
+    *,
+    host: str = "minio-projects",
+    name: str = "contract-probe-artifact-create",
+    command_id: str | None = None,
+    requested_at: str = "2026-12-04T17:00:00Z",
+    slug: str = "bloodbank",
+    url_date: str = "2026-12-04",
+    token: str = "0123456789abcdef0123456789abcdef",
+) -> dict:
+    """A valid ``artifact.delete`` command for ``host``, re-derived from the story 5.3 fixtures."""
+    fixture = {
+        "minio-projects": "projects", "minio-share": "share", "minio-private": "private", "r2-video": "video",
+    }[host]
+    env = copy.deepcopy(json.loads((FIXTURES / f"project.artifact.delete.command.{fixture}.json").read_text()))
+    cid = command_id or str(uuid.uuid4())
+    env["id"] = env["command_id"] = env["correlationid"] = cid
+    env["ordering_key"] = f"project:{slug}"
+    data = env["data"]
+    data["project"] = {"slug": slug, "name": slug}
+    art = data["artifact"]
+    art["name"] = name
+    if host == "minio-projects":
+        art["url_date"] = url_date
+    elif host == "minio-share":
+        art["share_token"] = token
+    data["origin"]["requested_at"] = requested_at
+    env["idempotency_key"] = contract.project_artifact_delete_idempotency_key(data)
     return env
 
 

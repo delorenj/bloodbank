@@ -1,4 +1,4 @@
-"""The pure artifact.create pipeline (AD-10), over injected ports.
+"""The pure artifact.create and artifact.delete pipeline (AD-10), over injected ports.
 
 Order: validate -> ledger -> location head -> materialize + re-hash -> policy -> write ->
 verify -> prune -> hubs (best effort, serial per project) -> ONE sqlite transaction (ledger
@@ -31,6 +31,7 @@ from .contract import (
     VIDEO_HOST,
     CommandView,
     ContractViolation,
+    DeleteView,
     EnvelopeInvalid,
     Recovered,
 )
@@ -147,8 +148,11 @@ class Verifier(Protocol):
 
 
 class Bus(Protocol):
-    def publish_reply(self, payload: bytes, msg_id: str) -> None: ...
-    def publish_fact(self, payload: bytes, msg_id: str) -> None: ...
+    """``subject`` is the envelope's own subject (create and delete answer on different ones); a bus
+    asked without one falls back to the create subjects."""
+
+    def publish_reply(self, payload: bytes, msg_id: str, subject: str | None = None) -> None: ...
+    def publish_fact(self, payload: bytes, msg_id: str, subject: str | None = None) -> None: ...
 
 
 class Policy(Protocol):
@@ -161,7 +165,7 @@ class Hubs(Protocol):
     """Rewrites the day and project index pages. Returns
     ``{"date_index_url": ..., "project_index_url": ...}`` or None."""
 
-    def rewrite(self, view: CommandView) -> dict | None: ...
+    def rewrite(self, view: "CommandView | DeleteView") -> dict | None: ...
 
 
 class Staging(Protocol):
@@ -184,6 +188,10 @@ class VideoSink(Protocol):
     def sha256(self, key: str) -> str | None: ...
     def find_token(self, name: str) -> str | None:
         """The token of the page ``<token>/<name>`` (the newest when several), else None."""
+        ...
+
+    def find_tokens(self, name: str) -> list[str]:
+        """Every token whose ``<token>/<name>`` page exists (a delete takes all of them down)."""
         ...
 
 
@@ -236,6 +244,15 @@ def _safe_tick(delivery: Delivery) -> Callable[[], None]:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _subject_of(envelope_json: str) -> str | None:
+    """The ``subject`` an envelope names for itself, else None (the bus then uses its default)."""
+    try:
+        subject = json.loads(envelope_json).get("subject")
+    except (ValueError, AttributeError, RecursionError):
+        return None
+    return subject if isinstance(subject, str) and subject else None
 
 
 @dataclass
@@ -341,7 +358,9 @@ class Pipeline:
         with self._drain_lock:
             for event_id, _command_id, envelope_json in self.ledger.pending_outbox():
                 try:
-                    self.ports.bus.publish_fact(envelope_json.encode("utf-8"), event_id)
+                    self.ports.bus.publish_fact(
+                        envelope_json.encode("utf-8"), event_id, subject=_subject_of(envelope_json)
+                    )
                 except Exception as exc:
                     log.warning("fact %s stays in the outbox (%s)", event_id, type(exc).__name__)
                     break
@@ -433,6 +452,8 @@ class Pipeline:
         )
 
     def _dispatch(self, delivery: Delivery, envelope: dict, rec: Recovered, box: "_RunBox") -> Outcome:
+        if rec.type == contract.DELETE_TYPE:
+            return self._dispatch_delete(delivery, envelope, rec)
         view: CommandView | None = None
         try:
             delivery.progress()
@@ -587,6 +608,188 @@ class Pipeline:
                 delivery, view, reply, final=True, now=now, outbox=outbox, location=location
             )
 
+    # ------------------------------------------------------------------ delete (story 5.3)
+
+    def _dispatch_delete(self, delivery: Delivery, envelope: dict, rec: Recovered) -> Outcome:
+        """``artifact.delete``: validate, build the answer once (so a command that cannot be answered is
+        refused before anything is deleted), then the delete itself. Errors map as create's do."""
+        view: DeleteView | None = None
+        try:
+            delivery.progress()
+            try:
+                view = contract.validate_delete(envelope)
+                now = self.ports.clock()
+                fact = contract.build_deleted_fact(view, now=now, objects_deleted=0)
+                contract.build_delete_reply(
+                    **self._reply_ids(view), state="deleted", now=now, view=view, event_ids=[fact["id"]]
+                )
+            except (ContractViolation, EnvelopeInvalid) as exc:
+                message = str(exc)
+                if isinstance(exc, EnvelopeInvalid):
+                    message = message.split(": ", 1)[0]  # jsonschema's tail can echo the instance
+                return self._answer_error(
+                    delivery, rec, None, "rejected", "contract_violation", message, retryable=False
+                )
+            try:
+                return self._process_delete(delivery, view, rec)
+            except Refusal as refusal:
+                return self._answer_error(
+                    delivery, rec, view, "rejected", refusal.code, refusal.message, retryable=False
+                )
+        except Exception as exc:  # port failures and anything unforeseen are transient
+            return self._transient(delivery, rec, view, exc)
+
+    def _delete_reply(
+        self, view: DeleteView, state: str, now: datetime, objects_deleted: int, event_ids: list[str] | None = None
+    ) -> dict:
+        return contract.build_delete_reply(
+            **self._reply_ids(view),
+            state=state,
+            now=now,
+            view=view,
+            objects_deleted=objects_deleted,
+            event_ids=event_ids,
+        )
+
+    def _process_delete(self, delivery: Delivery, view: DeleteView, rec: Recovered) -> Outcome:
+        """Order: final-row replay, host check, location lock, head (superseded), collect keys, queue the
+        edge purge (r2-video), delete the keys, purge the queue (r2-video), hubs, ONE commit (ledger row,
+        the ``deleted`` fact, the tombstone), reply, ack."""
+        ports = self.ports
+        delivery.progress()
+
+        stored = self.ledger.final_reply(view.command_id)
+        if stored is not None:
+            return self._replay(delivery, stored)
+        video = view.host == VIDEO_HOST
+        if video and ports.video is None:
+            return self._answer_error(
+                delivery, rec, view, "rejected", "host_not_served",
+                "r2-video is not served by this service", retryable=False,
+            )
+
+        with self._location(view.location, delivery):
+            delivery.progress()
+            head = self.ledger.head(view.location)
+            now = ports.clock()
+
+            # The same watermark and sequence rules as create: an older intent that arrives late
+            # (a Bb-Resend, or a sequence below the one applied) deletes nothing.
+            if head is not None and (
+                self._is_late_resend(delivery, view, head) or self._is_out_of_order(delivery, view, head)
+            ):
+                reply = self._delete_reply(view, "superseded", now, 0)
+                return self._commit_and_answer(delivery, view, reply, final=True, now=now)
+
+            keys = self._delete_keys_of(delivery, view)
+            if video:
+                # Queued BEFORE the first object goes: a purge that fails after the objects are gone
+                # must still happen on the redelivery, which will find nothing left to list.
+                self.ledger.queue_purge(
+                    view.command_id, [self._video_url(key) for key in keys], contract.iso(now)
+                )
+            # r2-video: each token's page goes LAST, so a redelivery after a partial delete still finds an
+            # unbound token through its page (find_tokens) and takes the rest of its media.
+            self._delete_objects(delivery, view, list(reversed(keys)) if video else keys)
+            if video:
+                objects_deleted = len(self.ledger.queued_purges(view.command_id))
+                self._purge_queued(delivery, view)
+                self.ledger.release_video_name(view.name)
+            else:
+                objects_deleted = len(keys)
+            existed = head is not None and not head["deleted"]
+            state = "deleted" if objects_deleted > 0 or existed else "absent"
+            if view.host == "minio-projects" and state == "deleted":
+                # Whenever the page is gone (also a redelivery after a crash that already removed the
+                # objects, or a live head whose objects were already gone): never on `absent`.
+                self._rewrite_hubs(delivery, view)  # best effort: the objects are already gone
+            now = ports.clock()
+            location = self._delete_location_row(delivery, view, head)
+            if state == "deleted":
+                fact = contract.build_deleted_fact(view, now=now, objects_deleted=objects_deleted)
+                reply = self._delete_reply(view, "deleted", now, objects_deleted, event_ids=[fact["id"]])
+                outbox = {"event_id": fact["id"], "envelope_json": contract.dumps(fact)}
+            else:
+                reply = self._delete_reply(view, "absent", now, 0)
+                outbox = None
+            outcome = self._commit_and_answer(
+                delivery, view, reply, final=True, now=now, outbox=outbox, location=location
+            )
+            if video:
+                # Cleared only once the answer is committed: a crash between the purge and the commit
+                # redelivers with the queue intact, so the count (and the `deleted` state) survive.
+                self.ledger.clear_purges(view.command_id)
+            return outcome
+
+    def _delete_keys_of(self, delivery: Delivery, view: DeleteView) -> list[str]:
+        """Every key this delete takes down, only ever under the artifact's own prefix (a sibling name
+        is never touched). r2-video: the name's ledger binding plus every token that holds the name,
+        each whole ``<token>/`` prefix, the page first."""
+        delivery.progress()
+        if view.host != VIDEO_HOST:
+            prefix = view.prefix or ""
+            with _heartbeat(delivery):
+                return sorted(k for k in self.ports.store.list_keys(view.host, prefix) if k.startswith(prefix))
+        sink = self.ports.video
+        tokens: list[str] = []
+        bound = self.ledger.video_token(view.name)
+        if bound:
+            tokens.append(bound)
+        with _heartbeat(delivery):
+            for token in sink.find_tokens(view.name):  # type: ignore[union-attr]
+                if token not in tokens:
+                    tokens.append(token)
+            keys: list[str] = []
+            for token in tokens:
+                delivery.progress()
+                prefix = f"{token}/"
+                found = sorted(k for k in sink.list_keys(prefix) if k.startswith(prefix))  # type: ignore[union-attr]
+                keys += sorted(found, key=lambda k: k != f"{token}/{view.name}")  # the page first
+        return keys
+
+    def _delete_objects(self, delivery: Delivery, view: DeleteView, keys: list[str]) -> None:
+        for key in keys:
+            delivery.progress()
+            if view.host == VIDEO_HOST:
+                with _heartbeat(delivery):
+                    self.ports.video.delete(key)  # type: ignore[union-attr]
+            else:
+                self.ports.store.delete(view.host, key)
+
+    def _purge_queued(self, delivery: Delivery, view: DeleteView) -> None:
+        """Purge this command's queued edge URLs (pages first, as queued). A failure is transient: the
+        URLs stay queued and the redelivery purges them. The queue is cleared after the commit."""
+        queued = self.ledger.queued_purges(view.command_id)
+        if queued and self.ports.purger is not None:
+            delivery.progress()
+            with _heartbeat(delivery):
+                try:
+                    self.ports.purger.purge(queued)
+                except Exception as exc:
+                    raise TransientError(f"the edge purge failed ({type(exc).__name__})") from None
+
+    def _delete_location_row(self, delivery: Delivery, view: DeleteView, head: dict | None) -> dict:
+        """The tombstone: ``deleted = 1`` with the watermark and head sequence only ever moving forward.
+        The head's artifact id, key and metadata digest stay, so a republish of the same bytes is applied
+        (the deleted flag, not the key, decides)."""
+        watermark = view.requested_at
+        head_seq = self._stream_seq(delivery)
+        if head is not None:
+            watermark = max(watermark, contract.parse_time(head["watermark"]))
+            if head.get("head_seq") is not None:
+                head_seq = max(head_seq or 0, int(head["head_seq"]))
+        return {
+            "location": view.location,
+            "artifact_id": head["artifact_id"] if head is not None else view.artifact_id,
+            "head_key": head["head_key"] if head is not None else view.idempotency_key,
+            "head_meta_sha256": head["head_meta_sha256"] if head is not None else "",
+            "watermark": contract.iso(watermark),
+            "deleted": 1,
+            "share_token_sha256": view.share_token_sha256,
+            "head_seq": head_seq,
+            "head_fact_id": None,
+        }
+
     # ------------------------------------------------------------------ video
 
     def _process_video(self, delivery: Delivery, view: CommandView, ws: Workspace) -> Outcome:
@@ -733,7 +936,9 @@ class Pipeline:
         the terminal reply either way)."""
         try:
             reply = self._video_reply(view, "accepted", self.ports.clock(), url_changed=url_changed)
-            self.ports.bus.publish_reply(contract.dumps(reply).encode("utf-8"), reply["id"])
+            self.ports.bus.publish_reply(
+                contract.dumps(reply).encode("utf-8"), reply["id"], subject=reply.get("subject")
+            )
         except Exception as exc:
             log.warning("accepted reply for %s was not sent (%s)", view.command_id, type(exc).__name__)
 
@@ -902,7 +1107,7 @@ class Pipeline:
     # ------------------------------------------------------------------ steps
 
     @staticmethod
-    def _reply_ids(view: CommandView) -> dict:
+    def _reply_ids(view: "CommandView | DeleteView") -> dict:
         return {
             "command_id": view.command_id,
             "idempotency_key": view.idempotency_key,
@@ -940,7 +1145,7 @@ class Pipeline:
         seq = getattr(delivery, "stream_seq", None)
         return seq if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0 else None
 
-    def _is_out_of_order(self, delivery: Delivery, view: CommandView, head: dict) -> bool:
+    def _is_out_of_order(self, delivery: Delivery, view: "CommandView | DeleteView", head: dict) -> bool:
         """AD-12: commands for one location apply in stream-sequence order. A delivery whose
         sequence is below the one already applied (an old redelivery, or a worker that lost the
         race for the location lock) must not overwrite newer bytes.
@@ -966,7 +1171,7 @@ class Pipeline:
         return True
 
     @staticmethod
-    def _is_late_resend(delivery: Delivery, view: CommandView, head: dict) -> bool:
+    def _is_late_resend(delivery: Delivery, view: "CommandView | DeleteView", head: dict) -> bool:
         """AD-12: only a command the client marked ``Bb-Resend`` can be superseded, and only
         when it is older than the location's watermark. A first attempt never is."""
         headers = {str(k).lower(): v for k, v in dict(delivery.headers or {}).items()}
@@ -1032,9 +1237,9 @@ class Pipeline:
                 delivery.progress()
                 self.ports.store.delete(view.host, key)
 
-    def _rewrite_hubs(self, delivery: Delivery, view: CommandView) -> dict | None:
+    def _rewrite_hubs(self, delivery: Delivery, view: "CommandView | DeleteView") -> dict | None:
         hubs = self.ports.hubs
-        if hubs is None or view.host != "minio-projects" or not view.index:
+        if hubs is None or view.host != "minio-projects" or not getattr(view, "index", True):
             return None
         delivery.progress()
         lock = self._project_lock(view.slug)
@@ -1060,7 +1265,7 @@ class Pipeline:
     def _commit_and_answer(
         self,
         delivery: Delivery,
-        view: CommandView | None,
+        view: "CommandView | DeleteView | None",
         reply: dict,
         *,
         final: bool,
@@ -1088,20 +1293,20 @@ class Pipeline:
             stored = self.ledger.final_reply(data["command_id"])
             if stored is not None:
                 return self._replay(delivery, stored)
-        self.ports.bus.publish_reply(reply_json.encode("utf-8"), reply["id"])
+        self.ports.bus.publish_reply(reply_json.encode("utf-8"), reply["id"], subject=reply.get("subject"))
         delivery.ack()
         return Outcome(
             "acked",
             state=data["state"],
             command_id=data["command_id"],
-            kind=view.kind if view else None,
+            kind=getattr(view, "kind", None),  # a delete has none: the metric reads it as unknown
             host=view.host if view else None,
         )
 
     def _replay(self, delivery: Delivery, stored: str) -> Outcome:
         """A final row exists: resend its reply byte-identical, no new write, no new fact."""
         reply = json.loads(stored)
-        self.ports.bus.publish_reply(stored.encode("utf-8"), reply["id"])
+        self.ports.bus.publish_reply(stored.encode("utf-8"), reply["id"], subject=reply.get("subject"))
         delivery.ack()
         return Outcome(
             "acked", state=reply["data"]["state"], command_id=reply["data"]["command_id"], replayed=True
@@ -1111,7 +1316,7 @@ class Pipeline:
         self,
         delivery: Delivery,
         rec: Recovered,
-        view: CommandView | None,
+        view: "CommandView | DeleteView | None",
         state: str,
         code: str,
         message: str,
@@ -1120,7 +1325,17 @@ class Pipeline:
         final: bool = True,
     ) -> Outcome:
         now = self.ports.clock()
-        reply = contract.build_reply(
+        reply = self._build_error_reply(
+            rec, now, state, {"code": code, "message": message, "retryable": retryable}
+        )
+        outcome = self._commit_and_answer(delivery, view, reply, final=final, now=now)
+        return replace(outcome, code=code)
+
+    @staticmethod
+    def _build_error_reply(rec: Recovered, now: datetime, state: str, error: dict) -> dict:
+        """A rejected or failed reply in the shape of the command it answers (create or delete)."""
+        build = contract.build_delete_reply if rec.type == contract.DELETE_TYPE else contract.build_reply
+        return build(
             command_id=rec.command_id,
             idempotency_key=rec.idempotency_key,
             slug=rec.slug,
@@ -1128,16 +1343,14 @@ class Pipeline:
             actor=rec.actor,
             state=state,
             now=now,
-            error={"code": code, "message": message, "retryable": retryable},
+            error=error,
             secrets=rec.secrets,
         )
-        outcome = self._commit_and_answer(delivery, view, reply, final=final, now=now)
-        return replace(outcome, code=code)
 
     # ------------------------------------------------------------------ failure
 
     def _transient(
-        self, delivery: Delivery, rec: Recovered, view: CommandView | None, exc: Exception
+        self, delivery: Delivery, rec: Recovered, view: "CommandView | DeleteView | None", exc: Exception
     ) -> Outcome:
         n = int(delivery.num_delivered)
         log.warning("command %s transient failure on delivery %d (%s)", rec.command_id, n, type(exc).__name__)
@@ -1148,7 +1361,7 @@ class Pipeline:
                 "nak",
                 command_id=rec.command_id,
                 delay=delay,
-                kind=view.kind if view else None,
+                kind=getattr(view, "kind", None),
                 host=view.host if view else None,
             )
         try:
@@ -1162,7 +1375,7 @@ class Pipeline:
             return Outcome("nak", command_id=rec.command_id, delay=nak_delay(n), code="retries_exhausted")
 
     def _exhausted(
-        self, delivery: Delivery, rec: Recovered, view: CommandView | None, exc: Exception, n: int
+        self, delivery: Delivery, rec: Recovered, view: "CommandView | DeleteView | None", exc: Exception, n: int
     ) -> Outcome:
         """Delivery 20 failed: reply ``failed`` and dead-letter (ids and error only)."""
         stored = self.ledger.final_reply(rec.command_id)
@@ -1174,20 +1387,15 @@ class Pipeline:
             return Outcome("acked", command_id=rec.command_id, code="retries_exhausted")
         now = self.ports.clock()
         text = contract._scrub(f"{type(exc).__name__}: {exc}", rec.secrets)
-        reply = contract.build_reply(
-            command_id=rec.command_id,
-            idempotency_key=rec.idempotency_key,
-            slug=rec.slug,
-            correlation_id=rec.correlation_id,
-            actor=rec.actor,
-            state="failed",
-            now=now,
-            error={
+        reply = self._build_error_reply(
+            rec,
+            now,
+            "failed",
+            {
                 "code": "retries_exhausted",
                 "message": f"retries exhausted after {n} deliveries ({type(exc).__name__})",
                 "retryable": True,
             },
-            secrets=rec.secrets,
         )
         dead_letter = {
             "command_id": rec.command_id,

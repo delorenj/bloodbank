@@ -1138,6 +1138,31 @@ class RuntimeRoutingTests(PublishedBase):
         self.assertTrue(msg.acked and not msg.naked)
         self.assertTrue((self.folder / "index.html").exists())
 
+    def test_a_deleted_fact_writes_and_deletes_nothing_in_the_vault(self):
+        """Story 5.3 (AD-17): the vault sink never deletes. A ``deleted`` fact, however it is routed,
+        leaves the vault copy, the pointer note and the projection row exactly as they were."""
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        self.assertTrue(self._send(proj, pm.PUBLISHED_SUBJECT, fact).acked)
+
+        def snapshot():
+            files = {
+                str(p.relative_to(self.vault)): p.read_bytes() for p in sorted(self.vault.rglob("*")) if p.is_file()
+            }
+            return files, proj.state.counts(), proj.state.holds()
+
+        before = snapshot()
+        self.assertTrue(before[0] and before[1] == {"bloodbank": 1})
+        deleted = _load("project.artifact.deleted.projects.json")
+        self.assertEqual(deleted["type"], "bloodbank.project.artifact.deleted")
+        for subject in (
+            "bloodbank.evt.project.artifact.deleted", pm.PUBLISHED_SUBJECT, pm.PROJECTOR_SUBJECT,
+        ):
+            msg = self._send(proj, subject, deleted)
+            self.assertTrue(msg.acked and not msg.naked, subject)  # foreign: acked, never retried
+            self.assertEqual(snapshot(), before, subject)
+        self.assertTrue((self.folder / "index.html").exists())
+
     def test_published_message_held_note_and_deadlettered_are_acked(self):
         proj = self.projector(FakeFetcher(), mapping={"bloodbank": "Projects/Bloodbank"})
         for fact in (

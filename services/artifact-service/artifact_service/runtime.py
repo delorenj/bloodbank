@@ -19,14 +19,22 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import ledger as ledger_mod
-from .contract import COMMAND_TYPE, DEFAULT_PUBLIC_BASE, DEFAULT_VIDEO_BASE
+from .contract import (
+    COMMAND_SUBJECT,
+    COMMAND_TYPE,
+    DEFAULT_PUBLIC_BASE,
+    DEFAULT_VIDEO_BASE,
+    DELETE_SUBJECT,
+    DELETE_TYPE,
+    REPLY_SUBJECT,
+)
 from .metrics import default_textfile_path
 from .pipeline import MAX_DELIVER
 
 __all__ = [
     "ACK_WAIT_S",
     "DURABLE",
-    "FILTER_SUBJECT",
+    "FILTER_SUBJECTS",
     "HEAVY_KINDS",
     "LANE_SIZES",
     "STOP_GRACE_S",
@@ -49,8 +57,9 @@ log = logging.getLogger("artifact_service")
 
 STREAM = "BLOODBANK_COMMANDS"
 DURABLE = "bloodbank-artifact-service"
-FILTER_SUBJECT = "bloodbank.cmd.project.artifact.create"
-REPLY_SUBJECT = "bloodbank.rpy.project.artifact.create"
+# One durable, two command subjects (story 5.3): create and delete share the lanes, the ledger and
+# the per-location lock, so a delete orders against a create of the same URL.
+FILTER_SUBJECTS = (COMMAND_SUBJECT, DELETE_SUBJECT)
 FACT_SUBJECT = "bloodbank.evt.project.artifact.published"
 ACK_WAIT_S = 120
 # How long a stop waits for running commands before it kills the encoder's children (an ffmpeg
@@ -61,7 +70,13 @@ PROGRESS_INTERVAL_S = 15.0
 LANE_SIZES = {"fast": 4, "heavy": 1}
 HEAVY_KINDS = frozenset({"video", "gallery"})
 
-assert COMMAND_TYPE == "bloodbank.project.artifact.create"  # the subject above is derived from it
+# The subjects above are derived from the two command types.
+assert COMMAND_TYPE == "bloodbank.project.artifact.create"
+assert DELETE_TYPE == "bloodbank.project.artifact.delete"
+assert FILTER_SUBJECTS == (
+    "bloodbank.cmd.project.artifact.create",
+    "bloodbank.cmd.project.artifact.delete",
+)
 
 
 # --------------------------------------------------------------------------- settings
@@ -77,7 +92,7 @@ class OverlapError(RuntimeRefused):
     def __init__(self, overlaps: list[tuple[str, str]]) -> None:
         names = ", ".join(f"{name} (filter {flt})" for name, flt in overlaps)
         super().__init__(
-            f"refusing to start: {names} overlap(s) {FILTER_SUBJECT} on {STREAM}; "
+            f"refusing to start: {names} overlap(s) {' or '.join(FILTER_SUBJECTS)} on {STREAM}; "
             "a workqueue stream rejects overlapping filters. Resolve it, then restart."
         )
         self.overlaps = overlaps
@@ -143,13 +158,14 @@ class Settings:
 def consumer_config() -> dict[str, Any]:
     """The canonical durable config, in NATS API field names (durations in nanoseconds).
 
-    Deliver policy is ``all``: a workqueue stream refuses ``new``. The filter is the one command
-    subject only: a workqueue stream rejects overlapping filters across consumers.
+    Deliver policy is ``all``: a workqueue stream refuses ``new``. The filters are the two command
+    subjects only (``filter_subjects``, never the plain ``filter_subject``): a workqueue stream
+    rejects overlapping filters across consumers.
     """
     return {
         "durable_name": DURABLE,
-        "description": "artifact-service: bloodbank.project.artifact.create commands",
-        "filter_subject": FILTER_SUBJECT,
+        "description": "artifact-service: bloodbank.project.artifact.create and .delete commands",
+        "filter_subjects": list(FILTER_SUBJECTS),
         "ack_policy": "explicit",
         "deliver_policy": "all",
         "replay_policy": "instant",
@@ -158,7 +174,7 @@ def consumer_config() -> dict[str, Any]:
     }
 
 
-_COMPARED = ("filter_subject", "ack_policy", "deliver_policy", "replay_policy", "ack_wait", "max_deliver")
+_COMPARED = ("ack_policy", "deliver_policy", "replay_policy", "ack_wait", "max_deliver")
 
 
 def subjects_overlap(a: str, b: str) -> bool:
@@ -236,7 +252,9 @@ def plan_consumer(live: dict | None, jsz: dict | None, jsz_error: str | None = N
     * drifted config is updated to the canonical one.
     """
     if jsz is not None:
-        overlaps = overlapping_consumers(jsz, STREAM, DURABLE, FILTER_SUBJECT)
+        overlaps: list[tuple[str, str]] = []
+        for subject in FILTER_SUBJECTS:
+            overlaps += [o for o in overlapping_consumers(jsz, STREAM, DURABLE, subject) if o not in overlaps]
         if overlaps:
             raise OverlapError(overlaps)
     elif live is None:
@@ -250,7 +268,9 @@ def plan_consumer(live: dict | None, jsz: dict | None, jsz_error: str | None = N
         return ConsumerPlan("create")
     want = consumer_config()
     drift = [key for key in _COMPARED if live.get(key) != want[key]]
-    if live.get("filter_subjects"):
+    if live.get("filter_subject"):  # the plain single filter is drift: the durable serves two subjects
+        drift.append("filter_subject")
+    if sorted(live.get("filter_subjects") or []) != sorted(want["filter_subjects"]):
         drift.append("filter_subjects")
     if drift:
         return ConsumerPlan("update", tuple(drift))

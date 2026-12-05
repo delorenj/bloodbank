@@ -113,6 +113,8 @@ if _HOOKS_DIR.is_dir():
             project_artifact_published_ids as _ARTIFACT_PUBLISHED_IDS,
             PROJECT_ARTIFACT_CREATE_TYPE as _ARTIFACT_CREATE_TYPE,
             project_artifact_create_idempotency_key as _ARTIFACT_CREATE_KEY,
+            PROJECT_ARTIFACT_DELETE_TYPE as _ARTIFACT_DELETE_TYPE,
+            project_artifact_delete_idempotency_key as _ARTIFACT_DELETE_KEY,
             COMMAND_ACTIONS as _COMMAND_ACTIONS,
             EVENT_ACTIONS as _EVENT_ACTIONS,
         )
@@ -538,8 +540,8 @@ def main():
         envelope["command_id"] = command_id
         envelope["idempotency_key"] = str(uuid.uuid5(_NS, f"{ce_type}:{correlationid}"))
         envelope["delivery"] = "single_consumer"
-        if ce_type == _ARTIFACT_CREATE_TYPE:
-            # project.artifact.create: the envelope id IS the command_id (it is also the
+        if ce_type in (_ARTIFACT_CREATE_TYPE, _ARTIFACT_DELETE_TYPE):
+            # project.artifact.create / .delete: the envelope id IS the command_id (it is also the
             # Nats-Msg-Id) and the idempotency_key is the AD-5 formula over the payload
             # (host|project|url_date|name[|share_token_sha256]|manifest). A payload too
             # broken to derive it keeps the generic values and the contract check below
@@ -555,7 +557,8 @@ def main():
             if not a.causation:
                 envelope["causationid"] = os.environ.get("BLOODBANK_CAUSATION_ID", "").strip() or None
             try:
-                envelope["idempotency_key"] = _ARTIFACT_CREATE_KEY(data)
+                envelope["idempotency_key"] = (
+                    _ARTIFACT_DELETE_KEY if ce_type == _ARTIFACT_DELETE_TYPE else _ARTIFACT_CREATE_KEY)(data)
             except (KeyError, TypeError, AttributeError, ValueError):  # ValueError: UnicodeEncodeError
                 pass
 

@@ -689,11 +689,11 @@ def test_a_failed_accepted_publish_is_logged_not_fatal(v):
     real = v.bus.publish_reply
     seen = []
 
-    def flaky(payload, msg_id):
+    def flaky(payload, msg_id, subject=None):
         seen.append(json.loads(payload)["data"]["state"])
         if len(seen) == 1:
             raise OSError("bus hiccup")
-        return real(payload, msg_id)
+        return real(payload, msg_id, subject=subject)
 
     v.bus.publish_reply = flaky
     outcome, delivery = v.deliver(make_video_command(v))
@@ -1279,3 +1279,23 @@ def test_a_real_audiogram_with_a_poster_background_and_a_burned_title_publishes(
     assert {s["codec_name"] for s in info["streams"]} == {"h264", "aac"}
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(out), "-f", "null", "-"], check=True)
     assert r.work_dirs() == []
+
+
+def test_local_sink_find_tokens_returns_every_hex_directory_holding_the_page_oldest_first(tmp_path):
+    import os
+
+    sink = LocalVideoSink(tmp_path)
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"x")
+    sha = hashlib.sha256(b"x").hexdigest()
+    old, new = "a" * 16, "b" * 32
+    sink.put_file(f"{new}/clip", src, "text/html", "c", sha)
+    sink.put_file(f"{old}/clip", src, "text/html", "c", sha)
+    sink.put_file(f"{old}/clip-sibling", src, "text/html", "c", sha)  # a sibling name never matches
+    sink.put_file("not-a-token/clip", src, "text/html", "c", sha)  # a non-token directory is ignored
+    os.utime(tmp_path / old / "clip", (1000, 1000))
+    os.utime(tmp_path / new / "clip", (2000, 2000))
+    assert sink.find_tokens("clip") == [old, new]
+    assert sink.find_tokens("clip-sibling") == [old]
+    assert sink.find_tokens("absent") == []
+    assert LocalVideoSink(tmp_path / "missing-root").find_tokens("clip") == []

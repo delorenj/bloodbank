@@ -57,6 +57,12 @@ CREATE TABLE IF NOT EXISTS video_token_override (
     kept_token  TEXT NOT NULL,
     decided_at  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS purge_queue (
+    command_id  TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    queued_at   TEXT NOT NULL,
+    PRIMARY KEY (command_id, url)
+);
 CREATE TABLE IF NOT EXISTS dead_letter (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     command_id      TEXT NOT NULL,
@@ -288,6 +294,15 @@ class Ledger:
             )
             return list(cur.fetchall())
 
+    def queued_purges(self, command_id: str) -> list[str]:
+        """The edge URLs a delete command still has to purge, oldest first (story 5.3). They are
+        queued before the first object is deleted, so a redelivery after a failed purge finds them."""
+        with self._lock:
+            cur = self._db.execute(
+                "SELECT url FROM purge_queue WHERE command_id = ? ORDER BY rowid", (command_id,)
+            )
+            return [row[0] for row in cur.fetchall()]
+
     def dead_letters(self) -> list[dict]:
         with self._lock:
             cur = self._db.execute(
@@ -300,7 +315,7 @@ class Ledger:
         gauge, so a restart does not look like a stall). None when there is none."""
         with self._lock:
             (found,) = self._db.execute(
-                "SELECT MAX(updated_at) FROM ledger WHERE state IN ('published', 'duplicate')"
+                "SELECT MAX(updated_at) FROM ledger WHERE state IN ('published', 'duplicate', 'deleted')"
             ).fetchone()
         return found
 
@@ -433,6 +448,34 @@ class Ledger:
                 "VALUES(?,?,?,?,?)",
                 (command_id, name, sent_token, kept_token, now),
             )
+
+    def queue_purge(self, command_id: str, urls: list[str], now: str) -> None:
+        """Durably queue ``urls`` for ``command_id`` (insert-or-ignore: a redelivery re-queues
+        nothing it already holds)."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.executemany(
+                    "INSERT OR IGNORE INTO purge_queue(command_id, url, queued_at) VALUES(?,?,?)",
+                    [(command_id, url, now) for url in urls],
+                )
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+
+    def clear_purges(self, command_id: str) -> None:
+        """Drop a command's queued URLs once the edge purge succeeded."""
+        with self._lock:
+            self._db.execute("DELETE FROM purge_queue WHERE command_id = ?", (command_id,))
+
+    def release_video_name(self, name: str) -> bool:
+        """Drop ``name``'s video-token binding whatever command made it (a delete took the page
+        down, so the name is free to take a new token). Returns True when a row was removed."""
+        with self._lock:
+            cur = self._db.execute("DELETE FROM video_token WHERE name = ?", (name,))
+            return cur.rowcount > 0
 
     def mark_published(self, event_id: str, now: str) -> None:
         with self._lock:

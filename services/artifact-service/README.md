@@ -167,6 +167,34 @@ gallery by kind. Live proof: `~/.local/share/mise/installs/python/3.14.4/bin/pyt
 ops/live/artifact-service-share-proof.py` (evidence `ops/live/evidence/artifact-service-2-3/`, including the MinIO
 state saved before the grant).
 
+## Delete (story 5.3)
+
+`bloodbank.project.artifact.delete` (reply `bloodbank.rpy.project.artifact.delete`) removes one artifact location on any
+of the four hosts and announces `bloodbank.project.artifact.deleted` (contract: `docs/event-naming.md` 11.4.2). The
+command names `host`, `name` and the one locator the host needs (`url_date` for `minio-projects`, `share_token` for
+`minio-share`); it has no files and no bytes. The consumer is the same durable as create, now with
+`filter_subjects [create, delete]` (the plain `filter_subject` of an older durable is drift and is updated at start;
+the overlap preflight checks both subjects), so a delete and a create of one URL share a stream order, a fetch loop,
+the per-location lock and the AD-12 watermark. A delete runs on the fast lane. A rollback to a build older than
+story 5.3 rewrites the durable back to the create-only `filter_subject`, so deletes stay unconsumed in the stream
+until this build starts again.
+
+Order: replay of a final row, then `host_not_served` for an `r2-video` delete with no video sink (both before the
+lock, as create does), then, under the location lock, the AD-12 check (`superseded`, nothing deleted), then list the
+location's keys (`r2-video`: every `<token>/` prefix the name ever held, the ledger binding plus
+`VideoSink.find_tokens`), queue the public URLs in the ledger table `purge_queue` (`r2-video` only), delete the
+objects (`r2-video`: each token's page last, so a redelivery still finds the token), purge the Cloudflare edge,
+release the name's token binding, rewrite the hubs of a `minio-projects` page (best effort), then ONE commit of the
+ledger row, the outbox fact (only for `deleted`) and the location row (`deleted = 1`, watermark = max(head,
+`requested_at`)), and only then clear the queue. A purge that fails naks; the redelivery finds nothing left to list, purges the queued URLs and still answers
+`deleted` with the true object count (`objects_deleted` for `r2-video` is the queued-URL count). `absent` (nothing
+there, or already deleted) writes the tombstone row but no fact. A republish of the same bytes after a delete is
+`published`, never `duplicate`. The staging bucket is never touched (ILM is the only reaper), and the vault sink
+never deletes on the fact. The `Bus` port takes an optional `subject`, so replies, replays and outbox facts go out on
+the envelope's own subject. Metrics count `deleted` (a success state) and `absent`. Clients: `video.py --delete` and
+`publish.py --delete` in skillex `all-skills/artifacts`. Live proof: `ops/live/artifact-service-delete-proof.py`
+(evidence `ops/live/evidence/artifact-service-5-3/`).
+
 ## Claim check: staged refs (story 2.1)
 
 A file that does not fit inline travels as `ref: "sha256:<hex>"`. The real runtime resolves it through
@@ -345,11 +373,11 @@ puts B's message on the clipboard, then removes its objects):
 ## Ports
 
 `Delivery` (one message: payload, `num_delivered`, headers, `ack`/`nak`/`progress`), `Store`
-(`put`/`list_keys`/`delete`), `Verifier` (`sha256`), `Bus` (`publish_reply`/`publish_fact`),
+(`put`/`list_keys`/`delete`), `Verifier` (`sha256`), `Bus` (`publish_reply`/`publish_fact`, each with an optional `subject`),
 `Policy` (`check` returns a `Refusal` or None; `ContentPolicy` is the service's), `Hubs` (optional; `StoreHubs` rewrites the day and project pages), `Staging` (optional,
 `fetch`, and `fetch_to(sha256, dest)` to stream a large blob to a file; `S3Staging` has both), `VideoSink` and
 `VideoEncoder` (optional, together: kind video, story 3.2; the `Runner` behind the encoder runs ffprobe, ffmpeg
-and `heavy`; `VideoSink` also answers `find_token(name)`, and `put_file` takes the output's sha256), `Purger`
+and `heavy`; `VideoSink` also answers `find_token(name)` and `find_tokens(name)` (every token holding the page), and `put_file` takes the output's sha256), `Purger`
 (`purge(urls)`) and `VideoCheck` (`check(url, sha256, size, full)`), both optional and wired with the R2 sink
 (story 3.3), and a clock. An adapter plugs into one port; the pipeline never changes.
 

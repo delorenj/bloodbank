@@ -1,0 +1,41 @@
+{
+  "specversion": "1.0",
+  "id": "c0000000-0000-4000-8000-000000000011",
+  "source": "urn:33god:service:artifact-service",
+  "type": "bloodbank.project.artifact.delete",
+  "subject": "bloodbank.rpy.project.artifact.delete",
+  "time": "2026-12-05T10:00:02Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.artifact.delete/versions/1",
+  "correlationid": "d1e7c4a2-5b3f-4a86-9c0d-7e2f1b8a6c35",
+  "causationid": "d1e7c4a2-5b3f-4a86-9c0d-7e2f1b8a6c35",
+  "producer": "artifact-service",
+  "service": "artifact-service",
+  "domain": "project",
+  "kind": "reply",
+  "schemaref": "bloodbank.project.artifact.delete.v1",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.skill.artifacts",
+    "cli": null,
+    "provider": null,
+    "model": null
+  },
+  "ordering_key": "project:bloodbank",
+  "data": {
+    "schema_version": 1,
+    "command_id": "d1e7c4a2-5b3f-4a86-9c0d-7e2f1b8a6c35",
+    "idempotency_key": "656512f4-9544-5a02-ac17-6451fc4672bf",
+    "state": "deleted",
+    "artifact": {
+      "artifact_id": "239e3707-c1c6-52ad-b8af-3aa1e90e1ac3",
+      "host": "minio-projects",
+      "name": "contract-probe-artifact-create",
+      "url_date": "2026-12-04",
+      "objects_deleted": 4
+    },
+    "event_ids": [
+      "df2403c4-7075-579f-9223-d670598869b7"
+    ]
+  }
+}
