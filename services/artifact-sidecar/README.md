@@ -4,13 +4,24 @@ Two independent bus participants that turn qualifying agent-produced content
 into durable, project-attributed artifacts in the operator's vault:
 
 ```
-agent CLI hooks ──▶ bloodbank.evt.agent.tool.completed ──▶ artifact-sidecar ──▶ bloodbank.evt.project.artifact.created ──▶ artifact-vault-projector ──▶ vault
-                     bloodbank.evt.conversation.turn.completed      │                                                                              Projects/<dir>/<YYYY-MM-DD>/<title>
-                                                                 content-addressed store (sha256 blobs, fsync, no-clobber)
-                                                                 sqlite state (revisions, processed ledger, holds, outbox)
+agent CLI hooks --> bloodbank.evt.agent.tool.completed      --> artifact-sidecar --> bloodbank.cmd.project.artifact.create --> artifact-service
+                    bloodbank.evt.conversation.turn.completed         |   ^                (JetStream, BLOODBANK_COMMANDS)          |
+                                                                      |   +--------- bloodbank.rpy.project.artifact.create (core) --+
+                                                  content-addressed store (sha256 blobs, fsync, no-clobber)
+                                                  sqlite state (revisions, processed ledger, holds, command outbox, publish_shas)
+
+artifact-service --> bloodbank.evt.project.artifact.published --> artifact-vault-projector --> vault (Projects/<dir>/...)
 ```
 
-No direct calls between the two services — the bus is the only channel, per
+Since story 5.2 the sidecar SENDS COMMANDS: it no longer emits
+`bloodbank.project.artifact.created`. Each attributed capture is a durable outbox
+row holding a validated `bloodbank.project.artifact.create` command (audience
+`private`, `origin.tool artifact-sidecar`, `causationid` = the source agent event
+id, files inline, never a staged object: a capture too large for one command is a
+hold, not a staging upload). The artifact-service (not the sidecar) owns storage,
+the fact and the vault copy. See "Commands and replies" below.
+
+No direct calls between the services — the bus is the only channel, per
 repo law. The sidecar never reads the vault; the projector never scrapes
 repos; neither executes content.
 
@@ -79,26 +90,56 @@ delivered). New hold records persist basis, producer, agent_name, correlation,
 cli, thread and invocation; `--hold-publish` converts an absolute logical path
 to the project-relative one and applies the denylist.
 
+## Commands and replies (story 5.2)
+
+- **Send.** The command is hand-built (the `bin/bb-emit` pattern), validated with
+  `core.validate.validate_envelope` before it can reach the outbox, and sent with an
+  awaited JetStream publish. `command_id` (uuid4) is the envelope `id`, the
+  `Nats-Msg-Id` and identical on every resend; `idempotency_key` is the validator's
+  `project_artifact_create_idempotency_key`. Resends carry `Bb-Resend: <n>`.
+- **Reply.** Replies are NOT consumed from a durable. The sidecar holds a core NATS
+  subscription to `bloodbank.rpy.project.artifact.create` and applies a reply only when
+  `kind == reply`, the type matches and `causationid == data.command_id` of an awaiting
+  row. Terminal states: `published`, `duplicate`, `superseded`, `rejected` (plus the
+  sidecar's own `deduped` and `legacy`). `accepted` is ignored; `failed` keeps the row
+  awaiting. The sidecar declares no durable on BLOODBANK_COMMANDS.
+- **A resend is the status query.** After a PubAck the next resend is due in
+  `max(ARTIFACT_SIDECAR_REPLY_WAIT_S, backoff)` (default 150 s); after a transport error on the
+  existing backoff. Bounded at 20 attempts: exhausted rows keep `--status` nonzero until
+  `--retry-outbox`. A `rejected` reply also exits `--status` nonzero (the operator must look).
+- **Dedupe against the agent's own publish.** A file the agent publishes on purpose with
+  `publish.py` must not be sent twice. The first send of every row is held for
+  `ARTIFACT_SIDECAR_PUBLISH_DEDUPE_S` (300 s). Two feeds fill the `publish_shas` table:
+  a core subscription to `bloodbank.cmd.project.artifact.create` (other clients' commands,
+  ignoring `origin.tool artifact-sidecar`) and a third durable `<durable>-published` on
+  `bloodbank.evt.project.artifact.published` (DeliverPolicy.NEW). If the capture's primary file
+  sha is known when the row comes due, the row becomes `deduped` and nothing is sent. A row
+  already sent once is never deduped (a resend is the status query).
+- **Name.** The sanitised project-relative logical path (tail kept) plus `-<artifact_id[:8]>`,
+  so a revision supersedes the same location. Kind: two files = folder, one html = page, else file.
+
 ## Durability & idempotency
 
-Ordering inside the sidecar: **bytes → atomic (state+ledger+outbox) →
-publish → ack**.
+Ordering inside the sidecar: **bytes -> atomic (state+ledger+outbox) ->
+send -> reply**.
 
 1. Blob written to the content-addressed store first (fsync + no-clobber
    link; corrupt preexisting blobs refused, never trusted).
 2. Artifact row + processed-source ledger + outbox row committed in ONE
-   transaction (a crash can never strand an artifact whose event was never
-   enqueued, and never enqueues an event with no artifact row).
-3. Outbox row carries the fully validated envelope (schema + invariants
+   transaction (a crash can never strand an artifact whose command was never
+   enqueued, and never enqueues a command with no artifact row).
+3. Outbox row carries the fully validated command (schema + invariants
    BEFORE the bus can ever see it).
-4. Awaited JetStream publish with `Nats-Msg-Id` = stable event id
-   (server-side dedupe collapses outbox replays). Only a successful publish
-   marks the row published — "enqueued" is never labeled "published".
-5. Publication retries on the IDLE TIMER (not only incoming events),
-   exponential backoff, bounded 20 attempts; exhausted rows keep `--status`
-   exit nonzero until `--retry-outbox` re-arms them.
+4. Awaited JetStream publish with `Nats-Msg-Id` = `command_id` (server-side dedupe
+   collapses replays). A PubAck is "sent", not "done": only the service's terminal reply
+   closes the row.
+5. Sends retry on the IDLE TIMER (not only incoming events), exponential backoff,
+   bounded 20 attempts; exhausted rows keep `--status` exit nonzero until
+   `--retry-outbox` re-arms them.
 6. Stale replay of an OLD source event after a newer revision is a no-op
    (processed ledger) — never a reverted revision.
+7. An outbox from before the migration is marked `legacy` once, on first open: its rows
+   are never published (the old `created` events are history).
 
 Delivery policy: NEW durables get `DeliverPolicy.NEW` (no seven-day dump);
 backfill is the explicit `ARTIFACT_SIDECAR_BACKFILL=1` /
@@ -106,7 +147,7 @@ backfill is the explicit `ARTIFACT_SIDECAR_BACKFILL=1` /
 artifact events flow (see docs).
 
 `artifact_id = uuid5(project slug, project-relative logical path)`: same
-logical file + same bytes = duplicate (no event); same path + new bytes =
+logical file + same bytes = duplicate (no command); same path + new bytes =
 revision+1; different path = independent artifact.
 
 ## Security posture
@@ -166,7 +207,7 @@ python3 services/artifact-sidecar/test_broker.py
 mise run smoketest:project-artifact-contracts   # offline suite, chained in smoketest:schemas
 
 # sidecar
-python3 services/artifact-sidecar/main.py --status            # exit 1 on exhausted/unresolved
+python3 services/artifact-sidecar/main.py --status            # exit 1 on exhausted/rejected/unresolved holds
 python3 services/artifact-sidecar/main.py --hold-show
 python3 services/artifact-sidecar/main.py --hold-resolve <hold_id> bb
 python3 services/artifact-sidecar/main.py --hold-publish <hold_id>
@@ -177,10 +218,13 @@ python3 services/artifact-vault-projector/main.py --plan --mapping ops/systemd/a
 python3 services/artifact-vault-projector/main.py --once ...   # drain backlog, exit
 python3 services/artifact-vault-projector/main.py --holds      # unmapped/malformed holds
 
-# SYNTHETIC live integration probe (real bus, real registry, REAL created
-# artifact file, throwaway vault, probe-owned durable only) — tests the bus
-# contract, NOT the production hook path
-python3 ops/live/artifact-live-probe.py --project bb
+# ops/live/artifact-live-probe.py is RETIRED by story 5.2: it waits for a
+# project.artifact.created event the sidecar no longer emits. Use the proof below.
+
+# LIVE proof of story 5.2 (real bus, the running artifact-service): a probe file becomes an
+# artifact.create command, the service replies, the row turns terminal; --dedupe-probe shows
+# the agent-publish dedupe path
+python3 ops/live/artifact-sidecar-command-proof.py --probe <path> [--dedupe-probe <path>]
 ```
 
 Install/disable templates: `ops/systemd/artifact-sidecar/` and

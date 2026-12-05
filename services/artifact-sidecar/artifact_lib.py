@@ -6,12 +6,14 @@ Two bus participants, one contract:
                      bloodbank.evt.conversation.turn.completed), captures
                      verified artifact bytes into a content-addressed store,
                      resolves the project through the canonical pjangler
-                     registry, and publishes
-                     bloodbank.project.artifact.created.
+                     registry, and SENDS the command
+                     bloodbank.project.artifact.create (audience private).
+                     It no longer emits project.artifact.created.
 
-  artifact-vault-projector  consumes bloodbank.evt.project.artifact.created
-                     and copies the bytes into the configured canonical
-                     project vault path.
+  artifact-vault-projector  consumes the artifact-service's
+                     bloodbank.evt.project.artifact.published fact (and the
+                     retired created input) and copies the bytes into the
+                     configured canonical project vault path.
 
 Stdlib-only per the repo's services constraint (Python 3.11+ for zoneinfo;
 developed and tested on 3.14). Security posture, both processes:
@@ -60,6 +62,17 @@ from typing import Any
 # Event identity
 # ---------------------------------------------------------------------------
 
+# The sidecar is a producer of the artifact.create COMMAND (story 5.2): it
+# never emits project.artifact.created again. Replies come back on the core
+# reply subject; the published fact feeds the publish.py dedupe window.
+COMMAND_TYPE = "bloodbank.project.artifact.create"
+COMMAND_SUBJECT = "bloodbank.cmd.project.artifact.create"
+REPLY_SUBJECT = "bloodbank.rpy.project.artifact.create"
+PUBLISHED_FACT_SUBJECT = "bloodbank.evt.project.artifact.published"
+PUBLISHED_FACT_TYPE = "bloodbank.project.artifact.published"
+TOOL_NAME = "artifact-sidecar"
+# LEGACY, consumed only: the vault projector's surviving `created` input still
+# names this type. Nothing in the sidecar emits it any more.
 ARTIFACT_TYPE = "bloodbank.project.artifact.created"
 ARTIFACT_SUBJECT = "bloodbank.evt.project.artifact.created"
 SOURCE_EVENT_TYPES = (

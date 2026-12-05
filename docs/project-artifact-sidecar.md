@@ -27,10 +27,45 @@ activity reports.
 Two live-only bugs found at deploy (no-candidate events were nak'd and
 starved the consumer; a subdirectory cwd was held because git's relative
 common-dir was resolved against the toplevel) are fixed and tested. The
-`ops/live/artifact-live-probe.py` script is a **synthetic** integration
-check.
+`ops/live/artifact-live-probe.py` script was a **synthetic** integration
+check; story 5.2 retired it (it waits for a `created` event the sidecar no
+longer emits). The live check is now `ops/live/artifact-sidecar-command-proof.py`.
 
-## Contract
+## Story 5.2: the sidecar sends commands
+
+The sidecar no longer emits `bloodbank.project.artifact.created`. Every attributed capture is
+a durable outbox row holding a validated `bloodbank.project.artifact.create` COMMAND
+(`bloodbank.cmd.project.artifact.create`, stream BLOODBANK_COMMANDS):
+
+- `data.artifact.audience` is `private` (host `minio-private`, never the anonymous-GET `projects`
+  bucket), `data.origin.tool` is `artifact-sidecar`, envelope `causationid` is the source agent event
+  id, `correlationid` the source's when it is a uuid. Files travel inline (`utf8`, or `base64`
+  for non-UTF-8 bytes); a capture that does not fit one command (`PROJECT_ARTIFACT_CREATE_MAX_BYTES`,
+  512 KiB serialized) is a durable hold, because the sidecar does not stage. No absolute path is in the data.
+- `command_id` = envelope `id` = `Nats-Msg-Id`, minted once; `idempotency_key` from the validator's helper;
+  `ordering_key` `project:<slug>`; `delivery single_consumer`. The name is the sanitised project-relative
+  logical path plus `-<artifact_id[:8]>` so a revision supersedes the same location.
+- The terminal reply is awaited on a core NATS subscription to `bloodbank.rpy.project.artifact.create`
+  (`published|duplicate|superseded|rejected` close the row; `accepted` is ignored; `failed` keeps it
+  awaiting). A resend is the status query. 20 bounded attempts, then `--status` exits nonzero until
+  `--retry-outbox`.
+- Dedupe against the agent's own `publish.py` run: first sends wait `ARTIFACT_SIDECAR_PUBLISH_DEDUPE_S`
+  (300 s); if the capture's primary file sha was seen in another client's command (core subscription to
+  `bloodbank.cmd.project.artifact.create`) or in a `project.artifact.published` fact (third durable
+  `<durable>-published`, DeliverPolicy.NEW) the row becomes `deduped` and nothing is sent.
+- No durable is declared on BLOODBANK_COMMANDS; replies and the command feed are core subscriptions.
+- The vault copy now arrives through the `published` fact the service emits. The projector keeps its
+  `created` input (history), and `ops/live/artifact-parity.py` `sidecar` leg compares captures to
+  commands and to the service ledger.
+- Rollback: `git revert` the sidecar commits. Outbox rows from before the migration are marked `legacy`
+  once and never published. The reverted drain sends every row with an empty `published_at`, which
+  includes `deduped` rows; to keep them suppressed, first run
+  `UPDATE outbox SET published_at = replied_at WHERE reply_state = 'deduped'` on the sidecar db.
+
+The sections below that describe `artifact.created` are the pre-5.2 contract, kept for the projector's
+surviving input and for history.
+
+## Contract (legacy `created`, no longer emitted)
 
 `bloodbank.project.artifact.created` /
 `bloodbank.evt.project.artifact.created` — schema-first:
@@ -93,12 +128,11 @@ JetStream and Candystore. Full invariants: docs/event-naming.md §11.4. Schema:
 - **Atomic state:** artifact head + processed-source ledger + outbox row
   commit in ONE sqlite transaction. A crash can never strand an artifact row
   whose event was never enqueued (the old two-step commit could).
-- **Never "published" until the transport says so:** the pipeline reports
-  `enqueued`; `published` is set only after the awaited JetStream publish
-  returns. Startup catch-up drains through the REAL transport (the old
-  `drain_outbox(lambda env: None)` that marked rows sent without publishing
-  is gone). `Nats-Msg-Id` = stable event id, so server-side dedupe collapses
-  outbox replays.
+- **Never "done" until the service says so:** the pipeline reports
+  `enqueued`; a command row is sent through the awaited JetStream publish and
+  stays awaiting until the artifact-service's terminal reply. Startup catch-up
+  drains through the REAL transport. `Nats-Msg-Id` = `command_id`, so
+  server-side dedupe collapses outbox replays.
 - **Retries:** outbox retries on the idle timer (not only on incoming
   events), exponential backoff (2s base, 1h cap), bounded at 20 attempts;
   exhausted rows keep `--status` exit nonzero until the operator runs
@@ -303,8 +337,9 @@ dbs chmod 0600.
 - **No mermaid RENDERING**: a render twin travels only when a real producer
   supplies one.
 - The vault projector consumes two inputs, `bloodbank.evt.project.artifact.created`
-  (until story 5.2 retires it) and `bloodbank.evt.project.artifact.published`; the
-  sidecar consumes tool/turn events only; no loop.
+  and `bloodbank.evt.project.artifact.published`. The sidecar consumes tool/turn
+  events, plus non-sidecar `artifact.create` commands and `published` facts for
+  dedupe only (its own `origin.tool` is ignored); no loop.
 - Registry refresh is bounded-periodic in the sidecar runtime
   (`ARTIFACT_SIDECAR_REGISTRY_REFRESH_S`, default 300s, last-good kept on
   failure). Registry payloads are validated (slugs, repo_paths) at load.
@@ -331,7 +366,7 @@ services/artifact-sidecar/discovery.py              adapters (structural, determ
                                                     delivery gate; delivered-file capture)
 services/artifact-sidecar/sidecar.py                state, pipeline, atomic outbox, holds
 services/artifact-sidecar/main.py                   runtime + CLI (status/hold-*/retry-outbox)
-services/artifact-sidecar/test_sidecar.py           163 adversarial + contract + e2e tests
+services/artifact-sidecar/test_sidecar.py           adversarial + contract + e2e tests (offline)
 services/artifact-sidecar/test_broker.py            isolated-broker runtime tests (docker nats)
 services/artifact-vault-projector/main.py           projector runtime (explicit mapping, holds, resolver runtime)
 services/artifact-vault-projector/resolver.py       held-slug resolver (evidence + Jev policy)
@@ -344,15 +379,16 @@ ops/systemd/render-install.py                       renderer/installer (--dry-ru
                                                     install without --install; verifies the
                                                     interpreter imports nats+jsonschema and
                                                     rewrites repo/python paths)
-ops/live/artifact-live-probe.py                     SYNTHETIC live integration probe
+ops/live/artifact-live-probe.py                     RETIRED by story 5.2 (waits for `created`)
+ops/live/artifact-sidecar-command-proof.py          live proof: capture -> command -> reply -> fact -> vault
 ```
 
 ## Test commands
 
 ```
-python3 services/artifact-sidecar/test_sidecar.py    # 163 tests, offline
+python3 services/artifact-sidecar/test_sidecar.py    # offline
 python3 services/artifact-vault-projector/test_resolver.py  # 24 resolver tests, offline
-python3 services/artifact-sidecar/test_broker.py    # 6 tests, isolated docker nats
+python3 services/artifact-sidecar/test_broker.py    # isolated docker nats
 mise run smoketest:project-artifact-contracts       # same suite as mise task
 python3 ops/systemd/render-install.py --dry-run     # render + verify units, print only
 ```

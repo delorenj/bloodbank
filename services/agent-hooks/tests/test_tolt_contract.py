@@ -313,7 +313,7 @@ class ToltContractTests(unittest.TestCase):
                 self.assertFalse(state.enqueue(env["id"], env))
                 seen = []
 
-                async def unavailable(envelope):
+                async def unavailable(envelope, headers=None):
                     seen.append(envelope)
                     raise TimeoutError("synthetic lost acknowledgement")
 
@@ -331,7 +331,7 @@ class ToltContractTests(unittest.TestCase):
                 self.assertEqual(state.retry_exhausted(), 1)
                 self.assertEqual(state.due()[0]["envelope_json"], original_json)
 
-                async def fake_ack(envelope):
+                async def fake_ack(envelope, headers=None):
                     seen.append(envelope)
 
                 result = asyncio.run(Sidecar.drain_outbox_async(SimpleNamespace(state=state), fake_ack))

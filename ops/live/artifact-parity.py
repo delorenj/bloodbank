@@ -16,9 +16,13 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
              not artifacts and are ignored (other layouts are counted in the leg detail).
              A key that has an event but whose objects are newer than that event by more
              than --republish-slack-minutes is a missed republish (id suffix #republished).
-  sidecar    unresolved artifact-sidecar holds (qualified artifacts that never got an
-             artifact.created event), outbox rows pending/exhausted, and outbox count
-             vs Candystore artifact.created count.
+  sidecar    artifact-sidecar captures against the artifact.create commands it sent (story 5.2):
+             unresolved holds; commands awaiting a terminal reply (`sidecar-command:<id>`, pending
+             or exhausted); commands the service rejected (`sidecar-rejected:<id>`); captures with
+             no command (`sidecar-capture:<artifact_id>@<rev>`); commands answered
+             published/duplicate/superseded whose command_id is missing from the service ledger
+             (`sidecar-ledger:<id>`, --service-db, mode=ro). A deduped command is not a miss. A
+             sidecar db from before the migration (no `command_id` column) is all legacy.
   vault      artifact-vault-projector: project.artifact.published facts in Candystore (older
              than grace) with no projection, split into unresolved hold / resolved hold / no
              trace at all. Only the newest fact of an artifact_id can project, so a fact is
@@ -26,7 +30,7 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
              (`superseded`, counted in the detail); ids listed under `vault_facts` in
              parity-acknowledged.json (facts that can never project) are reported as
              `acknowledged`, never a miss. The sink's sqlite is opened read only.
-  vault_created  the same sink's CREATED input, still live until story 5.2: artifact.created facts
+  vault_created  the same sink's CREATED input (no longer emitted by the sidecar since 5.2; history only): artifact.created facts
              (older than grace) with no projection, split like `vault`; ids under
              `vault_created_facts` in parity-acknowledged.json are `acknowledged`.
   hook       write-family agent.tool.requested with no agent.tool.completed (paired by
@@ -102,7 +106,8 @@ NIL_UUID = "00000000-0000-0000-0000-000000000000"
 FACT_CHUNK = 200
 STAGES = (
     "sidecar_hold_tool_write", "sidecar_hold_reply", "sidecar_hold_other",
-    "sidecar_outbox_pending", "sidecar_outbox_exhausted",
+    "sidecar_outbox_pending", "sidecar_outbox_exhausted", "sidecar_command_rejected",
+    "sidecar_capture_without_command", "sidecar_command_not_in_ledger",
     "vault_hold_unmapped", "vault_untraced",
 )
 
@@ -466,19 +471,40 @@ def hold_stage(record: dict) -> str:
     return "sidecar_hold_other"
 
 
+ANSWERED_STATES = ("published", "duplicate", "superseded")
+
+
 def leg_sidecar(src: Sources, now: dt.datetime, a) -> dict:
+    """Captures against the commands the sidecar sent (story 5.2).
+
+    The sidecar sends `artifact.create` commands, so its leg compares what it
+    captured with what it commanded and what the service ledger answered:
+    unresolved holds; commands still awaiting a terminal reply (or out of
+    resends); commands the service rejected; captures that never became a
+    command; answered commands the service ledger has no row for. A db from
+    before the migration (no `command_id` column) holds only legacy rows and
+    contributes nothing but its holds."""
     leg = new_leg("sidecar")
     grace = now - dt.timedelta(minutes=a.grace_minutes)
     try:
-        conn = src.sqlite_ro(a.sidecar_db)
-        holds = conn.execute("select hold_id, record_json, held_at from holds where resolution is null").fetchall()
-        outbox = conn.execute("select event_id, created_at, attempts, published_at, last_error from outbox").fetchall()
-        n_artifacts = conn.execute("select count(*) from artifacts").fetchone()[0]
-        conn.close()
-        cutoff_iso = grace.isoformat()
-        created = src.psql_rows(
-            f"select json_build_object('n', count(*)) from events where type = {sql_str(CREATED_TYPE)} "
-            f"and time < {sql_str(cutoff_iso)}")
+        with contextlib.closing(src.sqlite_ro(a.sidecar_db)) as conn:
+            holds = conn.execute("select hold_id, record_json, held_at from holds where resolution is null").fetchall()
+            columns = {r[1] for r in conn.execute("pragma table_info(outbox)")}
+            migrated = "command_id" in columns
+            if migrated:
+                outbox = conn.execute(
+                    "select event_id, command_id, artifact_id, revision, created_at, attempts, published_at, "
+                    "last_error, reply_state, fact_id from outbox").fetchall()
+            else:
+                outbox = []
+            artifacts = conn.execute("select artifact_id, revision, created_at from artifacts").fetchall()
+        answered_ids: list[str] = []
+        ledger_ids: set[str] = set()
+        if migrated:
+            answered_ids = [r["command_id"] for r in outbox
+                            if r["command_id"] and r["reply_state"] in ANSWERED_STATES]
+            with contextlib.closing(src.sqlite_ro(a.service_db)) as svc:
+                ledger_ids = {str(r[0]).lower() for r in svc.execute("select command_id from ledger")}
     except (SourceError, sqlite3.Error) as exc:
         return errored("sidecar", exc)
 
@@ -498,31 +524,62 @@ def leg_sidecar(src: Sources, now: dt.datetime, a) -> dict:
         misses.append({"id": f"sidecar-hold:{row['hold_id']}", "age_s": age_s(held, now), "stage": stage,
                        "title": record.get("title"), "reason": (record.get("reason") or "")[:90],
                        "source_event_id": (record.get("source_event") or {}).get("id")})
-    pend_rows = [r for r in outbox if r["published_at"] is None]
-    exhausted = [r for r in pend_rows if (r["attempts"] or 0) >= OUTBOX_MAX_ATTEMPTS]
-    for r in pend_rows:
+
+    commands = [r for r in outbox if r["command_id"]]
+    awaiting = [r for r in commands if r["reply_state"] is None]
+    exhausted = [r for r in awaiting if (r["attempts"] or 0) >= OUTBOX_MAX_ATTEMPTS]
+    rejected = [r for r in commands if r["reply_state"] == "rejected"]
+    for r in awaiting:
         stage = "sidecar_outbox_exhausted" if r in exhausted else "sidecar_outbox_pending"
         created_at = parse_ts(r["created_at"])
         stage_ages[stage].append(age_s(created_at, now) or 0)
         if created_at and created_at > grace:
             pending += 1
             continue
-        misses.append({"id": f"sidecar-outbox:{r['event_id']}", "age_s": age_s(created_at, now),
+        misses.append({"id": f"sidecar-command:{r['command_id']}", "age_s": age_s(created_at, now),
                        "stage": stage, "attempts": r["attempts"], "last_error": (r["last_error"] or "")[:90]})
-    outbox_before = sum(1 for r in outbox if (c := parse_ts(r["created_at"])) and c < grace)
-    created_n = int(created[0]["n"]) if created else 0
-    delta = outbox_before - created_n
-    if delta > 0:
-        # Rows published by the sidecar that Candystore never archived: count-only, no per-id key.
-        misses.append({"id": "sidecar-archive-delta", "age_s": 0, "stage": "outbox_vs_candystore",
-                       "count": delta})
-    leg["expected"] = len(outbox) + len(holds)
+    for r in rejected:
+        created_at = parse_ts(r["created_at"])
+        stage_ages["sidecar_command_rejected"].append(age_s(created_at, now) or 0)
+        if created_at and created_at > grace:
+            pending += 1
+            continue
+        misses.append({"id": f"sidecar-rejected:{r['command_id']}", "age_s": age_s(created_at, now),
+                       "stage": "sidecar_command_rejected", "last_error": (r["last_error"] or "")[:90]})
+    # A capture is a miss when no outbox row (command or legacy) carries its (artifact_id, revision).
+    covered = {(r["artifact_id"], r["revision"]) for r in outbox}
+    uncommanded = 0
+    if migrated:
+        for r in artifacts:
+            if (r["artifact_id"], r["revision"]) in covered:
+                continue
+            created_at = parse_ts(r["created_at"])
+            stage_ages["sidecar_capture_without_command"].append(age_s(created_at, now) or 0)
+            if created_at and created_at > grace:
+                pending += 1
+                continue
+            uncommanded += 1
+            misses.append({"id": f"sidecar-capture:{r['artifact_id']}@{r['revision']}",
+                           "age_s": age_s(created_at, now), "stage": "sidecar_capture_without_command"})
+    # An answered command the service has no ledger row for: the reply and the ledger disagree.
+    missing_ledger = 0
+    for r in commands:
+        if r["reply_state"] in ANSWERED_STATES and str(r["command_id"]).lower() not in ledger_ids:
+            missing_ledger += 1
+            stage_ages["sidecar_command_not_in_ledger"].append(age_s(parse_ts(r["created_at"]), now) or 0)
+            misses.append({"id": f"sidecar-ledger:{r['command_id']}", "age_s": age_s(parse_ts(r["created_at"]), now),
+                           "stage": "sidecar_command_not_in_ledger", "state": r["reply_state"]})
+    legacy = sum(1 for r in outbox if r["reply_state"] == "legacy")
+    leg["expected"] = len(commands) + len(holds)
     leg["pending_in_grace"] = pending
     leg["stages"] = {k: {"count": len(v), "oldest_age_seconds": max(v)} for k, v in stage_ages.items()}
-    leg["detail"] = {"unresolved_holds": len(holds), "outbox_rows": len(outbox),
-                     "outbox_pending": len(pend_rows) - len(exhausted), "outbox_exhausted": len(exhausted),
-                     "artifacts_rows": n_artifacts, "candystore_created_before_grace": created_n,
-                     "outbox_before_grace": outbox_before, "outbox_minus_candystore": delta}
+    leg["detail"] = {"unresolved_holds": len(holds), "migrated": migrated, "commands": len(commands),
+                     "commands_awaiting": len(awaiting) - len(exhausted), "commands_exhausted": len(exhausted),
+                     "commands_rejected": len(rejected),
+                     "commands_deduped": sum(1 for r in commands if r["reply_state"] == "deduped"),
+                     "commands_answered": len(answered_ids), "captures_without_command": uncommanded,
+                     "answered_missing_from_ledger": missing_ledger, "legacy_rows": legacy,
+                     "artifacts_rows": len(artifacts)}
     return finish_leg(leg, misses, a.max_list)
 
 

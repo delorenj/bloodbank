@@ -11,11 +11,40 @@
 #   python3 -c "import nats"   # nats-py
 #   python3 -m pip install --user nats-py   # if missing
 #
+# Story 5.2: the sidecar SENDS COMMANDS. Every attributed capture becomes a durable outbox row holding a
+# bloodbank.project.artifact.create command (audience private, origin.tool artifact-sidecar, causationid = the
+# source agent event id) that is sent over JetStream to BLOODBANK_COMMANDS; the artifact-service answers on core
+# NATS (bloodbank.rpy.project.artifact.create) and the reply closes the row. It no longer emits
+# bloodbank.project.artifact.created. It declares NO durable on BLOODBANK_COMMANDS: replies and the agents' own
+# publish commands (the dedupe feed) are core subscriptions. The third durable, "<durable>-published", reads
+# bloodbank.evt.project.artifact.published (DeliverPolicy.NEW) for the other half of the dedupe feed.
+# Environment (all optional; defaults are what the unit below runs):
+#   ARTIFACT_SIDECAR_PUBLISH_DEDUPE_S  300   hold a first send this long so the agent's own publish.py run wins
+#   ARTIFACT_SIDECAR_REPLY_WAIT_S      150   wait this long for a terminal reply before the next resend
+#   ARTIFACT_SIDECAR_PUBLISHED_DURABLE <durable>-published   "" disables the published-fact feed
+#   ARTIFACT_SIDECAR_MACHINE           (hostname)   origin.machine in each command
+#
 # First-start delivery policy: a NEW durable is created with DeliverPolicy.NEW
 # (no seven-day replay). To backfill over retained history at FIRST start
 # only, uncomment ARTIFACT_SIDECAR_BACKFILL=1 below, start once, then remove
-# it again. Enabling the projector durable BEFORE artifact events flow is the
-# recommended order (see docs/project-artifact-sidecar.md).
+# it again. Backfilled captures are sent as commands too.
+#
+# While story 5.2 is only in the loop clone (not yet in the shared checkout) the installed unit runs that code
+# through a `loop-clone.conf` drop-in (the "bridge"); ops/systemd/redeploy-landed.py removes it at landing and
+# restarts the unit. The recipe (same pattern as bloodbank-artifact-vault-projector.service):
+#   d=~/.config/systemd/user/bloodbank-artifact-sidecar.service.d; mkdir -p $d
+#   cat > $d/loop-clone.conf <<'CONF'
+#   [Unit]
+#   ConditionPathExists=
+#   [Service]
+#   WorkingDirectory=
+#   WorkingDirectory=%h/code/bloodbank-loop/services/artifact-sidecar
+#   ExecStart=
+#   ExecStart=%h/.local/share/mise/installs/python/3.14.4/bin/python3.14 %h/code/bloodbank-loop/services/artifact-sidecar/main.py
+#   CONF
+#   systemctl --user daemon-reload && systemctl --user restart bloodbank-artifact-sidecar
+# Remove the bridge: rm $d/loop-clone.conf; systemctl --user daemon-reload; systemctl --user restart bloodbank-artifact-sidecar
+#
 [Unit]
 Description=Bloodbank project artifact discovery sidecar
 Documentation=file://%h/code/33GOD/bloodbank/docs/project-artifact-sidecar.md

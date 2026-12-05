@@ -301,3 +301,11 @@ source_spec: `spec-4-3-backfill-and-live-proof.md`
 severity: low
 reason: The probe notes, folders and MinIO objects of epics 1-3 were removed by hand at the epic 4 gate (the epic 3 video/gallery probes were no longer in R2). The service has no delete command (`mc rm` and `video.py --delete` are operator tools), so a self-cleaning proof needs a delete door first. Epic 4's own live proof removes its probe note and artifact by hand and says so in its evidence.
 status: open
+
+### DW-39: The docker-NATS suite services/artifact-sidecar/test_broker.py, the only real-broker check of the command path, runs in no gate.
+origin: spec-deferred acb230a05719
+location: services/artifact-sidecar/test_broker.py
+source_spec: `spec-5-2-sidecar-sends-commands.md`
+severity: medium
+reason: .bmad-loop/policy.toml [verify] runs test_sidecar.py and test_artifact_parity.py but not test_broker.py; smoketest-project-artifact-contracts.py loads only test_sidecar; no mise task or CI workflow names test_broker. Its assertions (Nats-Msg-Id == command_id on a real WorkQueue stream, no Bb-Resend on the first send, the reply over the core subscription, no durable on BLOODBANK_COMMANDS, crash-recovery resend) are protected only when someone runs it by hand. The gap predates story 5.2; the story moved more of the broker contract into this file.
+status: open

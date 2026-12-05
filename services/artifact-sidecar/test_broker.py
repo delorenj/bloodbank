@@ -9,11 +9,12 @@ What this proves that the fake-transport suite cannot:
   - real JetStream stream + durable consumer creation (DeliverPolicy.NEW
     default; backfill only with the explicit opt-in)
   - the sidecar's full loop: publish source event -> capture -> outbox ->
-    awaited js.publish with Nats-Msg-Id -> ack
+    awaited js.publish of a bloodbank.project.artifact.create COMMAND with
+    Nats-Msg-Id == command_id -> PubAck -> a fake artifact-service answers on
+    core NATS (bloodbank.rpy.project.artifact.create) -> the row turns terminal
   - outbox crash-recovery: process an event with the transport down, restart,
-    startup drain publishes it, server-side dedupe collapses the replay
-  - projector: consumes artifact.created from its own durable, projects into
-    a throwaway vault root with the explicit mapping rule
+    startup drain sends the command, the reply closes the row
+  - the sidecar never declares a durable on BLOODBANK_COMMANDS
   - cleanup: only OWN consumers deleted (no shared state touched)
 
 Run: python3 services/artifact-sidecar/test_broker.py
@@ -31,6 +32,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -52,6 +54,7 @@ from nats.js.api import StreamConfig, RetentionPolicy, StorageType, DeliverPolic
 from test_sidecar import (  # noqa: E402
     real_activity_recorded,
     registry_payload,
+    reply_for,
     tool_completed_envelope,
 )
 
@@ -121,6 +124,7 @@ class BrokerWorld:
             "ARTIFACT_SIDECAR_REGISTRY_FILE": str(self.registry_file),
             "ARTIFACT_SIDECAR_DURABLE": f"test-sidecar-{port}",
             "ARTIFACT_SIDECAR_OUTBOX_RETRY_S": "1",
+            "ARTIFACT_SIDECAR_PUBLISH_DEDUPE_S": "0",
             "BLOODBANK_SCHEMAS_DIR": str(REPO / "schemas"),
             "LOG_LEVEL": "ERROR",
         }
@@ -175,6 +179,18 @@ class BrokerTests(unittest.TestCase):
                 )
             except Exception:  # noqa: BLE001 - exists is fine
                 pass
+            try:
+                # Mirror of compose/nats/streams.json BLOODBANK_COMMANDS.
+                await js.add_stream(
+                    StreamConfig(
+                        name="BLOODBANK_COMMANDS",
+                        subjects=["bloodbank.cmd.>", "bloodbank.rpy.>"],
+                        retention=RetentionPolicy.WORK_QUEUE,
+                        storage=StorageType.FILE,
+                    )
+                )
+            except Exception:  # noqa: BLE001 - exists is fine
+                pass
             await nc.drain(); await nc.close()
 
         asyncio.run(seed())
@@ -206,25 +222,25 @@ class BrokerTests(unittest.TestCase):
             capture_output=True, text=True, timeout=timeout, env=env,
         )
 
-    async def _fetch_artifact_events(self, count: int, subject="bloodbank.evt.project.artifact.created", *, match: dict | None = None, timeout: float = 25.0) -> list[dict]:
-        """Ephemeral pull consumer bound to the stream (no durable side effects).
+    async def _fetch_commands(self, count: int, *, match: dict | None = None, timeout: float = 25.0) -> list[tuple[dict, dict]]:
+        """Ephemeral pull consumer on BLOODBANK_COMMANDS (no durable side effects).
 
-        `match` filters by top-level envelope keys (e.g. causationid) so a
-        test finds ITS OWN event even when earlier tests left events on the
-        shared test stream (acks are per-consumer; a fresh ephemeral sees
-        them again).
+        Returns (envelope, headers) pairs. `match` filters by top-level
+        envelope keys (e.g. causationid) so a test finds ITS OWN command.
+        The stream is a work queue: only one filtered consumer may exist at a
+        time, and the ephemeral is removed before returning.
         """
         nc = await nats.connect(self.world.url)
         js = nc.jetstream()
-        sub = await js.pull_subscribe(subject, stream="BLOODBANK_EVENTS")
-        events: list[dict] = []
+        sub = await js.pull_subscribe(
+            "bloodbank.cmd.project.artifact.create", stream="BLOODBANK_COMMANDS"
+        )
+        found: list[tuple[dict, dict]] = []
         deadline = time.monotonic() + timeout
         try:
-            while len(events) < count and time.monotonic() < deadline:
+            while len(found) < count and time.monotonic() < deadline:
                 try:
                     msgs = await sub.fetch(batch=10, timeout=1)
-                except TimeoutError:
-                    continue
                 except Exception:  # noqa: BLE001 - consumer timeout variants
                     continue
                 for m in msgs:
@@ -232,40 +248,60 @@ class BrokerTests(unittest.TestCase):
                     await m.ack()
                     if match and any(env.get(k) != v for k, v in match.items()):
                         continue
-                    events.append(env)
+                    found.append((env, dict(m.headers or {})))
         finally:
             try:
                 await sub.unsubscribe()
             except Exception:  # noqa: BLE001
                 pass
             await nc.drain(); await nc.close()
-        return events
+        return found
 
-    def test_full_loop_capture_publish_project(self):
+    async def _service_reply(self, command: dict, state: str = "published", **extra) -> str:
+        """A fake artifact-service: answer on core NATS like the real one."""
+        reply = reply_for(command, state, **extra)
+        nc = await nats.connect(self.world.url)
+        try:
+            await nc.publish(reply["subject"], json.dumps(reply).encode())
+            await nc.flush()
+        finally:
+            await nc.drain(); await nc.close()
+        return reply["data"].get("event_ids", [""])[0]
+
+    @staticmethod
+    def _outbox_row(state_dir: Path, command_id: str) -> dict | None:
+        db = sqlite3.connect(f"file:{state_dir / 'state.sqlite3'}?mode=ro", uri=True)
+        db.row_factory = sqlite3.Row
+        try:
+            r = db.execute(
+                "SELECT command_id, reply_state, fact_id, published_at, attempts "
+                "FROM outbox WHERE command_id = ?", (command_id,),
+            ).fetchone()
+            return dict(r) if r else None
+        finally:
+            db.close()
+
+    def _wait_row(self, state_dir: Path, command_id: str, want_state: str, timeout: float = 25.0) -> dict | None:
+        deadline = time.monotonic() + timeout
+        row = None
+        while time.monotonic() < deadline:
+            row = self._outbox_row(state_dir, command_id)
+            if row and row["reply_state"] == want_state:
+                return row
+            time.sleep(0.3)
+        return row
+
+    def test_full_loop_capture_command_reply(self):
         w = self.world
-        # 1. Sidecar consumes once (--once would need it in main; run a short
-        #    bounded session via subprocess with a hard timeout kill).
         proc = subprocess.Popen(
             [sys.executable, str(REPO / "services" / "artifact-sidecar" / "main.py")],
             env=w.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
-        # Pre-create the PROJECTOR's durable BEFORE any artifact event can be
-        # published: with DeliverPolicy.NEW (the no-auto-backfill default), a
-        # projector enabled AFTER artifacts exist would skip them; correct
-        # enablement order is projector-first (documented in
-        # docs/project-artifact-sidecar.md). --status creates no consumer, so
-        # create it via a first --once run (idle exit, durable persists).
-        penv0 = dict(w.projector_env)
-        penv0["ARTIFACT_VAULT_DURABLE"] = f"test-projector-{self.port}"
-        boot = subprocess.run(
-            [sys.executable, str(REPO / "services" / "artifact-vault-projector" / "main.py"), "--once"],
-            capture_output=True, text=True, timeout=120, env=penv0,
-        )
-        self.assertEqual(boot.returncode, 0, boot.stderr)
         try:
             # Wait until the durable consumer exists: with DeliverPolicy.NEW
             # (the safe default), a publish BEFORE consumer creation would
-            # never be delivered.
+            # never be delivered. The core reply/command subscriptions are
+            # opened before the consumer is bound.
             async def wait_consumer(timeout: float = 30.0) -> bool:
                 nc = await nats.connect(w.url)
                 js = nc.jetstream()
@@ -282,7 +318,6 @@ class BrokerTests(unittest.TestCase):
                 return ok
 
             self.assertTrue(asyncio.run(wait_consumer()), "sidecar consumer never appeared")
-            # 2. Publish a real producer-shaped source event directly.
             env = tool_completed_envelope(
                 path=str(w.tmp / "repos" / "bb" / "docs" / "broker.md"),
                 content="# broker round trip\n",
@@ -295,13 +330,37 @@ class BrokerTests(unittest.TestCase):
                 await nc.drain(); await nc.close()
 
             asyncio.run(publish())
-            # 3. Wait for the artifact event on the stream.
-            events = asyncio.run(self._fetch_artifact_events(1, match={"causationid": env["id"]}))
-            self.assertEqual(len(events), 1)
-            art = events[0]["data"]["artifact"]
-            self.assertEqual(art["title"], "broker.md")
-            self.assertEqual(events[0]["causationid"], env["id"])
-            # Nats-Msg-Id was set: server-side dedupe applies on replays.
+            found = asyncio.run(self._fetch_commands(1, match={"causationid": env["id"]}))
+            self.assertEqual(len(found), 1, "the capture never became a command")
+            command, headers = found[0]
+            self.assertEqual(command["type"], "bloodbank.project.artifact.create")
+            self.assertEqual(command["subject"], "bloodbank.cmd.project.artifact.create")
+            self.assertEqual(command["kind"], "command")
+            self.assertEqual(command["causationid"], env["id"])
+            self.assertEqual(command["data"]["origin"]["tool"], "artifact-sidecar")
+            self.assertEqual(command["data"]["artifact"]["audience"], "private")
+            self.assertEqual(command["data"]["project"]["slug"], "bb")
+            # Server-side dedupe key == the command id.
+            self.assertEqual(headers.get("Nats-Msg-Id"), command["command_id"])
+            self.assertEqual(command["id"], command["command_id"])
+            self.assertNotIn("Bb-Resend", headers)  # first send
+            # A PubAck is not terminal: the row awaits the service's reply.
+            state_dir = Path(w.env["ARTIFACT_SIDECAR_STATE_DIR"])
+            row = self._outbox_row(state_dir, command["command_id"])
+            self.assertIsNotNone(row)
+            self.assertIsNone(row["reply_state"])
+            fact_id = asyncio.run(self._service_reply(command, "published"))
+            row = self._wait_row(state_dir, command["command_id"], "published")
+            self.assertEqual(row["reply_state"], "published", row)
+            self.assertEqual(row["fact_id"], fact_id)
+            st = subprocess.run(
+                [sys.executable, str(REPO / "services" / "artifact-sidecar" / "main.py"), "--status"],
+                capture_output=True, text=True, env=w.env, timeout=30,
+            )
+            payload = json.loads(st.stdout)
+            self.assertEqual(payload["awaiting_commands"], 0)
+            self.assertEqual(payload["exhausted"], 0)
+            self.assertEqual(st.returncode, 0, st.stdout)
         finally:
             proc.send_signal(signal.SIGTERM)
             try:
@@ -311,28 +370,24 @@ class BrokerTests(unittest.TestCase):
                 out, _ = proc.communicate()
         self.assertNotIn("Traceback", out or "", out)
 
-        # 4. Projector consumes from its own durable and projects.
-        penv = dict(w.projector_env)
-        penv["ARTIFACT_VAULT_DURABLE"] = f"test-projector-{self.port}"
-        proj = subprocess.run(
-            [sys.executable, str(REPO / "services" / "artifact-vault-projector" / "main.py"), "--once"],
-            capture_output=True, text=True, timeout=120, env=penv,
-        )
-        self.assertEqual(proj.returncode, 0, proj.stderr + proj.stdout)
-        files = sorted(str(p.relative_to(w.vault)) for p in w.vault.rglob("broker.md"))
-        self.assertEqual(len(files), 1, files)
-        content = (w.vault / files[0]).read_bytes()
-        self.assertEqual(content, b"# broker round trip\n")
+    def test_sidecar_declares_no_durable_on_the_commands_stream(self):
+        w = self.world
+
+        async def names():
+            nc = await nats.connect(w.url)
+            js = nc.jetstream()
+            try:
+                return {c.name for c in await js.consumers_info("BLOODBANK_COMMANDS")}
+            finally:
+                await nc.drain(); await nc.close()
+
+        # Earlier tests ran the real sidecar against this broker; its
+        # durables live on BLOODBANK_EVENTS only.
+        self.assertEqual(asyncio.run(names()), set())
 
     def test_outbox_crash_recovery_with_dedupe(self):
         w = self.world
         w.env["ARTIFACT_SIDECAR_DURABLE"] = f"test-sidecar-crash-{self.port}"
-        # Process an event with NO sidecar running is impossible; instead:
-        # run the sidecar pointed at a DEAD transport port so the outbox
-        # accumulates, then bring a sidecar up against the live broker and
-        # confirm exactly one artifact event results (startup drain + msg-id
-        # dedupe semantics exercised by the fake-transport suite; here we
-        # assert the real publish lands once and the row clears).
         dead_env = dict(w.env)
         dead_env["ARTIFACT_SIDECAR_NATS_URL"] = "nats://127.0.0.1:1"  # refused
         dead_env["ARTIFACT_SIDECAR_STATE_DIR"] = str(w.tmp / "state-dead")
@@ -343,7 +398,6 @@ class BrokerTests(unittest.TestCase):
         # --status works offline (no broker needed):
         self.assertEqual(status.returncode, 0, status.stderr)
 
-        # Enqueue via direct library use against the dead-transport state:
         from sidecar import Sidecar, SidecarState
         from artifact_lib import ProjectRegistry, ensure_store_root
 
@@ -354,7 +408,7 @@ class BrokerTests(unittest.TestCase):
         try:
             sidecar = Sidecar(state=state, store_root=store, registry=registry)
 
-            def dead_publish(_e):
+            async def dead_send(_envelope, _headers):
                 raise ConnectionRefusedError("transport down")
 
             env = tool_completed_envelope(
@@ -364,12 +418,13 @@ class BrokerTests(unittest.TestCase):
             )
             [d] = sidecar.process(env)
             self.assertEqual(d.kind, "enqueued")
-            sidecar.drain_outbox(dead_publish)  # fails, bounded, recorded
+            results = asyncio.run(sidecar.drain_outbox_async(dead_send))  # fails, bounded, recorded
+            self.assertEqual([r.kind for r in results], ["error"])
         finally:
             state.close()
 
         # Now run the sidecar runtime against the LIVE broker with that
-        # state: the startup drain must publish the pending row.
+        # state: the startup drain must send the pending command.
         live_env = dict(w.env)
         live_env["ARTIFACT_SIDECAR_STATE_DIR"] = str(state_dir)
         proc = subprocess.Popen(
@@ -377,9 +432,14 @@ class BrokerTests(unittest.TestCase):
             env=live_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         try:
-            events = asyncio.run(self._fetch_artifact_events(1, match={"causationid": env["id"]}))
-            self.assertEqual(len(events), 1)
-            self.assertEqual(events[0]["data"]["artifact"]["title"], "crash.md")
+            found = asyncio.run(self._fetch_commands(1, match={"causationid": env["id"]}))
+            self.assertEqual(len(found), 1)
+            command, headers = found[0]
+            self.assertEqual(command["data"]["artifact"]["files"][0]["path"], "crash.md")
+            self.assertEqual(headers.get("Nats-Msg-Id"), command["command_id"])
+            asyncio.run(self._service_reply(command, "published"))
+            row = self._wait_row(state_dir, command["command_id"], "published")
+            self.assertEqual(row["reply_state"], "published", row)
         finally:
             proc.send_signal(signal.SIGTERM)
             try:
@@ -387,14 +447,14 @@ class BrokerTests(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.communicate()
-        # Status now reports nothing pending or exhausted (exit 0):
+        # Status now reports nothing awaiting or exhausted (exit 0):
         st = subprocess.run(
             [sys.executable, str(REPO / "services" / "artifact-sidecar" / "main.py"), "--status"],
             capture_output=True, text=True, env=live_env, timeout=30,
         )
         payload = json.loads(st.stdout)
         self.assertEqual(payload["pending_outbox"], 0)
-        self.assertEqual(payload["exhausted_outbox"], 0)
+        self.assertEqual(payload["exhausted"], 0)
         self.assertEqual(st.returncode, 0, st.stdout)
 
     def test_new_durable_defaults_to_new_delivery(self):
@@ -521,7 +581,7 @@ class BrokerTests(unittest.TestCase):
     def test_activity_durable_is_separate_bounded_and_publishes_artifact(self):
         """The second durable: own name/filter, BY_START_TIME at the operator's
         boundary, leaves the primary durable's subjects alone, and a report
-        flows broker -> sidecar -> artifact.created on the stream."""
+        flows broker -> sidecar -> artifact.create command on BLOODBANK_COMMANDS."""
         w = self.world
         tag = f"{self.port}-{uuid.uuid4().hex[:6]}"
         durable = f"probe-act-{tag}"
@@ -582,14 +642,14 @@ class BrokerTests(unittest.TestCase):
                 # Run the real loop until the artifact event is on the stream.
                 task = asyncio.create_task(rt.run())
                 watcher = await js.pull_subscribe(
-                    "bloodbank.evt.project.artifact.created", stream="BLOODBANK_EVENTS"
+                    "bloodbank.cmd.project.artifact.create", stream="BLOODBANK_COMMANDS"
                 )
                 found = None
                 for _ in range(20):
                     try:
                         for m in await watcher.fetch(5, timeout=1):
                             env = json.loads(m.data)
-                            if env["data"]["origin"]["source_event"]["id"] == fresh["id"]:
+                            if env["causationid"] == fresh["id"]:
                                 found = env
                             await m.ack()
                     except Exception:  # noqa: BLE001 - fetch timeout
@@ -622,10 +682,12 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(shape[1], "bloodbank.evt.project.activity.recorded")
         self.assertEqual(shape[2], 1)  # only the post-boundary report
         self.assertNotIn("bloodbank.evt.project.activity.recorded", shape[3])
-        self.assertIsNotNone(found, "artifact.created never reached the stream")
-        self.assertEqual(found["data"]["origin"]["basis"], "project_activity_report")
+        self.assertIsNotNone(found, "artifact.create never reached the commands stream")
+        self.assertEqual(found["type"], "bloodbank.project.artifact.create")
+        self.assertEqual(found["data"]["origin"]["tool"], "artifact-sidecar")
         self.assertEqual(found["data"]["project"]["slug"], "james-brennan")
-        self.assertNotEqual(found["data"]["origin"]["source_event"]["id"], old_id)
+        self.assertEqual(found["causationid"], fresh_id)
+        self.assertNotEqual(found["causationid"], old_id)
 
     def test_cleanup_deletes_only_own_consumers(self):
         w = self.world

@@ -40,6 +40,7 @@ Run: python3 services/artifact-sidecar/test_sidecar.py
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -48,6 +49,7 @@ import stat as stat_module
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 import uuid
@@ -219,7 +221,7 @@ def turn_completed_envelope(
 class Harness:
     """One temp world: registry, repos, sidecar state + store. Closes DBs."""
 
-    def __init__(self):
+    def __init__(self, **sidecar_kwargs):
         # /tmp, not $TMPDIR: attribution resolves repo roots via git, and a
         # TMPDIR inside some other checkout (e.g. ~/.claude/tmp) would hijack it.
         self.tmp = Path(tempfile.mkdtemp(prefix="artifact-sidecar-test-", dir="/tmp"))
@@ -231,115 +233,427 @@ class Harness:
         self.registry = ProjectRegistry.from_payload(json.loads(self.registry_path.read_text()))
         self.store = artifact_lib.ensure_store_root(self.tmp / "store")
         self.state = SidecarState(self.tmp / "state.sqlite3")
-        self.sidecar = Sidecar(state=self.state, store_root=self.store, registry=self.registry)
-        self.published: list[dict] = []
+        self.sidecar = Sidecar(
+            state=self.state, store_root=self.store, registry=self.registry, **sidecar_kwargs
+        )
+        # Every command the fake transport accepted, with its headers.
+        self.sent: list[dict] = []
+        self.sent_headers: list[dict] = []
 
     def drain(self) -> list[dict]:
-        before = len(self.published)
+        """Run the outbox drain against a fake transport; return the commands
+        it accepted this call (a PubAck is not a terminal state)."""
+        before = len(self.sent)
 
-        def publish(envelope: dict) -> None:
-            self.published.append(envelope)
+        async def send(envelope: dict, headers: dict) -> None:
+            self.sent.append(envelope)
+            self.sent_headers.append(dict(headers))
 
-        self.sidecar.drain_outbox(publish)
-        return self.published[before:]
+        asyncio.run(self.sidecar.drain_outbox_async(send))
+        return self.sent[before:]
+
+    def make_due(self) -> None:
+        """Let every awaiting row's backoff / dedupe window elapse."""
+        self.state._db.execute("UPDATE outbox SET next_attempt_at = 0")
+        self.state._db.commit()
+
+    def row(self, command_id: str) -> dict:
+        r = self.state._db.execute(
+            "SELECT * FROM outbox WHERE command_id = ?", (command_id,)
+        ).fetchone()
+        return dict(r)
+
+    def reply(self, command: dict, state: str = "published", **extra) -> bool:
+        """Deliver the service's reply for `command` to the sidecar."""
+        return self.sidecar.handle_reply(reply_for(command, state, **extra))
 
     def close(self):
         self.state.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-class SchemaTests(unittest.TestCase):
-    """Schema-first: the artifact event validates against the real tree."""
+def entry_file(command: dict) -> dict:
+    """The primary (entry) file of an artifact.create command."""
+    artifact = command["data"]["artifact"]
+    return next(f for f in artifact["files"] if f["path"] == artifact["entry"])
 
-    def _harness(self):
-        h = Harness()
+
+def entry_bytes(command: dict) -> bytes:
+    inline = entry_file(command)["inline"]
+    if inline["encoding"] == "base64":
+        return base64.b64decode(inline["data"])
+    return inline["data"].encode("utf-8")
+
+
+def reply_for(command: dict, state: str = "published", *, fact_id=None, code=None, **overrides) -> dict:
+    """The artifact-service's reply envelope for a command (shape only: the
+    sidecar reads kind, type, causationid, state, event_ids and error.code)."""
+    data: dict = {
+        "schema_version": 1,
+        "command_id": command["command_id"],
+        "idempotency_key": command["idempotency_key"],
+        "state": state,
+    }
+    if state in ("published", "duplicate"):
+        data["event_ids"] = [fact_id or str(uuid.uuid4())]
+    if state in ("rejected", "failed"):
+        data["error"] = {"code": code or "boom", "message": "x", "retryable": state == "failed"}
+    envelope = {
+        "specversion": "1.0",
+        "id": str(uuid.uuid4()),
+        "type": "bloodbank.project.artifact.create",
+        "subject": "bloodbank.rpy.project.artifact.create",
+        "kind": "reply",
+        "causationid": command["command_id"],
+        "producer": "artifact-service",
+        "service": "artifact-service",
+        "ordering_key": command["ordering_key"],
+        "data": data,
+    }
+    envelope.update(overrides)
+    return envelope
+
+
+def legacy_created_event(
+    sidecar: Sidecar, source: dict, candidate, project: dict, artifact_id: str,
+    revision: int, sha: str, ref: str,
+) -> dict:
+    """TEST-ONLY frozen copy of the retired sidecar `created` envelope.
+
+    The vault projector keeps its `created` input until the Candystore readers
+    stop querying it, so its tests still need one. Production code never
+    builds this any more (story 5.2)."""
+    from core.envelope import build_envelope
+
+    capture = candidate.capture
+    source_data = source.get("data") or {}
+    actor = source.get("actor") or {}
+    artifact_block: dict = {
+        "artifact_id": artifact_id,
+        "revision": revision,
+        "title": capture.title,
+        "media_type": capture.media_type,
+        "sha256": sha,
+        "bytes": len(capture.data),
+        "content": {"storage": "content-addressed", "ref": ref},
+    }
+    twin = capture.render
+    if twin is not None and twin.data != capture.data:
+        twin_sha = artifact_lib.sha256_bytes(twin.data)
+        put_blob(sidecar.store_root, twin.data)
+        artifact_block["render"] = {
+            "media_type": twin.media_type,
+            "sha256": twin_sha,
+            "bytes": len(twin.data),
+            "content": {"storage": "content-addressed", "ref": f"sha256:{twin_sha}"},
+        }
+    return build_envelope(
+        ce_type="bloodbank.project.artifact.created",
+        kind="event",
+        source="urn:33god:service:artifact-sidecar",
+        producer="artifact-sidecar",
+        service="artifact-sidecar",
+        actor={
+            "type": "service",
+            "agent_id": "bloodbank.service.artifact-sidecar",
+            "cli": None, "provider": None, "model": None,
+        },
+        correlation_id=str(source.get("correlationid") or uuid.uuid4()),
+        causation_id=str(source.get("id")),
+        data={
+            "schema_version": 1,
+            "project": project,
+            "artifact": artifact_block,
+            "origin": {
+                "detected_by": "artifact-sidecar",
+                "basis": candidate.basis,
+                "qualification_reason": candidate.qualification_reason,
+                "source_event": {
+                    "type": str(source.get("type")),
+                    "id": str(source.get("id")),
+                    "time": str(source.get("time")),
+                },
+                "session": {
+                    "producer": str(source.get("producer") or "unknown"),
+                    "cli": actor.get("cli") if isinstance(actor.get("cli"), str) else None,
+                    "thread_id": source_data.get("thread_id") if isinstance(source_data.get("thread_id"), str) else None,
+                    "invocation_id": source_data.get("invocation_id") if isinstance(source_data.get("invocation_id"), str) else None,
+                },
+                "created_at": str(source.get("time")),
+            },
+        },
+        ordering_key=f"project:{project['slug']}",
+        validate=False,
+    )
+
+
+def legacy_created_from(sidecar: Sidecar, source: dict, index: int = 0) -> dict:
+    """Process `source` through the sidecar (bytes stored, command enqueued)
+    and return the retired-shape `created` envelope for its `index`-th
+    candidate, for the projector's surviving created input."""
+    sidecar.process(source)
+    ce_type = source["type"]
+    if ce_type == "bloodbank.agent.tool.completed":
+        candidates = [discovery.from_tool_completed(source)]
+    elif ce_type == "bloodbank.conversation.turn.completed":
+        candidates = discovery.from_turn_completed(source)
+    else:
+        candidates = discovery.from_activity_recorded(source)
+    candidate = candidates[index]
+    attribution = sidecar.attribute(candidate)
+    assert attribution.project is not None, attribution
+    artifact_id = artifact_id_for(attribution.project["slug"], attribution.logical_path)
+    head = sidecar.state.artifact_head(artifact_id)
+    sha, _ = put_blob(sidecar.store_root, candidate.capture.data)
+    return legacy_created_event(
+        sidecar, source, candidate, attribution.project, artifact_id,
+        head["revision"] if head else 1, sha, f"sha256:{sha}",
+    )
+
+
+class SchemaTests(unittest.TestCase):
+    """Schema-first: the artifact.create command validates against the real tree."""
+
+    def _harness(self, **kw):
+        h = Harness(**kw)
         self.addCleanup(h.close)
         return h
 
-    def test_valid_envelope_passes_full_schema_validation(self):
-        h = self._harness()
+    def _command(self, h, *, content="hello", name="x.md"):
         env = tool_completed_envelope(
-            path=str(h.tmp / "repos" / "bb" / "docs" / "diagram.md"),
-            content="# Plan\n\n```mermaid\ngraph TD\nA-->B\n```\n",
+            path=str(h.tmp / "repos" / "bb" / "docs" / name),
+            content=content,
             working_directory=str(h.tmp / "repos" / "bb"),
         )
         [d] = h.sidecar.process(env)
         self.assertEqual(d.kind, "enqueued", d.detail)
-        [event] = h.drain()
-        validate_envelope(event)  # must not raise
-        self.assertEqual(event["type"], "bloodbank.project.artifact.created")
-        self.assertEqual(event["subject"], "bloodbank.evt.project.artifact.created")
-        self.assertEqual(event["ordering_key"], "project:bb")
-        self.assertEqual(event["causationid"], env["id"])
-        self.assertEqual(event["data"]["origin"]["source_event"]["id"], env["id"])
+        [command] = h.drain()
+        return env, command
+
+    def test_valid_command_passes_full_schema_validation(self):
+        h = self._harness()
+        env, command = self._command(
+            h, content="# Plan\n\n```mermaid\ngraph TD\nA-->B\n```\n", name="diagram.md"
+        )
+        validate_envelope(command)  # must not raise
+        self.assertEqual(command["type"], "bloodbank.project.artifact.create")
+        self.assertEqual(command["subject"], "bloodbank.cmd.project.artifact.create")
+        self.assertEqual(command["kind"], "command")
+        self.assertEqual(command["delivery"], "single_consumer")
+        self.assertEqual(command["ordering_key"], "project:bb")
+        self.assertEqual(command["causationid"], env["id"])
+        self.assertEqual(command["correlationid"], env["correlationid"])
+        # one uuid4 minted once: envelope id == command_id == Nats-Msg-Id
+        self.assertEqual(command["id"], command["command_id"])
+        self.assertEqual(h.sent_headers[0]["Nats-Msg-Id"], command["command_id"])
         self.assertEqual(
-            event["data"]["artifact"]["content"]["ref"],
-            "sha256:" + event["data"]["artifact"]["sha256"],
+            command["actor"],
+            {"type": "service", "agent_id": "bloodbank.service.artifact-sidecar",
+             "cli": None, "provider": None, "model": None},
+        )
+        from core.validate import project_artifact_create_idempotency_key
+        self.assertEqual(
+            command["idempotency_key"], project_artifact_create_idempotency_key(command["data"])
         )
 
-    def test_content_ref_must_match_sha(self):
+    def test_command_data_has_the_private_shape(self):
+        h = self._harness(machine="Some Host.local")
+        env, command = self._command(h, name="shape.md")
+        data = command["data"]
+        self.assertEqual(set(data), {"schema_version", "project", "artifact", "options", "origin"})
+        self.assertEqual(data["project"], {"slug": "bb", "name": "Bloodbank"})
+        artifact = data["artifact"]
+        self.assertEqual(artifact["audience"], "private")
+        self.assertEqual(artifact["kind"], "file")
+        self.assertEqual(artifact["entry"], "shape.md")
+        self.assertEqual(artifact["title"], "shape.md")
+        self.assertNotIn("url_date", artifact)
+        self.assertNotIn("share_token", artifact)
+        self.assertNotIn("host", artifact)
+        self.assertEqual(data["options"], {"index": False, "allow_link": []})
+        origin = data["origin"]
+        self.assertEqual(origin["tool"], "artifact-sidecar")
+        self.assertEqual(origin["machine"], "Some-Host")  # sanitised short hostname
+        self.assertEqual(origin["agent"], {"cli": "claude"})
+        self.assertRegex(origin["requested_at"], r"^\d{4}-\d\d-\d\dT")
+        self.assertEqual(entry_bytes(command), b"hello")
+        self.assertEqual(entry_file(command)["inline"]["encoding"], "utf8")
+        # no absolute path anywhere in the data
+        self.assertNotIn(str(h.tmp), json.dumps(data))
+
+    def test_name_is_stable_per_logical_path_and_matches_the_pattern(self):
+        import re as _re
+
+        h = self._harness()
+        _env, c1 = self._command(h, content="one", name="Plan Doc.md")
+        name = c1["data"]["artifact"]["name"]
+        self.assertRegex(name, r"^[a-z0-9][a-z0-9._-]*$")
+        self.assertLessEqual(len(name), 200)
+        artifact_id = artifact_id_for("bb", "docs/Plan Doc.md")
+        self.assertTrue(name.endswith("-" + artifact_id[:8]), name)
+        self.assertTrue(name.startswith("docs-plan-doc.md"), name)
+        # revision 2 of the same file keeps the same name (the service supersedes it)
+        _env, c2 = self._command(h, content="two", name="Plan Doc.md")
+        self.assertEqual(c2["data"]["artifact"]["name"], name)
+        self.assertNotEqual(c1["id"], c2["id"])
+        self.assertNotEqual(c1["idempotency_key"], c2["idempotency_key"])
+
+    def test_name_rule_keeps_the_tail_of_a_long_path_and_a_leading_alnum(self):
+        from sidecar import _command_name
+
+        aid = "0123456789abcdef0123456789abcdef"
+        self.assertEqual(
+            _command_name("_bmad-output/planning-artifacts/prd.md", aid),
+            "bmad-output-planning-artifacts-prd.md-01234567",
+        )
+        long_path = "d" * 300 + "/tail-end.md"
+        name = _command_name(long_path, aid)
+        self.assertEqual(len(name), 200)
+        self.assertTrue(name.endswith("tail-end.md-01234567"))
+        self.assertRegex(name, r"^[a-z0-9][a-z0-9._-]*$")
+        self.assertEqual(_command_name("///", aid), "capture-01234567")
+
+    def test_binary_capture_goes_inline_base64(self):
         h = self._harness()
         env = tool_completed_envelope(
             path=str(h.tmp / "repos" / "bb" / "docs" / "x.md"),
             content="hello",
             working_directory=str(h.tmp / "repos" / "bb"),
         )
-        h.sidecar.process(env)
-        [event] = h.drain()
-        event["data"]["artifact"]["content"]["ref"] = "sha256:" + "0" * 64
-        with self.assertRaises(ContractViolation):
-            validate_envelope(event)
+        # a capture whose bytes are not UTF-8 (delivered image)
+        cand = discovery.Candidate(
+            basis="conversation_reply_delivered",
+            qualification_reason="test",
+            capture=discovery.Capture(
+                title="pic.png", logical_path="delivered/pic.png",
+                media_type="image/png", data=b"\x89PNG\r\n\x1a\n\xff\xfe" * 3,
+            ),
+            working_directory=str(h.tmp / "repos" / "bb"),
+        )
+        d = h.sidecar._enqueue_attributed(
+            env, cand, {"slug": "bb", "name": "Bloodbank"}, "delivered/pic.png",
+            artifact_lib.sha256_bytes(cand.capture.data), "sha256:x",
+        )
+        self.assertEqual(d.kind, "enqueued", d.detail)
+        [command] = h.drain()
+        validate_envelope(command)
+        self.assertEqual(entry_file(command)["inline"]["encoding"], "base64")
+        self.assertEqual(entry_bytes(command), cand.capture.data)
+        self.assertEqual(command["data"]["artifact"]["kind"], "file")
 
-    def test_causation_must_equal_source_event_id(self):
+    def test_render_twin_becomes_a_second_file_and_a_folder(self):
         h = self._harness()
         env = tool_completed_envelope(
             path=str(h.tmp / "repos" / "bb" / "docs" / "x.md"),
             content="hello",
             working_directory=str(h.tmp / "repos" / "bb"),
         )
+        cand = discovery.Candidate(
+            basis="project_activity_report",
+            qualification_reason="test",
+            capture=discovery.Capture(
+                title="activity-x.md", logical_path="inline/activity/x/1",
+                media_type="text/markdown", data=b"# report",
+                render=discovery.Capture(
+                    title="activity-x.render.html", logical_path="inline/activity/x/1",
+                    media_type="text/html", data=b"<h1>report</h1>",
+                ),
+            ),
+            working_directory=None,
+        )
+        d = h.sidecar._enqueue_attributed(
+            env, cand, {"slug": "bb", "name": "Bloodbank"}, "inline/activity/x/1",
+            artifact_lib.sha256_bytes(b"# report"), "sha256:x",
+        )
+        self.assertEqual(d.kind, "enqueued", d.detail)
+        [command] = h.drain()
+        validate_envelope(command)
+        artifact = command["data"]["artifact"]
+        self.assertEqual(artifact["kind"], "folder")
+        self.assertEqual([f["path"] for f in artifact["files"]], ["activity-x.md", "activity-x.html"])
+        self.assertEqual(artifact["entry"], "activity-x.md")
+
+    def test_single_html_capture_is_a_page(self):
+        h = self._harness()
+        _env, command = self._command(h, content="<h1>x</h1>", name="x.html")
+        self.assertEqual(command["data"]["artifact"]["kind"], "page")
+
+    def test_correlation_and_causation_fall_back_when_the_source_ids_are_not_uuids(self):
+        h = self._harness()
+        env = tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / "x.md"),
+            content="hello",
+            working_directory=str(h.tmp / "repos" / "bb"),
+            event_id="not-a-uuid",
+        )
+        env["correlationid"] = "also-not-a-uuid"
+        [d] = h.sidecar.process(env)
+        self.assertEqual(d.kind, "enqueued", d.detail)
+        [command] = h.drain()
+        validate_envelope(command)
+        self.assertIsNone(command["causationid"])
+        self.assertEqual(command["correlationid"], command["command_id"])
+
+    def test_agent_is_omitted_when_the_source_has_no_cli(self):
+        h = self._harness()
+        env = tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / "x.md"),
+            content="hello",
+            working_directory=str(h.tmp / "repos" / "bb"),
+        )
+        env["actor"]["cli"] = ""
         h.sidecar.process(env)
-        [event] = h.drain()
-        event["causationid"] = str(uuid.uuid4())
+        [command] = h.drain()
+        validate_envelope(command)
+        self.assertNotIn("agent", command["data"]["origin"])
+
+    def test_manifest_must_match_files(self):
+        h = self._harness()
+        _env, command = self._command(h)
+        command["data"]["artifact"]["manifest_sha256"] = "0" * 64
         with self.assertRaises(ContractViolation):
-            validate_envelope(event)
+            validate_envelope(command)
+
+    def test_causation_must_be_a_uuid(self):
+        h = self._harness()
+        _env, command = self._command(h)
+        command["causationid"] = "nope"
+        with self.assertRaises(ContractViolation):
+            validate_envelope(command)
 
     def test_absolute_path_in_payload_refused(self):
         h = self._harness()
-        env = tool_completed_envelope(
-            path=str(h.tmp / "repos" / "bb" / "docs" / "x.md"),
-            content="hello",
-            working_directory=str(h.tmp / "repos" / "bb"),
-        )
-        h.sidecar.process(env)
-        [event] = h.drain()
-        event["data"]["artifact"]["title"] = f"seen at {h.tmp}/repos/bb/x.md"
+        _env, command = self._command(h)
+        command["data"]["artifact"]["title"] = f"seen at {h.tmp}/repos/bb/x.md"
         with self.assertRaises(ContractViolation):
-            validate_envelope(event)
+            validate_envelope(command)
+
+    def test_a_title_that_is_a_workstation_path_falls_back_to_the_file_name(self):
+        from sidecar import _command_title
+
+        self.assertEqual(_command_title("/home/me/x.md", "x.md"), "x.md")
+        self.assertEqual(_command_title("  fine  ", "x.md"), "fine")
+        self.assertEqual(_command_title("", "x.md"), "x.md")
 
     def test_entity_registered_in_allowlist(self):
         from core.validate import assert_type_shape
 
-        domain, entity, action = assert_type_shape("bloodbank.project.artifact.created")
-        self.assertEqual((domain, entity, action), ("project", "artifact", "created"))
+        domain, entity, action = assert_type_shape("bloodbank.project.artifact.create")
+        self.assertEqual((domain, entity, action), ("project", "artifact", "create"))
 
-    def test_render_twin_digest_must_differ(self):
+    def test_no_created_event_is_ever_emitted(self):
         h = self._harness()
-        env = tool_completed_envelope(
-            path=str(h.tmp / "repos" / "bb" / "docs" / "x.md"),
-            content="hello",
-            working_directory=str(h.tmp / "repos" / "bb"),
-        )
-        h.sidecar.process(env)
-        [event] = h.drain()
-        sha = event["data"]["artifact"]["sha256"]
-        event["data"]["artifact"]["render"] = {
-            "media_type": "image/svg+xml",
-            "sha256": sha,  # same digest: must be refused
-            "bytes": 5,
-            "content": {"storage": "content-addressed", "ref": f"sha256:{sha}"},
-        }
-        with self.assertRaises(ContractViolation):
-            validate_envelope(event)
+        self._command(h)
+        h.make_due()
+        h.drain()
+        for sent in h.sent:
+            self.assertNotEqual(sent["type"], "bloodbank.project.artifact.created")
+            self.assertNotIn(".evt.", sent["subject"])
+        # the sidecar's code no longer even names the created type constant
+        src = (HERE / "sidecar.py").read_text() + (HERE / "main.py").read_text()
+        self.assertNotIn("ARTIFACT_TYPE", src)
+        self.assertNotIn("ARTIFACT_SUBJECT", src)
+        self.assertNotIn("build_envelope(", src)
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -840,14 +1154,19 @@ class EndToEndHermesTests(unittest.TestCase):
         # Sidecar qualifies it (underscore tool + output tree signal):
         [d] = h.sidecar.process(envelope)
         self.assertEqual(d.kind, "enqueued", d.detail)
-        [event] = h.drain()
-        validate_envelope(event)  # full canonical schema
-        self.assertEqual(event["data"]["origin"]["basis"], "agent_tool_write")
+        [command] = h.drain()
+        validate_envelope(command)  # full canonical schema
+        self.assertEqual(command["data"]["origin"]["tool"], "artifact-sidecar")
+        self.assertEqual(command["data"]["artifact"]["audience"], "private")
         self.assertEqual(
-            event["data"]["artifact"]["sha256"],
+            entry_file(command)["sha256"],
             sha256_bytes("# Real roadmap\n\nProduced by Hermes.".encode()),
         )
-        self.assertEqual(event["data"]["origin"]["session"]["cli"], "hermes")
+        self.assertEqual(command["data"]["origin"]["agent"], {"cli": "hermes"})
+        self.assertEqual(command["causationid"], envelope["id"])
+        # Reply closes the row (the service stored it):
+        self.assertTrue(h.reply(command))
+        self.assertEqual(h.row(command["command_id"])["reply_state"], "published")
 
         # Projector lands it in the vault:
         (h.tmp / "vault" / "Projects" / "Bloodbank").mkdir(parents=True)
@@ -856,7 +1175,7 @@ class EndToEndHermesTests(unittest.TestCase):
             proj = projector_main.Projector(
                 state=pstate, writer=writer, store_root=h.store, tz="America/New_York"
             )
-            result = proj.handle(event)
+            result = proj.handle(legacy_created_from(h.sidecar, envelope))
         self.assertEqual(result["kind"], "projected", result)
 
     def test_hermes_session_end_media_delivery_end_to_end(self):
@@ -905,15 +1224,15 @@ class EndToEndHermesTests(unittest.TestCase):
             self.assertEqual(d_png.kind, "enqueued", d_png.detail)
             self.assertEqual(d_reply.kind, "enqueued", d_reply.detail)
             events = h.drain()
-        [event] = [e for e in events if e["data"]["artifact"]["media_type"] == "image/png"]
-        validate_envelope(event)
-        self.assertEqual(event["data"]["origin"]["basis"], "conversation_reply_delivered")
-        self.assertEqual(event["data"]["artifact"]["media_type"], "image/png")
-        self.assertEqual(event["data"]["artifact"]["bytes"], len(png_bytes))
-        # The digest is of the REAL bytes:
-        self.assertEqual(event["data"]["artifact"]["sha256"], sha256_bytes(png_bytes))
-        blob = get_blob(h.store, event["data"]["artifact"]["content"]["ref"])
-        self.assertEqual(blob, png_bytes)
+        [command] = [e for e in events if entry_file(e)["media_type"] == "image/png"]
+        validate_envelope(command)
+        self.assertEqual(command["data"]["artifact"]["audience"], "private")
+        self.assertEqual(command["data"]["artifact"]["kind"], "file")
+        self.assertEqual(entry_file(command)["bytes"], len(png_bytes))
+        # The digest is of the REAL bytes, and a binary capture travels base64:
+        self.assertEqual(entry_file(command)["sha256"], sha256_bytes(png_bytes))
+        self.assertEqual(entry_file(command)["inline"]["encoding"], "base64")
+        self.assertEqual(entry_bytes(command), png_bytes)
 
 
 class RendererTests(unittest.TestCase):
@@ -1137,7 +1456,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(d1.kind, "enqueued")  # NOT published: only enqueued
         self.assertEqual(d1.revision, 1)
         [event1] = h.drain()
-        self.assertEqual(event1["data"]["artifact"]["revision"], 1)
+        self.assertEqual(entry_bytes(event1), b"v1")
 
         # Exact replay of the source event: duplicate, nothing new published.
         [d2] = h.sidecar.process(env)
@@ -1150,8 +1469,11 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(d3.kind, "enqueued")
         self.assertEqual(d3.revision, 2)
         [event2] = h.drain()
-        self.assertEqual(event2["data"]["artifact"]["revision"], 2)
-        self.assertNotEqual(event1["data"]["artifact"]["sha256"], event2["data"]["artifact"]["sha256"])
+        self.assertEqual(entry_bytes(event2), b"v2 body")
+        self.assertNotEqual(entry_file(event1)["sha256"], entry_file(event2)["sha256"])
+        # Same name: the service supersedes the same location; new command id.
+        self.assertEqual(event1["data"]["artifact"]["name"], event2["data"]["artifact"]["name"])
+        self.assertNotEqual(event1["command_id"], event2["command_id"])
 
     def test_stale_source_replay_cannot_revert_revision(self):
         # The adversarial replay: v1 event replayed AFTER v2 was captured.
@@ -1200,19 +1522,66 @@ class PipelineTests(unittest.TestCase):
             working_directory=str(h.tmp / "repos" / "bb"),
         )
         h.sidecar.process(env)
-        # No drain: simulates crash before publish. Close and reopen state.
+        # No drain: simulates crash before send. Close and reopen state.
         h.state.close()
         with SidecarState(h.tmp / "state.sqlite3") as state2:
             sidecar2 = Sidecar(state=state2, store_root=h.store, registry=h.registry)
-            published: list[dict] = []
-            results = sidecar2.drain_outbox(published.append)
-            self.assertEqual([r.kind for r in results], ["published"])
-            self.assertEqual(len(published), 1)
+            sent: list[dict] = []
+
+            async def send(envelope, headers):
+                sent.append(envelope)
+
+            results = asyncio.run(sidecar2.drain_outbox_async(send))
+            self.assertEqual([r.kind for r in results], ["sent"])
+            self.assertEqual(len(sent), 1)
             # Replaying the same source event after restart is a duplicate.
             [d] = sidecar2.process(env)
             self.assertEqual(d.kind, "duplicate")
 
-    def test_outbox_publish_failure_does_not_mark_published(self):
+    def test_a_send_is_not_a_terminal_state_the_row_awaits_its_reply(self):
+        h = self._harness()
+        env = tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / "a.md"),
+            content="await me",
+            working_directory=str(h.tmp / "repos" / "bb"),
+        )
+        h.sidecar.process(env)
+        [command] = h.drain()
+        row = h.row(command["command_id"])
+        self.assertIsNone(row["reply_state"])  # awaiting a terminal reply
+        self.assertEqual(row["attempts"], 1)
+        self.assertEqual(len(h.state.pending()), 1)
+        self.assertEqual(len(h.state.awaiting_commands()), 1)
+        # PubAck -> next resend only after the reply wait (default 150 s):
+        self.assertGreater(row["next_attempt_at"], time.time() + 120)
+        self.assertEqual(h.drain(), [])  # not due yet: no resend
+        self.assertNotIn("Bb-Resend", h.sent_headers[0])
+        # the artifact head is NOT stamped published until the fact id arrives
+        head = h.state.artifact_head(artifact_id_for("bb", "docs/a.md"))
+        self.assertIsNone(head["published_event_id"])
+
+    def test_resend_carries_the_same_command_and_the_resend_header(self):
+        h = self._harness()
+        env = tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / "a.md"),
+            content="resend me",
+            working_directory=str(h.tmp / "repos" / "bb"),
+        )
+        h.sidecar.process(env)
+        [first] = h.drain()
+        h.make_due()
+        [second] = h.drain()
+        h.make_due()
+        [third] = h.drain()
+        self.assertEqual(first, second)  # byte-identical: the SAME command
+        self.assertEqual(first, third)
+        self.assertEqual([hd["Nats-Msg-Id"] for hd in h.sent_headers], [first["command_id"]] * 3)
+        self.assertNotIn("Bb-Resend", h.sent_headers[0])
+        self.assertEqual(h.sent_headers[1]["Bb-Resend"], "1")
+        self.assertEqual(h.sent_headers[2]["Bb-Resend"], "2")
+        self.assertEqual(h.row(first["command_id"])["attempts"], 3)
+
+    def test_outbox_publish_failure_keeps_the_row_awaiting_and_backs_off(self):
         h = self._harness()
         env = tool_completed_envelope(
             path=str(h.tmp / "repos" / "bb" / "docs" / "a.md"),
@@ -1221,16 +1590,18 @@ class PipelineTests(unittest.TestCase):
         )
         h.sidecar.process(env)
 
-        def boom(_envelope):
+        async def boom(_envelope, _headers):
             raise RuntimeError("transport down")
 
-        results = h.sidecar.drain_outbox(boom)
+        results = asyncio.run(h.sidecar.drain_outbox_async(boom))
         self.assertEqual([r.kind for r in results], ["error"])
         pending = h.state.pending()
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0]["attempts"], 1)
         self.assertIn("transport down", pending[0]["last_error"])
-        # Not marked published anywhere:
+        # After a transport error the existing 2 s backoff applies, NOT the reply wait:
+        self.assertLess(pending[0]["next_attempt_at"], time.time() + 10)
+        # Not marked sent anywhere:
         db = sqlite3.connect(h.tmp / "state.sqlite3")
         pub = db.execute("SELECT published_at FROM outbox").fetchone()[0]
         art = db.execute("SELECT published_event_id FROM artifacts").fetchone()[0]
@@ -1238,7 +1609,7 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNone(pub)
         self.assertIsNone(art)
 
-    def test_outbox_retry_respects_backoff_and_bounds(self):
+    def test_hold_on_missing_reply_exhausts_goes_nonzero_and_rearms(self):
         h = self._harness()
         env = tool_completed_envelope(
             path=str(h.tmp / "repos" / "bb" / "docs" / "a.md"),
@@ -1246,29 +1617,29 @@ class PipelineTests(unittest.TestCase):
             working_directory=str(h.tmp / "repos" / "bb"),
         )
         h.sidecar.process(env)
-
-        def boom(_e):
-            raise RuntimeError("still down")
-
-        # Exhaust the retry budget (each pass bumps attempts; backoff gates
-        # the NEXT pass, so reset next_attempt_at to force dueness).
         import sidecar as sidecar_mod
 
+        # Sent OK every time, but no terminal reply ever arrives.
         for _ in range(sidecar_mod.OUTBOX_MAX_ATTEMPTS):
-            h.state._db.execute("UPDATE outbox SET next_attempt_at = 0")
-            h.state._db.commit()
-            h.sidecar.drain_outbox(boom)
-        row = h.state.pending()[0]
+            h.make_due()
+            self.assertEqual(len(h.drain()), 1)
+        [row] = h.state.exhausted()  # the visible hold on a missing reply
         self.assertEqual(row["attempts"], sidecar_mod.OUTBOX_MAX_ATTEMPTS)
-        # Further drains skip it (exhausted, not due):
-        self.assertEqual(h.sidecar.drain_outbox(boom), [])
+        # Further drains skip it:
+        h.make_due()
+        self.assertEqual(h.drain(), [])
         self.assertEqual(len(h.state.exhausted()), 1)
         # Operator re-arm CLI:
-        re_armed = h.state.retry_exhausted()
-        self.assertEqual(re_armed, 1)
-        # And now a healthy transport publishes it.
-        [r] = h.sidecar.drain_outbox(h.published.append)
-        self.assertEqual(r.kind, "published")
+        self.assertEqual(h.state.retry_exhausted(), 1)
+        self.assertEqual(h.state.exhausted(), [])
+        [again] = h.drain()
+        self.assertEqual(again["command_id"], row["command_id"])
+        # attempts were reset, but this is still a resend of an accepted command:
+        self.assertEqual(h.sent_headers[-1]["Bb-Resend"], "1")
+        # A late terminal reply still closes it:
+        self.assertTrue(h.reply(again))
+        self.assertEqual(h.state.exhausted(), [])
+        self.assertEqual(h.state.pending(), [])
 
     def test_outbox_backoff_delays_retry(self):
         h = self._harness()
@@ -1280,13 +1651,350 @@ class PipelineTests(unittest.TestCase):
         h.sidecar.process(env)
         calls = []
 
-        def flaky(_e):
+        async def flaky(_e, _h):
             calls.append(1)
             raise RuntimeError("flaky")
 
-        h.sidecar.drain_outbox(flaky)  # attempt 1, next attempt in the future
-        h.sidecar.drain_outbox(flaky)  # not due yet -> no call
+        asyncio.run(h.sidecar.drain_outbox_async(flaky))  # attempt 1, next in the future
+        asyncio.run(h.sidecar.drain_outbox_async(flaky))  # not due yet -> no call
         self.assertEqual(len(calls), 1)
+
+    # -- terminal replies ----------------------------------------------------
+
+    def _awaiting(self, h, name="a.md", content="reply me"):
+        env = tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / name),
+            content=content,
+            working_directory=str(h.tmp / "repos" / "bb"),
+        )
+        h.sidecar.process(env)
+        [command] = h.drain()
+        return command
+
+    def test_published_duplicate_and_superseded_replies_are_terminal(self):
+        for state in ("published", "duplicate", "superseded"):
+            with self.subTest(state=state):
+                h = self._harness()
+                command = self._awaiting(h)
+                fact_id = str(uuid.uuid4())
+                self.assertTrue(h.reply(command, state, fact_id=fact_id))
+                row = h.row(command["command_id"])
+                self.assertEqual(row["reply_state"], state)
+                self.assertIsNotNone(row["replied_at"])
+                self.assertIsNone(row["next_attempt_at"])
+                self.assertEqual(h.state.pending(), [])
+                self.assertEqual(h.state.exhausted(), [])
+                h.make_due()
+                self.assertEqual(h.drain(), [])  # closed: never resent
+                head = h.state.artifact_head(artifact_id_for("bb", "docs/a.md"))
+                if state == "superseded":
+                    # a superseded reply carries no event_ids: no fact to stamp
+                    self.assertIsNone(row["fact_id"])
+                else:
+                    self.assertEqual(row["fact_id"], fact_id)  # event_ids[0]
+                    self.assertEqual(head["published_event_id"], fact_id)
+
+    def test_rejected_reply_is_terminal_visible_and_never_resent(self):
+        h = self._harness()
+        command = self._awaiting(h)
+        self.assertTrue(h.reply(command, "rejected", code="name_conflict"))
+        row = h.row(command["command_id"])
+        self.assertEqual(row["reply_state"], "rejected")
+        self.assertEqual(row["last_error"], "name_conflict")
+        self.assertEqual([r["command_id"] for r in h.state.rejected()], [command["command_id"]])
+        self.assertEqual(h.state.pending(), [])
+        h.make_due()
+        self.assertEqual(h.drain(), [])
+
+    def test_failed_reply_keeps_the_row_awaiting_and_resends_on_the_backoff(self):
+        h = self._harness()
+        command = self._awaiting(h)
+        self.assertTrue(h.reply(command, "failed", code="store_down"))
+        row = h.row(command["command_id"])
+        self.assertIsNone(row["reply_state"])
+        self.assertEqual(row["last_error"], "store_down")
+        self.assertLess(row["next_attempt_at"], time.time() + 10)  # the backoff, not the reply wait
+        h.make_due()
+        [resent] = h.drain()
+        self.assertEqual(resent["command_id"], command["command_id"])
+        self.assertEqual(h.sent_headers[-1]["Bb-Resend"], "1")
+        self.assertTrue(h.reply(resent, "published"))
+        self.assertEqual(h.row(command["command_id"])["reply_state"], "published")
+
+    def test_accepted_reply_is_ignored(self):
+        h = self._harness()
+        command = self._awaiting(h)
+        self.assertFalse(h.reply(command, "accepted"))
+        self.assertIsNone(h.row(command["command_id"])["reply_state"])
+
+    def test_foreign_unknown_and_mismatched_replies_are_ignored(self):
+        h = self._harness()
+        command = self._awaiting(h)
+        cid = command["command_id"]
+        before = h.row(cid)
+        # another client's command_id:
+        other = dict(command, command_id=str(uuid.uuid4()))
+        self.assertFalse(h.sidecar.handle_reply(reply_for(other)))
+        # wrong kind:
+        self.assertFalse(h.sidecar.handle_reply(reply_for(command, kind="event")))
+        # causationid != data.command_id:
+        self.assertFalse(h.sidecar.handle_reply(reply_for(command, causationid=str(uuid.uuid4()))))
+        # wrong type:
+        self.assertFalse(h.sidecar.handle_reply(reply_for(command, type="bloodbank.project.artifact.published")))
+        # garbage:
+        for junk in (None, [], "x", {}, {"kind": "reply", "data": "x"}):
+            self.assertFalse(h.sidecar.handle_reply(junk))
+        self.assertEqual(h.row(cid), before)
+        # a reply for an already-closed row is ignored too (no double apply)
+        self.assertTrue(h.reply(command, "published"))
+        self.assertFalse(h.reply(command, "rejected", code="late"))
+        self.assertEqual(h.row(cid)["reply_state"], "published")
+
+    # -- publish.py dedupe ---------------------------------------------------
+
+    def _capture(self, h, content="dedupe me", name="d.md"):
+        env = tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / name),
+            content=content,
+            working_directory=str(h.tmp / "repos" / "bb"),
+        )
+        [d] = h.sidecar.process(env)
+        self.assertEqual(d.kind, "enqueued", d.detail)
+        return env
+
+    @staticmethod
+    def _publish_py_command(content: bytes, tool="publish.py"):
+        sha = sha256_bytes(content)
+        return {
+            "type": "bloodbank.project.artifact.create", "kind": "command",
+            "data": {"origin": {"tool": tool}, "artifact": {"files": [{"path": "a", "sha256": sha}]}},
+        }
+
+    @staticmethod
+    def _publish_py_fact(content: bytes, tool="publish.py"):
+        return {
+            "type": "bloodbank.project.artifact.published",
+            "data": {"origin": {"tool": tool}, "artifact": {"files": [
+                {"path": "a", "sha256": sha256_bytes(content)}, {"path": "b", "sha256": None}]}},
+        }
+
+    def test_the_first_send_waits_the_dedupe_window(self):
+        h = Harness(publish_dedupe_s=300)
+        self.addCleanup(h.close)
+        self._capture(h)
+        self.assertEqual(h.drain(), [])  # inside the window: nothing sent
+        self.assertEqual(len(h.state.pending()), 1)
+        row = h.state.pending()[0]
+        self.assertGreater(row["next_attempt_at"], time.time() + 250)
+        h.make_due()  # the window elapses, no publish.py seen
+        [command] = h.drain()
+        self.assertEqual(entry_bytes(command), b"dedupe me")
+
+    def test_command_feed_dedupes_a_capture_publish_py_already_sent(self):
+        h = Harness(publish_dedupe_s=300)
+        self.addCleanup(h.close)
+        self._capture(h, content="dedupe me")
+        # publish.py's own command arrives (core feed a) inside the window:
+        self.assertEqual(h.sidecar.record_published_command(self._publish_py_command(b"dedupe me")), 1)
+        self.assertEqual(h.drain(), [])  # still inside the window
+        h.make_due()
+        self.assertEqual(h.drain(), [])  # window over: deduped, NOT sent
+        [row] = h.state.deduped()
+        self.assertEqual(row["reply_state"], "deduped")
+        self.assertEqual(h.state.pending(), [])
+        self.assertEqual(h.sent, [])
+        # the artifact row stays: same bytes again is a plain duplicate
+        [d] = h.sidecar.process(tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / "d.md"), content="dedupe me",
+            working_directory=str(h.tmp / "repos" / "bb")))
+        self.assertEqual(d.kind, "duplicate")
+
+    def test_fact_feed_dedupes_too_and_survives_a_sidecar_restart(self):
+        h = Harness(publish_dedupe_s=300)
+        self.addCleanup(h.close)
+        self._capture(h, content="from a fact")
+        self.assertEqual(h.sidecar.record_published_fact(self._publish_py_fact(b"from a fact")), 1)
+        # restart inside the window: the feed lives in sqlite, not RAM
+        h.state.close()
+        h.state = SidecarState(h.tmp / "state.sqlite3")
+        h.sidecar = Sidecar(state=h.state, store_root=h.store, registry=h.registry, publish_dedupe_s=300)
+        h.make_due()
+        self.assertEqual(h.drain(), [])
+        self.assertEqual(len(h.state.deduped()), 1)
+
+    def test_sidecar_origin_entries_are_never_recorded(self):
+        h = Harness(publish_dedupe_s=300)
+        self.addCleanup(h.close)
+        self._capture(h, content="mine")
+        self.assertEqual(
+            h.sidecar.record_published_command(self._publish_py_command(b"mine", tool="artifact-sidecar")), 0)
+        self.assertEqual(
+            h.sidecar.record_published_fact(self._publish_py_fact(b"mine", tool="artifact-sidecar")), 0)
+        self.assertFalse(h.state.has_publish_sha(sha256_bytes(b"mine")))
+        h.make_due()
+        [command] = h.drain()  # the capture is sent
+        self.assertEqual(entry_bytes(command), b"mine")
+        # the sidecar's OWN command, echoed back by its core subscription, is ignored
+        self.assertEqual(h.sidecar.record_published_command(command), 0)
+
+    def test_malformed_feed_messages_are_ignored(self):
+        h = self._harness()
+        for junk in (None, [], "x", {}, {"type": "bloodbank.project.artifact.create", "kind": "command"},
+                     {"type": "bloodbank.project.artifact.create", "kind": "command",
+                      "data": {"origin": {"tool": "publish.py"}, "artifact": {"files": "no"}}},
+                     {"type": "bloodbank.project.artifact.published", "data": {"origin": 1}},
+                     {"type": "bloodbank.project.artifact.published",
+                      "data": {"origin": {"tool": "publish.py"}, "artifact": {"files": [{"sha256": "short"}, 3]}}}):
+            self.assertEqual(h.sidecar.record_published_command(junk), 0)
+            self.assertEqual(h.sidecar.record_published_fact(junk), 0)
+
+    def test_a_different_sha_is_not_deduped(self):
+        h = self._harness()
+        self._capture(h, content="unique bytes")
+        h.sidecar.record_published_command(self._publish_py_command(b"other bytes"))
+        [command] = h.drain()
+        self.assertEqual(entry_bytes(command), b"unique bytes")
+
+    def test_once_sent_a_late_publish_py_never_dedupes_the_resend(self):
+        h = self._harness()
+        self._capture(h, content="sent first")
+        [command] = h.drain()
+        h.sidecar.record_published_command(self._publish_py_command(b"sent first"))
+        h.make_due()
+        [resent] = h.drain()  # awaiting its reply: it resends, it is not deduped
+        self.assertEqual(resent["command_id"], command["command_id"])
+        self.assertEqual(h.state.deduped(), [])
+
+    def test_a_tried_first_send_is_never_deduped_later(self):
+        # The first send failed in transport (its PubAck may have been lost
+        # after the broker stored it): a later publish.py sha must not dedupe it.
+        h = self._harness()
+        self._capture(h, content="tried once")
+
+        async def boom(_envelope, _headers):
+            raise RuntimeError("pub ack lost")
+
+        asyncio.run(h.sidecar.drain_outbox_async(boom))
+        h.sidecar.record_published_command(self._publish_py_command(b"tried once"))
+        h.make_due()
+        [command] = h.drain()
+        self.assertEqual(entry_bytes(command), b"tried once")
+        self.assertEqual(h.sent_headers[-1]["Bb-Resend"], "1")
+        self.assertEqual(h.state.deduped(), [])
+
+    def test_a_reply_that_lands_during_the_send_is_not_reopened(self):
+        h = self._harness()
+        self._capture(h, content="fast reply")
+
+        async def send_and_reply(envelope, _headers):
+            # the service answers before the drain records the PubAck
+            self.assertTrue(h.reply(envelope, "published"))
+
+        asyncio.run(h.sidecar.drain_outbox_async(send_and_reply))
+        [row] = h.state._db.execute("SELECT * FROM outbox").fetchall()
+        self.assertEqual(row["reply_state"], "published")
+        self.assertIsNone(row["next_attempt_at"])
+        self.assertEqual(row["attempts"], 0)
+        self.assertEqual(h.state.pending(), [])
+
+    def test_a_dotfile_capture_entry_is_not_a_hidden_path(self):
+        import sidecar as sidecar_mod
+
+        self.assertEqual(sidecar_mod._safe_segment(".memlog.md"), "memlog.md")
+        self.assertEqual(sidecar_mod._safe_segment("..."), "")
+        h = self._harness()
+        (h.tmp / "repos" / "bb" / "_bmad-output").mkdir()
+        h.sidecar.process(tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "_bmad-output" / ".memlog.md"), content="log",
+            working_directory=str(h.tmp / "repos" / "bb")))
+        [command] = h.drain()
+        self.assertEqual(command["data"]["artifact"]["entry"], "memlog.md")
+        for item in command["data"]["artifact"]["files"]:
+            self.assertFalse(item["path"].startswith("."), item["path"])
+
+    # -- size, legacy rows ---------------------------------------------------
+
+    def test_too_large_command_is_a_visible_hold_on_the_live_path(self):
+        h = self._harness()
+        env = tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / "big.md"),
+            content="x" * (600 * 1024),
+            working_directory=str(h.tmp / "repos" / "bb"),
+        )
+        [d] = h.sidecar.process(env)
+        self.assertEqual(d.kind, "held")
+        [hold] = h.state.holds()
+        self.assertEqual(
+            hold["reason"], "capture too large for an inline command (the sidecar does not stage)")
+        self.assertEqual(h.state.pending(), [])  # no outbox row, no artifact row
+        self.assertIsNone(h.state.artifact_head(artifact_id_for("bb", "docs/big.md")))
+        self.assertEqual(h.drain(), [])
+        # bytes are still durable in the store, for the operator
+        self.assertEqual(get_blob(h.store, hold["ref"]), b"x" * (600 * 1024))
+        # replay: the same hold again is idempotent
+        h.sidecar.process(env)
+        self.assertEqual(len(h.state.holds()), 1)
+
+    def test_too_large_command_on_the_replay_path_is_an_error(self):
+        h = self._harness()
+        env = tool_completed_envelope(
+            path="/nowhere/big.md", content="y" * (600 * 1024), working_directory=None)
+        [d] = h.sidecar.process(env)
+        self.assertEqual(d.kind, "held")  # unattributed first
+        hold_id = h.state.holds()[0]["hold_id"]
+        h.state.resolve_hold(hold_id, "bb")
+        d = h.sidecar.publish_resolution(hold_id)
+        self.assertEqual(d.kind, "error")
+        self.assertIn("does not stage", d.detail)
+        self.assertEqual(h.state.pending(), [])
+
+    def test_legacy_created_rows_are_migrated_and_never_sent(self):
+        import sidecar as sidecar_mod
+
+        tmp = Path(tempfile.mkdtemp(prefix="artifact-legacy-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = tmp / "state.sqlite3"
+        db = sqlite3.connect(path)
+        # the PRE-5.2 outbox, exactly as it shipped
+        db.executescript(
+            "CREATE TABLE outbox (outbox_id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, "
+            "artifact_id TEXT, revision INTEGER, envelope_json TEXT NOT NULL, created_at TEXT NOT NULL, "
+            "attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at REAL, last_error TEXT, published_at TEXT);"
+        )
+        old = '{"type": "bloodbank.project.artifact.created"}'
+        db.execute("INSERT INTO outbox (event_id, artifact_id, revision, envelope_json, created_at, next_attempt_at, published_at)"
+                   " VALUES ('e-published', 'a', 1, ?, '2026-12-01T00:00:00Z', NULL, '2026-12-01T00:00:01Z')", (old,))
+        db.execute("INSERT INTO outbox (event_id, artifact_id, revision, envelope_json, created_at, next_attempt_at)"
+                   " VALUES ('e-unsent', 'b', 1, ?, '2026-12-01T00:00:00Z', 0)", (old,))
+        db.commit()
+        db.close()
+        with SidecarState(path) as state:
+            states = {r["event_id"]: r["reply_state"] for r in state._db.execute("SELECT * FROM outbox")}
+            self.assertEqual(states, {"e-published": "legacy", "e-unsent": "legacy"})
+            self.assertEqual(state.due(), [])
+            self.assertEqual(state.pending(), [])
+            self.assertEqual(state.exhausted(), [])
+            cols = {r["name"] for r in state._db.execute("PRAGMA table_info(outbox)")}
+            self.assertTrue({"command_id", "reply_state", "replied_at", "fact_id"} <= cols)
+            sidecar = Sidecar(state=state, store_root=artifact_lib.ensure_store_root(tmp / "s"), registry=ProjectRegistry.from_payload(registry_payload(tmp)))
+            sent: list = []
+
+            async def send(e, h):
+                sent.append(e)
+
+            asyncio.run(sidecar.drain_outbox_async(send))
+            self.assertEqual(sent, [])  # a legacy row is never published
+        # idempotent: a second open changes nothing
+        with SidecarState(path) as state:
+            self.assertEqual(len(state._db.execute("SELECT * FROM outbox WHERE reply_state='legacy'").fetchall()), 2)
+
+    def test_status_counts_cover_every_terminal_state(self):
+        h = self._harness()
+        command = self._awaiting(h)
+        counts = h.state.outbox_counts()
+        self.assertEqual(counts, {"awaiting": 1})
+        h.reply(command, "published")
+        self.assertEqual(h.state.outbox_counts(), {"published": 1})
 
     def test_missing_attribution_held_not_published(self):
         h = self._harness()
@@ -1341,8 +2049,11 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(h.state.resolve_hold(hold_id, "bb"))
         d = h.sidecar.publish_resolution(hold_id)
         self.assertEqual(d.kind, "enqueued", d.detail)
-        [event] = h.drain()
-        self.assertEqual(event["data"]["origin"]["basis"], "operator_resolution")
+        [event] = h.drain()  # resolution goes through the same command path
+        self.assertEqual(event["type"], "bloodbank.project.artifact.create")
+        self.assertEqual(event["data"]["origin"]["tool"], "artifact-sidecar")
+        self.assertEqual(event["data"]["artifact"]["audience"], "private")
+        self.assertEqual(event["causationid"], env["id"])  # the held source event
         self.assertEqual(event["data"]["project"]["slug"], "bb")
         validate_envelope(event)
 
@@ -1440,6 +2151,31 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(ds), 1)
         self.assertEqual(ds[0].kind, "error")
         self.assertIn("adapter exploded", ds[0].detail)
+
+    def test_invalid_command_is_an_error_and_commits_nothing(self):
+        # Matrix row "Live capture": an invalid command is an `error`
+        # disposition and nothing (artifact row, outbox, ledger) is committed.
+        import sidecar as sidecar_mod
+
+        h = self._harness()
+        env = tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / "invalid.md"),
+            content="never committed",
+            working_directory=str(h.tmp / "repos" / "bb"),
+        )
+
+        def reject(_envelope):
+            raise ContractViolation("forced invalid command")
+
+        with unittest.mock.patch.object(sidecar_mod, "validate_envelope", reject):
+            [d] = h.sidecar.process(env)
+        self.assertEqual(d.kind, "error")
+        self.assertIn("envelope failed validation", d.detail)
+        self.assertEqual(h.state.pending(), [])
+        self.assertEqual(h.drain(), [])
+        db = h.state._db
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0], 0)
 
 
 class WorktreeTests(unittest.TestCase):
@@ -1592,11 +2328,7 @@ class ProjectorTests(unittest.TestCase):
             working_directory=str(harness.tmp / "repos" / "bb"),
             time=time,
         )
-        harness.sidecar.process(env)
-        published: list[dict] = []
-        harness.sidecar.drain_outbox(published.append)
-        [event] = published
-        return event
+        return legacy_created_from(harness.sidecar, env)
 
     def test_projection_writes_under_explicit_mapping_and_local_date(self):
         h = self._world()
@@ -2015,10 +2747,7 @@ class ProjectorTests(unittest.TestCase):
         env = turn_completed_envelope(
             reply_text=reply, working_directory=str(h.tmp / "repos" / "bb")
         )
-        h.sidecar.process(env)
-        published: list[dict] = []
-        h.sidecar.drain_outbox(published.append)
-        [event] = published
+        event = legacy_created_from(h.sidecar, env)
         render_bytes = b"<svg>mermaid render</svg>"
         sha, _ = artifact_lib.put_blob(h.store, render_bytes)
         event["data"]["artifact"]["render"] = {
@@ -2247,14 +2976,107 @@ class FakeTransportTests(unittest.TestCase):
         msg = FakeMsg("bloodbank.evt.agent.tool.completed", env)
         asyncio.run(runtime._handle(msg))
         self.assertTrue(msg._acked)
-        # Published through the REAL awaited transport path with Nats-Msg-Id:
+        # Sent through the REAL awaited transport path with Nats-Msg-Id:
         self.assertEqual(len(fake_js.published), 1)
         subject, payload, headers = fake_js.published[0]
-        self.assertEqual(subject, "bloodbank.evt.project.artifact.created")
-        published_env = json.loads(payload)
-        # Nats-Msg-Id is the STABLE artifact event id (dedupes outbox replays):
-        self.assertEqual(headers.get("Nats-Msg-Id"), published_env["id"])
-        self.assertEqual(published_env["causationid"], env["id"])
+        self.assertEqual(subject, "bloodbank.cmd.project.artifact.create")
+        command = json.loads(payload)
+        validate_envelope(command)
+        # Nats-Msg-Id is the STABLE command id (dedupes resends):
+        self.assertEqual(headers.get("Nats-Msg-Id"), command["command_id"])
+        self.assertEqual(command["id"], command["command_id"])
+        self.assertEqual(command["causationid"], env["id"])
+        self.assertEqual(command["data"]["origin"]["tool"], "artifact-sidecar")
+        # ... and the row now AWAITS the reply on the core subscription:
+        self.assertEqual(len(h.state.awaiting_commands()), 1)
+        # A reply delivered through the runtime's core callback closes it:
+        reply = FakeMsg("bloodbank.rpy.project.artifact.create", reply_for(command, "published"))
+        asyncio.run(runtime._on_reply(reply))
+        self.assertEqual(h.row(command["command_id"])["reply_state"], "published")
+        self.assertEqual(h.state.awaiting_commands(), [])
+
+    def test_core_feed_callbacks_record_publish_py_digests_and_ignore_the_sidecar(self):
+        h, mod = self._world()
+        runtime = mod.Runtime(h.sidecar)
+        theirs = PipelineTests._publish_py_command(b"agent published")
+        asyncio.run(runtime._on_command(FakeMsg("bloodbank.cmd.project.artifact.create", theirs)))
+        self.assertTrue(h.state.has_publish_sha(sha256_bytes(b"agent published")))
+        mine = PipelineTests._publish_py_command(b"sidecar sent", tool="artifact-sidecar")
+        asyncio.run(runtime._on_command(FakeMsg("bloodbank.cmd.project.artifact.create", mine)))
+        self.assertFalse(h.state.has_publish_sha(sha256_bytes(b"sidecar sent")))
+        junk = FakeMsg("bloodbank.cmd.project.artifact.create", {})
+        junk.data = b"not json{"
+        asyncio.run(runtime._on_command(junk))  # swallowed
+        asyncio.run(runtime._on_reply(junk))
+
+    def test_published_fact_durable_handler_records_and_acks_everything(self):
+        h, mod = self._world()
+        runtime = mod.Runtime(h.sidecar)
+        fact = FakeMsg("bloodbank.evt.project.artifact.published", PipelineTests._publish_py_fact(b"fact bytes"))
+        asyncio.run(runtime._handle_fact(fact))
+        self.assertTrue(fact._acked)
+        self.assertTrue(h.state.has_publish_sha(sha256_bytes(b"fact bytes")))
+        sidecar_fact = FakeMsg(
+            "bloodbank.evt.project.artifact.published",
+            PipelineTests._publish_py_fact(b"own bytes", tool="artifact-sidecar"))
+        asyncio.run(runtime._handle_fact(sidecar_fact))
+        self.assertTrue(sidecar_fact._acked)
+        self.assertFalse(h.state.has_publish_sha(sha256_bytes(b"own bytes")))
+        bad = FakeMsg("bloodbank.evt.project.artifact.published", {})
+        bad.data = b"\xff not json"
+        asyncio.run(runtime._handle_fact(bad))
+        self.assertTrue(bad._acked)  # malformed: acked, ignored
+
+    def test_real_consume_routes_published_facts_to_the_fact_handler(self):
+        # The REAL _consume loop (not a stub): a message fetched from the
+        # published durable must reach _handle_fact, never the capture handler.
+        h, mod = self._world()
+        runtime = mod.Runtime(h.sidecar)
+        fact = FakeMsg("bloodbank.evt.project.artifact.published",
+                       PipelineTests._publish_py_fact(b"routed fact bytes"))
+        captured: list[object] = []
+
+        async def capture_handler(msg):
+            captured.append(msg)
+
+        runtime._handle = capture_handler
+
+        class OneShotSub:
+            def __init__(self):
+                self.calls = 0
+
+            async def fetch(self, batch=8, timeout=2):
+                self.calls += 1
+                if self.calls == 1:
+                    return [fact]
+                runtime._stop.set()
+                raise TimeoutError
+
+        asyncio.run(runtime._consume(OneShotSub(), runtime._handle_fact))
+        self.assertTrue(fact._acked)
+        self.assertTrue(h.state.has_publish_sha(sha256_bytes(b"routed fact bytes")))
+        self.assertEqual(captured, [])
+
+    def test_published_durable_is_created_with_deliver_new_on_its_own_filter(self):
+        from nats.js.api import DeliverPolicy
+
+        h, mod = self._world()
+        config = mod.build_consumer_config("d-published", subjects=mod.PUBLISHED_SUBJECTS)
+        self.assertEqual(config.deliver_policy, DeliverPolicy.NEW)
+        self.assertEqual(config.filter_subject, "bloodbank.evt.project.artifact.published")
+        self.assertIn("published-fact", config.description)
+
+    def test_main_never_declares_a_durable_on_the_commands_stream(self):
+        # the service refuses filter overlap and workqueue retention deletes on
+        # ack: replies and commands are read with CORE subscriptions only
+        src = (HERE / "main.py").read_text()
+        import re as _re
+
+        for stream in _re.findall(r"stream=(\w+)", src):
+            self.assertEqual(stream, "EVENTS_STREAM")
+        self.assertNotIn("consumer_info(COMMANDS", src)
+        self.assertIn("self._nc.subscribe(REPLY_SUBJECT", src)
+        self.assertIn("self._nc.subscribe(COMMAND_SUBJECT", src)
 
     def test_event_with_no_candidate_is_acked_not_naked(self):
         # Regression (found deploying live): ~93% of tool traffic yields NO
@@ -2290,13 +3112,33 @@ class FakeTransportTests(unittest.TestCase):
         pending = h.state.pending()
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0]["attempts"], 1)
-        # Idle timer path: drain retries (after backoff elapses) and publishes:
+        # Idle timer path: drain retries (after backoff elapses) and sends:
         db = h.state._db
         db.execute("UPDATE outbox SET next_attempt_at = 0")
         db.commit()
-        published = asyncio.run(runtime._drain_outbox())
-        self.assertEqual(published, 1)
+        sent = asyncio.run(runtime._drain_outbox())
+        self.assertEqual(sent, 1)
         self.assertEqual(len(fake_js.published), 1)
+        # a PubAck still leaves the row awaiting its reply:
+        self.assertEqual(len(h.state.awaiting_commands()), 1)
+
+    def test_resend_through_the_runtime_carries_the_resend_header(self):
+        h, mod = self._world()
+        runtime = mod.Runtime(h.sidecar)
+        fake_js = FakeJS()
+        runtime._js = fake_js
+        env = tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / "rs.md"),
+            content="resend through the runtime",
+            working_directory=str(h.tmp / "repos" / "bb"),
+        )
+        asyncio.run(runtime._handle(FakeMsg("bloodbank.evt.agent.tool.completed", env)))
+        h.make_due()
+        asyncio.run(runtime._drain_outbox())
+        self.assertEqual(len(fake_js.published), 2)
+        self.assertEqual(fake_js.published[0][2], {"Nats-Msg-Id": json.loads(fake_js.published[0][1])["command_id"]})
+        self.assertEqual(fake_js.published[1][2]["Bb-Resend"], "1")
+        self.assertEqual(fake_js.published[0][1], fake_js.published[1][1])  # the same bytes
 
     def test_subject_type_mismatch_acked(self):
         h, mod = self._world()
@@ -2349,6 +3191,149 @@ class FakeTransportTests(unittest.TestCase):
         h, _ = self._world()
         self.assertEqual(h.state.exhausted(), [])
         self.assertEqual(h.state.holds(), [])
+
+    # -- production wiring (build_sidecar, amain --status, connect/run) -------
+
+    def _env(self, h, **extra):
+        import contextlib
+
+        env = {
+            "ARTIFACT_SIDECAR_STATE_DIR": str(h.tmp),
+            "ARTIFACT_SIDECAR_STORE": str(h.store),
+            "ARTIFACT_SIDECAR_REGISTRY_FILE": str(h.registry_path),
+        }
+        env.update(extra)
+
+        @contextlib.contextmanager
+        def patched():
+            with unittest.mock.patch.dict(os.environ, env):
+                for key in ("ARTIFACT_SIDECAR_PUBLISH_DEDUPE_S", "ARTIFACT_SIDECAR_REPLY_WAIT_S",
+                            "ARTIFACT_SIDECAR_MACHINE"):
+                    if key not in env:
+                        os.environ.pop(key, None)
+                yield
+
+        return patched()
+
+    def test_build_sidecar_defaults_to_the_dedupe_window_and_reply_wait(self):
+        h, mod = self._world()
+        with self._env(h):
+            sidecar, state, _ = mod.build_sidecar()
+            self.addCleanup(state.close)
+            self.assertEqual(sidecar.publish_dedupe_s, 300.0)
+            self.assertEqual(sidecar.reply_wait_s, 150.0)
+        with self._env(h, ARTIFACT_SIDECAR_PUBLISH_DEDUPE_S="7",
+                       ARTIFACT_SIDECAR_REPLY_WAIT_S="9", ARTIFACT_SIDECAR_MACHINE="box.lan"):
+            sidecar, state, _ = mod.build_sidecar()
+            self.addCleanup(state.close)
+            self.assertEqual(sidecar.publish_dedupe_s, 7.0)
+            self.assertEqual(sidecar.reply_wait_s, 9.0)
+            self.assertEqual(sidecar.machine, "box")
+
+    def _status(self, h, mod):
+        import argparse
+        import contextlib
+        import io
+
+        args = argparse.Namespace(
+            status=True, hold_show=False, all=False, hold_resolve=None, hold_publish=None,
+            hold_dismiss_replies=False, hold_reevaluate=False, dry_run=False, apply=False,
+            limit=None, basis=None, retry_outbox=False,
+        )
+        out = io.StringIO()
+        with self._env(h), contextlib.redirect_stdout(out):
+            code = asyncio.run(mod.amain(args))
+        return code, json.loads(out.getvalue())
+
+    def _sent_command(self, h, name):
+        h.sidecar.process(tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / name), content=f"status {name}",
+            working_directory=str(h.tmp / "repos" / "bb")))
+        [command] = h.drain()
+        return command
+
+    def test_status_exits_nonzero_on_a_rejected_or_exhausted_command(self):
+        import sidecar as sidecar_mod
+
+        h, mod = self._world()
+        code, report = self._status(h, mod)
+        self.assertEqual((code, report["rejected"], report["exhausted"]), (0, 0, 0))
+        rejected = self._sent_command(h, "rej.md")
+        self.assertTrue(h.reply(rejected, "rejected", code="name_conflict"))
+        code, report = self._status(h, mod)
+        self.assertEqual(code, 1)
+        self.assertEqual(report["rejected"], 1)
+        self.assertEqual(report["rejected_detail"][0]["last_error"], "name_conflict")
+        # the rejection alone drives the exit: clear it, then exhaust another row
+        h.state._db.execute("DELETE FROM outbox WHERE command_id = ?", (rejected["command_id"],))
+        h.state._db.commit()
+        self.assertEqual(self._status(h, mod)[0], 0)
+        exhausted = self._sent_command(h, "exh.md")
+        h.state._db.execute("UPDATE outbox SET attempts = ? WHERE command_id = ?",
+                            (sidecar_mod.OUTBOX_MAX_ATTEMPTS, exhausted["command_id"]))
+        h.state._db.commit()
+        code, report = self._status(h, mod)
+        self.assertEqual((code, report["exhausted"]), (1, 1))
+
+    def test_connect_and_run_wire_the_reply_command_and_fact_feeds(self):
+        h, mod = self._world()
+        runtime = mod.Runtime(h.sidecar)
+        core: list[tuple[str, object]] = []
+        bound: dict[str, str] = {}
+
+        class FakeNC:
+            async def subscribe(self, subject, cb=None):
+                core.append((subject, cb))
+                return object()
+
+            def jetstream(self):
+                return fake_js
+
+        class FakeBindJS:
+            async def consumer_info(self, stream, durable):
+                raise KeyError(durable)
+
+            async def pull_subscribe(self, subject, durable=None, stream=None, config=None):
+                bound[durable] = subject
+                return f"sub:{durable}"
+
+        fake_js = FakeBindJS()
+
+        async def fake_connect(*_a, **_k):
+            return FakeNC()
+
+        with unittest.mock.patch.object(mod.nats, "connect", fake_connect):
+            asyncio.run(runtime.connect(
+                "nats://fake", "sidecar", published_durable="sidecar-published"))
+        self.assertEqual(core, [
+            ("bloodbank.rpy.project.artifact.create", runtime._on_reply),
+            ("bloodbank.cmd.project.artifact.create", runtime._on_command),
+        ])
+        self.assertEqual(bound["sidecar-published"], "bloodbank.evt.project.artifact.published")
+        consumed: list[tuple[object, object]] = []
+
+        async def fake_consume(sub, handler=None):
+            consumed.append((sub, handler))
+
+        runtime._consume = fake_consume
+        asyncio.run(runtime.run())
+        self.assertIn(("sub:sidecar-published", runtime._handle_fact), consumed)
+        self.assertIn(("sub:sidecar", runtime._handle), consumed)
+
+    def test_send_serializes_compact_utf8_like_the_size_check(self):
+        import sidecar as sidecar_mod
+
+        h, mod = self._world()
+        runtime = mod.Runtime(h.sidecar)
+        runtime._js = FakeJS()
+        h.sidecar.process(tool_completed_envelope(
+            path=str(h.tmp / "repos" / "bb" / "docs" / "u.md"), content="naïve ✓ " * 50,
+            working_directory=str(h.tmp / "repos" / "bb")))
+        asyncio.run(runtime._drain_outbox())
+        [(_subject, body, _headers)] = runtime._js.published
+        command = json.loads(body)
+        self.assertEqual(len(body), sidecar_mod._command_size(command))
+        self.assertNotIn(b"\\u", body)
 
 
 class BackfillSinceTests(unittest.TestCase):
@@ -2468,8 +3453,8 @@ class HermesWriteShapeFallbackTests(unittest.TestCase):
         self.assertEqual(d.kind, "enqueued", d.detail)
         [event] = h.drain()
         validate_envelope(event)
-        self.assertEqual(event["data"]["origin"]["basis"], "agent_tool_write")
-        self.assertEqual(event["data"]["origin"]["session"]["cli"], "hermes")
+        self.assertEqual(event["data"]["origin"]["tool"], "artifact-sidecar")
+        self.assertEqual(event["data"]["origin"]["agent"], {"cli": "hermes"})
         self.assertEqual(event["data"]["project"]["slug"], "bb")
 
     def test_real_event_with_hermes_cwd_does_not_attribute(self):
@@ -2519,28 +3504,30 @@ class ActivityReportCaptureTests(unittest.TestCase):
         self.assertEqual(d.kind, "enqueued", d.detail)
         self.assertEqual(d.revision, 1)
         [event] = h.drain()
-        validate_envelope(event)  # full schema + invariants incl. new basis rule
+        validate_envelope(event)  # full schema + invariants
         data = event["data"]
-        self.assertEqual(data["origin"]["basis"], "project_activity_report")
-        self.assertEqual(
-            data["origin"]["source_event"],
-            {"type": "bloodbank.project.activity.recorded", "id": env["id"], "time": env["time"]},
-        )
+        self.assertEqual(data["origin"]["tool"], "artifact-sidecar")
         self.assertEqual(event["causationid"], env["id"])
-        self.assertEqual(data["origin"]["created_at"], env["time"])
         self.assertEqual(data["project"], {"slug": "james-brennan", "name": "James Brennan"})
         self.assertEqual(event["ordering_key"], "project:james-brennan")
         art = data["artifact"]
-        self.assertEqual(art["media_type"], "text/markdown")
+        self.assertEqual(art["audience"], "private")
+        # canonical markdown + html render twin = a two-file folder
+        self.assertEqual(art["kind"], "folder")
         self.assertEqual(art["title"], "activity-external-20261017T0734Z.md")
-        self.assertEqual(art["render"]["media_type"], "text/html")
-        self.assertNotEqual(art["render"]["sha256"], art["sha256"])
-        self.assertIn("dry_run=true", data["origin"]["qualification_reason"])
-        # Bytes are the report's own, content-addressed in the store:
+        self.assertEqual(
+            [f["path"] for f in art["files"]],
+            ["activity-external-20261017T0734Z.md", "activity-external-20261017T0734Z.html"],
+        )
+        self.assertEqual(art["entry"], "activity-external-20261017T0734Z.md")
+        self.assertEqual(art["files"][0]["media_type"], "text/markdown")
+        self.assertEqual(art["files"][1]["media_type"], "text/html")
+        self.assertNotEqual(art["files"][0]["sha256"], art["files"][1]["sha256"])
+        # Bytes are the report's own, inline in the command:
         report = env["data"]["report"]
-        self.assertEqual(get_blob(h.store, art["content"]["ref"]), report["markdown"].encode())
-        self.assertEqual(get_blob(h.store, art["render"]["content"]["ref"]), report["html"].encode())
-        self.assertEqual(art["render"]["bytes"], len(report["html"].encode()))
+        self.assertEqual(entry_bytes(event), report["markdown"].encode())
+        self.assertEqual(art["files"][1]["inline"]["data"], report["html"])
+        self.assertEqual(art["files"][1]["bytes"], len(report["html"].encode()))
 
     def test_unenrolled_slug_is_skipped_not_held_or_persisted(self):
         h = _activity_world(self, enroll_real_slug=False)
@@ -2629,48 +3616,41 @@ class ActivityReportCaptureTests(unittest.TestCase):
         [event] = h.drain()
         self.assertEqual(event["data"]["project"]["slug"], "james-brennan")
 
-    def test_basis_and_source_type_are_bound_by_the_validator(self):
+    def test_command_for_a_report_validates_and_is_not_forgeable(self):
         h = _activity_world(self)
         h.sidecar.process(real_activity_recorded())
-        [event] = h.drain()
-        wrong_source = json.loads(json.dumps(event))
-        wrong_source["data"]["origin"]["source_event"]["type"] = "bloodbank.agent.tool.completed"
-        with self.assertRaises(ContractViolation):
-            validate_envelope(wrong_source)
-        wrong_basis = json.loads(json.dumps(event))
-        wrong_basis["data"]["origin"]["basis"] = "agent_tool_write"
-        with self.assertRaises(ContractViolation):
-            validate_envelope(wrong_basis)
-        # An operator resolution of a report-derived hold stays legal:
-        resolved = json.loads(json.dumps(event))
-        resolved["data"]["origin"]["basis"] = "operator_resolution"
-        validate_envelope(resolved)
+        [command] = h.drain()
+        validate_envelope(command)
+        for mutate in (
+            lambda c: c["data"]["artifact"].update(audience="internal"),  # needs url_date
+            lambda c: c["data"]["artifact"].update(url_date="2026-10-17"),  # not for private
+            lambda c: c["data"]["origin"].update(tool="curl"),
+            lambda c: c["data"]["artifact"].update(share_token="a" * 32),
+            lambda c: c.update(idempotency_key=str(uuid.uuid4())),
+            lambda c: c.update(id=str(uuid.uuid4())),  # must equal command_id
+        ):
+            bad = json.loads(json.dumps(command))
+            mutate(bad)
+            with self.assertRaises(ContractViolation):
+                validate_envelope(bad)
 
     def test_fixture_validates(self):
+        # The generated command for the real activity report fixture is a
+        # contract-valid artifact.create (the schema + invariants), and the
+        # frozen created fixture still validates as the legacy input.
+        h = _activity_world(self)
+        h.sidecar.process(real_activity_recorded())
+        [command] = h.drain()
+        validate_envelope(command)
+        self.assertEqual(command["type"], "bloodbank.project.artifact.create")
+        self.assertEqual(command["data"]["origin"]["tool"], "artifact-sidecar")
         fixtures = json.loads((REPO / "ops" / "fixtures" / "project-contracts.v1.json").read_text())
         payload = fixtures["bloodbank.project.artifact.created:project_activity_report"]
-        from core.envelope import build_envelope
-
-        env = build_envelope(
-            ce_type="bloodbank.project.artifact.created",
-            kind="event",
-            source="urn:33god:service:artifact-sidecar",
-            producer="artifact-sidecar",
-            service="artifact-sidecar",
-            actor={"type": "service", "agent_id": "bloodbank.service.artifact-sidecar",
-                   "cli": None, "provider": None, "model": None},
-            correlation_id=str(uuid.uuid4()),
-            causation_id=payload["origin"]["source_event"]["id"],
-            data=payload,
-            ordering_key=f"project:{payload['project']['slug']}",
-            validate=True,
-        )
-        self.assertEqual(env["data"]["origin"]["basis"], "project_activity_report")
+        self.assertEqual(payload["origin"]["basis"], "project_activity_report")
 
     def test_projector_writes_report_and_html_twin_to_mapped_vault(self):
         h = _activity_world(self)
-        h.sidecar.process(real_activity_recorded())
-        [event] = h.drain()
+        event = legacy_created_from(h.sidecar, real_activity_recorded())
         vault = h.tmp / "vault"
         (vault / "Projects" / "james-brennan").mkdir(parents=True)
         writer = projector_main.VaultWriter(vault, {"james-brennan": "Projects/james-brennan"})
@@ -2706,7 +3686,7 @@ class ActivityRuntimeTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         return h, mod
 
-    def test_activity_subject_is_accepted_published_and_acked(self):
+    def test_activity_subject_is_accepted_sent_and_acked(self):
         h, mod = self._world()
         payload = registry_payload(h.tmp)
         payload["projects"]["james-brennan"] = {
@@ -2723,8 +3703,11 @@ class ActivityRuntimeTests(unittest.TestCase):
         asyncio.run(runtime._handle(msg))
         self.assertTrue(msg._acked)
         [(subject, body, headers)] = runtime._js.published
-        self.assertEqual(subject, "bloodbank.evt.project.artifact.created")
-        self.assertEqual(json.loads(body)["data"]["origin"]["basis"], "project_activity_report")
+        self.assertEqual(subject, "bloodbank.cmd.project.artifact.create")
+        command = json.loads(body)
+        self.assertEqual(command["data"]["origin"]["tool"], "artifact-sidecar")
+        self.assertEqual(command["data"]["project"]["slug"], "james-brennan")
+        self.assertEqual(headers["Nats-Msg-Id"], command["command_id"])
 
     def test_activity_subject_with_foreign_type_is_acked_unprocessed(self):
         h, mod = self._world()
@@ -2745,7 +3728,7 @@ class ActivityRuntimeTests(unittest.TestCase):
         asyncio.run(runtime._handle(msg))
         self.assertTrue(msg._acked and not msg._naked)
 
-    def test_concurrent_drains_publish_each_row_once(self):
+    def test_concurrent_drains_send_each_row_once(self):
         h, mod = self._world()
         runtime = mod.Runtime(h.sidecar)
         runtime._js = FakeJS()
@@ -2948,8 +3931,10 @@ class HoldReevaluateTests(unittest.TestCase):
         report = h.sidecar.reevaluate_holds(apply=True)
         self.assertEqual(report["outcomes"], {"duplicate": 1})
         events = h.drain()
-        self.assertEqual([e["data"]["artifact"]["revision"] for e in events], [1])
-        self.assertEqual(h.state.holds(), [])  # closed, no event minted
+        self.assertEqual(len(events), 1)  # only the live write's command
+        self.assertEqual(h.state.artifact_head(
+            artifact_id_for("late", "docs/a.md"))["revision"], 1)
+        self.assertEqual(h.state.holds(), [])  # closed, no command minted
 
     def test_apply_publishes_resolves_and_is_idempotent(self):
         h = self._world()
@@ -2959,12 +3944,13 @@ class HoldReevaluateTests(unittest.TestCase):
         self.assertEqual(report["outcomes"], {"enqueued": 1})
         [event] = h.drain()
         validate_envelope(event)
+        self.assertEqual(event["type"], "bloodbank.project.artifact.create")  # re-evaluation enqueues a COMMAND
         self.assertEqual(event["data"]["project"]["slug"], "late")
-        self.assertEqual(event["data"]["origin"]["basis"], "agent_tool_write")
-        self.assertIn("re-evaluated from hold", event["data"]["origin"]["qualification_reason"])
-        # Same artifact id a live write of the same file would have gotten.
-        self.assertEqual(event["data"]["artifact"]["artifact_id"],
-                         artifact_id_for("late", "docs/a.md"))
+        self.assertEqual(event["data"]["origin"]["tool"], "artifact-sidecar")
+        # Same location name a live write of the same file would have gotten.
+        self.assertTrue(event["data"]["artifact"]["name"].endswith(
+            "-" + artifact_id_for("late", "docs/a.md")[:8]))
+        self.assertEqual(event["data"]["artifact"]["name"], "docs-a.md-" + artifact_id_for("late", "docs/a.md")[:8])
         self.assertNotIn("/home", json.dumps(event["data"]))
         # causation = the source event; correlation stands in (no correlation was recorded).
         self.assertEqual(event["causationid"], hold["source_event"]["id"])
@@ -3057,11 +4043,12 @@ class HoldReevaluateTests(unittest.TestCase):
         report = h.sidecar.reevaluate_holds(apply=True)
         self.assertEqual(report["by_basis"], {"conversation_reply_delivered": {"enqueued": 1}})
         [event] = h.drain()
+        self.assertEqual(event["type"], "bloodbank.project.artifact.create")
         self.assertEqual(event["data"]["project"]["slug"], "late")
-        self.assertTrue(event["data"]["artifact"]["title"].startswith("reply-"))
-        # New-shape hold carried the live correlation id into the event.
+        self.assertTrue(event["data"]["artifact"]["name"].startswith("inline-replies-"))
+        # New-shape hold carried the live correlation id into the command.
         self.assertEqual(event["correlationid"], env["correlationid"])
-        self.assertEqual(event["data"]["origin"]["session"]["producer"], "hermes-agent:test")
+        self.assertEqual(event["data"]["origin"]["tool"], "artifact-sidecar")
 
     def test_denied_location_is_reported_not_published(self):
         h = self._world()
@@ -3122,7 +4109,8 @@ class PublishResolutionNormalisationTests(unittest.TestCase):
         out2 = h.sidecar.publish_resolution(lost["hold_id"])
         self.assertEqual(out2.artifact_id, artifact_id_for("bb", f"held/{lost['hold_id'][:16]}"))
         [event, _event2] = h.drain()
-        self.assertEqual(event["data"]["origin"]["basis"], "operator_resolution")
+        self.assertEqual(event["type"], "bloodbank.project.artifact.create")
+        self.assertEqual(event["data"]["origin"]["tool"], "artifact-sidecar")
         validate_envelope(event)
 
     def test_operator_mapped_deleted_repo_uses_working_directory_relative_path(self):
@@ -3153,7 +4141,7 @@ class PublishResolutionNormalisationTests(unittest.TestCase):
         self.assertEqual(out.kind, "enqueued", out.detail)
         [event] = h.drain()
         self.assertEqual(event["correlationid"], env["correlationid"])
-        self.assertEqual(event["data"]["origin"]["session"]["producer"], "hermes-agent:test")
+        self.assertEqual(event["data"]["origin"]["tool"], "artifact-sidecar")
 
     def test_denied_path_is_not_published_on_resolution(self):
         h = self._world()

@@ -37,7 +37,8 @@ def iso(minutes_ago: float) -> str:
 
 class FakeSources(ap.Sources):
     def __init__(self, tmp: Path, mc=None, share=None, videos=None, events=None, created=0, vault_events=None,
-                 hook_rows=None, holds=(), outbox=(), vault_holds=(), projections=(), created_events=None):
+                 hook_rows=None, holds=(), outbox=(), vault_holds=(), projections=(), created_events=None,
+                 artifacts=(), ledger=(), premigration=False):
         self.mc, self.share, self.videos = mc or [], share or [], videos or []
         self.events, self.created = events or [], created
         self.vault_events, self.hook_rows = vault_events or [], hook_rows or []
@@ -45,12 +46,31 @@ class FakeSources(ap.Sources):
         self.sidecar, self.vault = tmp / "sidecar.sqlite3", tmp / "vault.sqlite3"
         self.sidecar.unlink(missing_ok=True); self.vault.unlink(missing_ok=True)
         c = sqlite3.connect(self.sidecar)
-        c.executescript("""create table artifacts(artifact_id text);
+        # outbox rows: (event_id, created_at, attempts, published_at, last_error, command_id, reply_state,
+        # artifact_id, revision). `premigration` drops the story 5.2 columns (the old table, all legacy).
+        outbox_cols = ("event_id text, created_at text, attempts int, published_at text, last_error text, "
+                       "artifact_id text, revision int")
+        if not premigration:
+            outbox_cols += ", command_id text, reply_state text, replied_at text, fact_id text"
+        c.executescript(f"""create table artifacts(artifact_id text, revision int, created_at text);
             create table holds(hold_id text primary key, record_json text, held_at text, resolution text);
-            create table outbox(event_id text, created_at text, attempts int, published_at text, last_error text);""")
+            create table outbox({outbox_cols});""")
         c.executemany("insert into holds values (?,?,?,?)", holds)
-        c.executemany("insert into outbox values (?,?,?,?,?)", outbox)
+        c.executemany("insert into artifacts values (?,?,?)", artifacts)
+        for ev, created, attempts, published, err, cmd, state, aid, rev in outbox:
+            if premigration:
+                c.execute("insert into outbox values (?,?,?,?,?,?,?)", (ev, created, attempts, published, err, aid, rev))
+            else:
+                c.execute("insert into outbox (event_id, created_at, attempts, published_at, last_error, artifact_id, "
+                          "revision, command_id, reply_state) values (?,?,?,?,?,?,?,?,?)",
+                          (ev, created, attempts, published, err, aid, rev, cmd, state))
         c.commit(); c.close()
+        self.service = tmp / "service.sqlite3"
+        self.service.unlink(missing_ok=True)
+        sv = sqlite3.connect(self.service)
+        sv.execute("create table ledger(command_id text primary key)")
+        sv.executemany("insert into ledger values (?)", [(i,) for i in ledger])
+        sv.commit(); sv.close()
         v = sqlite3.connect(self.vault)
         v.executescript("""create table projections(event_id text primary key);
             create table holds(event_id text, kind text, reason text, held_at text, resolution text);""")
@@ -80,7 +100,8 @@ class FakeSources(ap.Sources):
 
 def args(tmp: Path, **kw):
     argv = ["--state-dir", str(tmp / "state"), "--metrics-file", str(tmp / "m.prom"),
-            "--sidecar-db", str(tmp / "sidecar.sqlite3"), "--vault-db", str(tmp / "vault.sqlite3")]
+            "--sidecar-db", str(tmp / "sidecar.sqlite3"), "--vault-db", str(tmp / "vault.sqlite3"),
+            "--service-db", str(tmp / "service.sqlite3")]
     a = ap.parse_args(argv)
     for k, v in kw.items():
         setattr(a, k, v)
@@ -179,25 +200,74 @@ class SidecarVaultHook(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
 
-    def test_sidecar_holds_outbox_and_archive_delta(self):
+    def sidecar_src(self, **kw):
+        return FakeSources(self.tmp, **kw)
+
+    def test_sidecar_holds_and_command_states(self):
         hold = lambda t: json.dumps({"source_event": {"type": t, "id": "e"}, "title": "T", "reason": "r"})
-        src = FakeSources(
-            self.tmp,
+        src = self.sidecar_src(
             holds=[("h1", hold("bloodbank.agent.tool.completed"), iso(3000), None),
                    ("h2", hold("bloodbank.conversation.turn.completed"), iso(2), None),
                    ("h3", hold("bloodbank.agent.tool.completed"), iso(9000), "operator")],
-            outbox=[("o1", iso(500), 20, None, "boom"), ("o2", iso(500), 1, None, None),
-                    ("o3", iso(500), 0, iso(499), None)],
-            created=0)
+            artifacts=[("a1", 1, iso(500)), ("a2", 1, iso(500)), ("a3", 1, iso(500)), ("a4", 1, iso(500)),
+                       ("a5", 1, iso(500)), ("a6", 1, iso(500))],
+            outbox=[("o1", iso(500), 20, None, "boom", "c-exhausted", None, "a1", 1),
+                    ("o2", iso(500), 1, iso(499), None, "c-awaiting", None, "a2", 1),
+                    ("o3", iso(500), 0, iso(499), None, "c-ok", "published", "a3", 1),
+                    ("o4", iso(500), 0, iso(499), "bad", "c-rejected", "rejected", "a4", 1),
+                    ("o5", iso(500), 0, None, None, "c-deduped", "deduped", "a5", 1),
+                    ("o6", iso(1), 0, None, None, "c-young", None, "a7", 1)],
+            ledger=["c-ok"])
         leg = ap.leg_sidecar(src, NOW, args(self.tmp))
         ids = {m["id"] for m in leg["misses"]}
-        self.assertIn("sidecar-hold:h1", ids)
-        self.assertNotIn("sidecar-hold:h2", ids)  # younger than grace
-        self.assertNotIn("sidecar-hold:h3", ids)  # resolved
-        self.assertEqual(leg["detail"]["outbox_exhausted"], 1)
-        self.assertEqual(leg["stages"]["sidecar_outbox_exhausted"]["count"], 1)
+        self.assertEqual(ids, {
+            "sidecar-hold:h1", "sidecar-command:c-exhausted", "sidecar-command:c-awaiting",
+            "sidecar-rejected:c-rejected",
+            "sidecar-capture:a6@1"})  # h2 young, h3 resolved, c-deduped is no miss, c-young in grace
+        stages = {m["id"]: m["stage"] for m in leg["misses"]}
+        self.assertEqual(stages["sidecar-command:c-exhausted"], "sidecar_outbox_exhausted")
+        self.assertEqual(stages["sidecar-command:c-awaiting"], "sidecar_outbox_pending")
+        self.assertEqual(stages["sidecar-rejected:c-rejected"], "sidecar_command_rejected")
+        self.assertEqual(leg["detail"]["commands_exhausted"], 1)
+        self.assertEqual(leg["detail"]["commands_deduped"], 1)
+        self.assertEqual(leg["detail"]["captures_without_command"], 1)
         self.assertEqual(leg["stages"]["sidecar_hold_tool_write"]["oldest_age_seconds"], 3000 * 60)
-        self.assertTrue(any(i == "sidecar-archive-delta" for i in ids))  # 3 outbox rows, 0 archived
+        self.assertEqual(leg["stages"]["sidecar_outbox_exhausted"]["count"], 1)
+        self.assertFalse(any(i.startswith("sidecar-archive-delta") for i in ids))
+        self.assertGreaterEqual(leg["pending_in_grace"], 2)  # the young hold and the young command
+
+    def test_sidecar_answered_command_missing_from_the_service_ledger(self):
+        src = self.sidecar_src(
+            artifacts=[("a1", 1, iso(500)), ("a2", 1, iso(500))],
+            outbox=[("o1", iso(500), 0, iso(499), None, "c-known", "published", "a1", 1),
+                    ("o2", iso(500), 0, iso(499), None, "c-ghost", "superseded", "a2", 1)],
+            ledger=["C-KNOWN"])  # case-insensitive
+        leg = ap.leg_sidecar(src, NOW, args(self.tmp))
+        self.assertEqual({m["id"] for m in leg["misses"]}, {"sidecar-ledger:c-ghost"})
+        self.assertEqual(leg["detail"]["answered_missing_from_ledger"], 1)
+
+    def test_sidecar_premigration_db_is_all_legacy(self):
+        src = self.sidecar_src(
+            artifacts=[("a1", 1, iso(500))],
+            outbox=[("o1", iso(500), 20, None, "boom", None, None, "a1", 1)],
+            premigration=True)
+        leg = ap.leg_sidecar(src, NOW, args(self.tmp))
+        self.assertEqual(leg["misses"], [])
+        self.assertFalse(leg["detail"]["migrated"])
+
+    def test_sidecar_legacy_rows_are_not_misses(self):
+        src = self.sidecar_src(
+            artifacts=[("a1", 1, iso(500))],
+            outbox=[("o1", iso(500), 20, None, "boom", None, "legacy", "a1", 1)])
+        leg = ap.leg_sidecar(src, NOW, args(self.tmp))
+        self.assertEqual(leg["misses"], [])
+        self.assertEqual(leg["detail"]["legacy_rows"], 1)
+
+    def test_sidecar_unreadable_service_db_is_error_not_zero(self):
+        src = self.sidecar_src(
+            outbox=[("o1", iso(500), 0, iso(499), None, "c1", "published", "a1", 1)], artifacts=[("a1", 1, iso(500))])
+        leg = ap.leg_sidecar(src, NOW, args(self.tmp, service_db=self.tmp / "gone.sqlite3"))
+        self.assertEqual(leg["status"], "error")
 
     def fact(self, fid, minutes_ago=900, artifact="art-" , project="p", host="minio-projects"):
         return {"id": fid, "time": iso(minutes_ago), "project": project, "basis": "artifact_service",

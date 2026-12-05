@@ -431,7 +431,7 @@ Segment 4 of `type` MUST be one of:
 | `escalation`       | (none)                   | Reserved generic entity; no live schema (the `portfolio` domain was retired, BB-78). |
 | `activity`         | `project`                | One audience-specific activity report over a bounded window of a project's repos, boards and agent sessions. |
 | `deployment`       | `project`                | One install of a project's built artifact on a target (phone, host service, site); version, commit, checksum and target live in data. |
-| `artifact`         | `project`                | One durable user-facing deliverable of a project (diagram, chart, document, idea, BMAD artifact) captured into content-addressed storage before publication; digest, media type, revision and provenance live in data, never paths or bytes. `created` is the sidecar's capture of an agent-written deliverable; `published` is the artifacts skill pushing a page, file, folder, video or gallery to a host (MinIO projects/share, R2 video): entry URL, per-file digest manifest and publisher identity live in data. |
+| `artifact`         | `project`                | One durable user-facing deliverable of a project (diagram, chart, document, idea, BMAD artifact) captured into content-addressed storage before publication; digest, media type, revision and provenance live in data, never paths or bytes. `created` was the sidecar's capture of an agent-written deliverable (no longer emitted since story 5.2: the sidecar sends an `artifact.create` command instead, 11.4.1); `published` is the artifacts skill pushing a page, file, folder, video or gallery to a host (MinIO projects/share, R2 video): entry URL, per-file digest manifest and publisher identity live in data. |
 | `duty`             | `crank`                  | One Wingman duty session: from going on duty to going off. `data.duty_id` is the session and the envelope `correlationid`. |
 | `binding`          | `crank`                  | One crank bound to one live interactive agent session (cli + native session id + pid/start time; the pane is location only), with its own Candybar. Born on `binding.created`, gone on `binding.ended`, whose `data.reason` says how (`orphan_reaped` = terminated non-explicitly). |
 | `alert`            | `crank`, `genesis`       | `crank`: one line Wingman said to the operator about crank tabs (a tab waiting, finished, broken, waiting too long, or the focused tab's progress); the signals behind it live in data. `genesis`: one thing that needs the operator (a desk asked for help, a gateway failure, a private-content guard firing); `data.reason` and `data.severity` say which. |
@@ -783,7 +783,9 @@ and the path hygiene above; `assert_project_invariants` skips the window,
 token and audience rules for them. `data.summary` is the one line a
 notification shows.
 
-`bloodbank.project.artifact.created` also shares only the bucket rule and the
+`bloodbank.project.artifact.created` (LEGACY since story 5.2: no producer emits it; the
+artifact-sidecar sends an `artifact.create` command, 11.4.1; the schema and validator
+stay until Candystore's readers stop querying it) also shares only the bucket rule and the
 path hygiene, plus artifact-specific invariants enforced by the same
 function: every `content.ref` equals `sha256:` + its sibling digest
 (`storage: "content-addressed"`, never a path or URL), a `render` twin (when
@@ -913,6 +915,14 @@ destination only subscribes to the fact.
   backslash, no control character and no newline. `entry` is one of the
   `files[].path` values. `manifest_sha256` is the
   sha256 over the sorted lines `"<path> <sha256>\n"` and is recomputed.
+- **The artifact-sidecar as a producer (story 5.2).** `origin.tool` `artifact-sidecar`, audience
+  `private`, `causationid` the source agent event id (and `correlationid` that event's when it is a
+  uuid), `actor.agent_id` `bloodbank.service.artifact-sidecar`,
+  `source` `urn:33god:service:artifact-sidecar`. Files are always inline (the sidecar does not stage); a
+  capture that does not fit one command is held, never truncated. `command_id` is minted once and is the
+  envelope `id` and the `Nats-Msg-Id`; a resend (header `Bb-Resend: <n>`) is the status query, answered by the
+  same reply. The sidecar keeps no durable on BLOODBANK_COMMANDS: the reply subject and the other clients'
+  commands (its dedupe feed against a `publish.py` run of the same bytes) are core subscriptions.
 - **Size.** The compact JSON of the whole command (`separators=(",", ":")`,
   `ensure_ascii=False`, UTF-8) is at most 524288 bytes (512 KiB, AD-8); a client
   inlines files smallest-first and stages the rest as refs. The validator does

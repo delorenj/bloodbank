@@ -1,38 +1,49 @@
-"""Sidecar core: state, capture pipeline, outbox and envelope construction.
+"""Sidecar core: state, capture pipeline, command outbox and command construction.
+
+The sidecar is a PRODUCER of the artifact.create command (story 5.2). Every
+attributed capture becomes one durable outbox row holding a validated
+`bloodbank.project.artifact.create` command (audience private, origin.tool
+artifact-sidecar, causationid = the source agent event id). It never emits
+`bloodbank.project.artifact.created` any more.
 
 Durability model (restart-safe at every step):
 
   1. Bytes are written to the content-addressed store FIRST (fsync +
-     link-based no-clobber). An event is never published for bytes that are
+     link-based no-clobber). A command is never built for bytes that are
      not already durable.
   2. The artifact state row AND the outbox row are committed in ONE sqlite
      transaction (with the processed-source-event ledger row). A crash can
-     never strand an artifact row whose event was never enqueued: either both
-     exist or neither.
-  3. Publication is the outbox's job ONLY. `published` in dispositions and
-     logs always means "accepted by the transport". A row that is only
-     enqueued is reported as `enqueued`, never as published. The source bus
-     message is acked once its capture is durably enqueued, held, classified
-     duplicate, or terminal-unqualifiable; the outbox retries publication on
-     its own idle timer (not only on the next incoming event), with bounded
-     attempts and exponential backoff. Exhausted rows stay visible (nonzero
-     `--status` signal, `--retry-outbox` CLI to re-arm them).
+     never strand an artifact row whose command was never enqueued: either
+     both exist or neither.
+  3. Sending is the outbox's job ONLY. A row is "awaiting" (reply_state NULL)
+     until the artifact-service's terminal reply lands; a send that the
+     transport accepted is NOT a published artifact. The resend is the status
+     query (AD-13): the service answers a resend of a final command_id from
+     its ledger. After OUTBOX_MAX_ATTEMPTS sends without a terminal reply the
+     row is a visible hold (`exhausted`: nonzero `--status`, parity counts
+     it, `--retry-outbox` re-arms it).
+  4. Terminal states: published | duplicate | superseded (the service's
+     replies), rejected (permanent, visible), deduped (not sent: the agent's
+     own publish.py already carries these bytes), legacy (a pre-5.2 `created`
+     row, never sent now). A `failed` reply keeps the row awaiting.
 
 Idempotency:
 
-  - Same logical artifact + same bytes at head => duplicate, ack, no event.
-  - Same logical artifact + new bytes => revision+1, new event.
+  - Same logical artifact + same bytes at head => duplicate, ack, no command.
+  - Same logical artifact + new bytes => revision+1, new command; the command
+    name is stable per (slug, logical_path), so the service supersedes the
+    same location.
   - Processed-source ledger keyed (artifact_id, source_event_id): a replayed
     OLD source event after a newer revision exists is a no-op (the ledger
     hits before the head comparison), so replay can never create a reverted
     revision from stale bytes.
-  - Crash between the state commit and the publish => the outbox row still
-    holds the envelope; the drain loop publishes it on restart, on the next
-    tick, or on the idle retry timer.
+  - command_id is a uuid4 minted ONCE at enqueue; it is the envelope id, the
+    Nats-Msg-Id and identical on every resend.
 
-The envelope is validated against the canonical JSON Schema (via
-core.validate.validate_envelope, the same machinery every hook producer
-uses) BEFORE it enters the outbox, so nothing invalid can reach the bus.
+The command is validated (core.validate.validate_envelope: schema + contract)
+BEFORE it enters the outbox, so nothing invalid can reach the bus. A command
+over PROJECT_ARTIFACT_CREATE_MAX_BYTES is never sent (the sidecar does not
+stage): the live path holds the capture, replay paths report an error.
 
 Holds: attribution failures are durable rows keyed by a hold_id derived from
 (source_event_id, logical_path, sha256) — identity keeps provenance; the same
@@ -40,9 +51,12 @@ bytes from two sources are two holds, not one overwritten record.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
+import re
+import socket
 import sqlite3
 import sys
 import time
@@ -59,11 +73,15 @@ for _p in (str(_HERE), str(_HOOKS)):
 
 import discovery
 from artifact_lib import (
-    ARTIFACT_TYPE,
+    COMMAND_SUBJECT,
+    COMMAND_TYPE,
     MAX_CAPTURE_BYTES,
+    PUBLISHED_FACT_TYPE,
+    MEDIA_TYPE_EXTENSIONS,
     PathViolation,
     ProjectRegistry,
     StoreError,
+    TOOL_NAME,
     artifact_id_for,
     denied_path,
     get_blob,
@@ -76,15 +94,33 @@ from artifact_lib import (
 from discovery import Candidate, Capture
 
 # Imported by entrypoints with services/agent-hooks on sys.path: the repo's
-# canonical envelope builder + validator (schema-first, no local reimplementation).
-from core.envelope import build_envelope  # type: ignore[import-not-found]
-from core.validate import ContractViolation, validate_envelope  # type: ignore[import-not-found]
+# canonical validator and the command key/manifest formulas (schema-first, no
+# local reimplementation). core.envelope.build_envelope cannot build a command
+# whose ordering_key must exist before its contract check, so the command is
+# hand-built (the pattern of bin/bb-emit) and validated in full.
+from core.validate import (  # type: ignore[import-not-found]
+    PROJECT_ARTIFACT_CREATE_MAX_BYTES,
+    ContractViolation,
+    project_artifact_create_idempotency_key,
+    project_artifact_manifest_sha256,
+    validate_envelope,
+)
 
 # Outbox retry contract: bounded attempts, exponential backoff base seconds.
 # A row that exhausts attempts stays in the table (visible, nonzero status)
 # and is re-armed only by the explicit `--retry-outbox` operator action.
 OUTBOX_MAX_ATTEMPTS = 20
 OUTBOX_BACKOFF_BASE_S = 2.0
+# A resend after a PubAck waits at least this long for the service's reply:
+# longer than the 120 s JetStream duplicate window (default).
+DEFAULT_REPLY_WAIT_S = 150.0
+# How long a publish.py sha is remembered for the dedupe check.
+PUBLISH_SHA_RETENTION_S = 86400.0
+COMMAND_TOO_LARGE_REASON = (
+    "capture too large for an inline command (the sidecar does not stage)"
+)
+# Terminal reply_state values (reply_state NULL == awaiting a terminal reply).
+REPLY_TERMINAL_OK = ("published", "duplicate", "superseded")
 
 
 class SidecarError(RuntimeError):
@@ -137,7 +173,35 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_pending
     ON outbox(published_at, next_attempt_at);
+CREATE TABLE IF NOT EXISTS publish_shas (
+    sha256 TEXT PRIMARY KEY,
+    seen_at REAL NOT NULL,
+    source TEXT NOT NULL
+);
 """
+
+# Story 5.2 additions to the outbox, applied in place to an existing db.
+_OUTBOX_NEW_COLUMNS = (
+    ("command_id", "TEXT"),
+    ("reply_state", "TEXT"),
+    ("replied_at", "TEXT"),
+    ("fact_id", "TEXT"),
+)
+
+# An outbox row is AWAITING when no terminal reply landed. A plain event row
+# (no command_id; the generic precedent kept for event producers) is awaiting
+# until its publish was accepted; a command row stays awaiting after a send
+# until the service's reply arrives.
+_AWAITING = "reply_state IS NULL AND (command_id IS NOT NULL OR published_at IS NULL)"
+_OUTBOX_COLS = (
+    "outbox_id, event_id, command_id, artifact_id, revision, envelope_json, "
+    "created_at, attempts, last_error, published_at, next_attempt_at"
+)
+
+
+def _backoff_s(attempts: int) -> float:
+    """Exponential backoff (2^(attempts-1) * base, capped 1h)."""
+    return min(OUTBOX_BACKOFF_BASE_S * (2 ** max(0, attempts - 1)), 3600.0)
 
 
 def _now() -> str:
@@ -154,11 +218,46 @@ class SidecarState:
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.executescript(_SCHEMA)
         self._db.commit()
+        self._migrate_outbox()
         # Private by default: artifact titles/paths and hold records live here.
         try:
             os.chmod(self.db_path, 0o600)
         except OSError:
             pass
+
+    def _migrate_outbox(self) -> None:
+        """Idempotent in-place migration (story 5.2).
+
+        Adds the command columns when absent. Rows that predate them are
+        pre-5.2 `created` envelopes: they were already published, or are
+        never published now, so they become reply_state `legacy`. This runs
+        only when the columns are first added (the first open after the
+        upgrade); a later plain event row is not touched.
+        """
+        # One IMMEDIATE transaction (SQLite DDL is transactional): the column
+        # adds and the legacy marking land together or not at all, and a
+        # second opener (daemon + `--status`) waits, then sees the columns.
+        self._db.commit()
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            have = {row["name"] for row in self._db.execute("PRAGMA table_info(outbox)")}
+            added = False
+            for name, decl in _OUTBOX_NEW_COLUMNS:
+                if name not in have:
+                    self._db.execute(f"ALTER TABLE outbox ADD COLUMN {name} {decl}")
+                    added = True
+            if added:
+                self._db.execute(
+                    "UPDATE outbox SET reply_state = 'legacy' "
+                    "WHERE command_id IS NULL AND reply_state IS NULL"
+                )
+            self._db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_outbox_command ON outbox(command_id)"
+            )
+            self._db.execute("COMMIT")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
 
     def close(self) -> None:
         self._db.close()
@@ -191,8 +290,14 @@ class SidecarState:
         source_event_id: str,
         event_id: str,
         envelope: dict[str, Any],
+        *,
+        command_id: str | None = None,
+        first_due_in: float = 0.0,
     ) -> bool:
         """Atomically commit artifact head + processed ledger + outbox row.
+
+        For a command row `event_id` is the command_id (the envelope id) and
+        `first_due_in` delays the first send (the publish.py dedupe window).
 
         Returns False when the event was already enqueued (idempotent
         replay). Any failure rolls the whole transaction back: a crash can
@@ -231,9 +336,11 @@ class SidecarState:
                 (artifact_id, source_event_id, artifact_row["sha256"], revision, now),
             )
             self._db.execute(
-                "INSERT INTO outbox (event_id, artifact_id, revision, envelope_json, created_at, next_attempt_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (event_id, artifact_id, revision, json.dumps(envelope, ensure_ascii=False), now, 0.0),
+                "INSERT INTO outbox (event_id, command_id, artifact_id, revision, envelope_json, "
+                "created_at, next_attempt_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (event_id, command_id, artifact_id, revision,
+                 json.dumps(envelope, ensure_ascii=False), now,
+                 (time.time() + first_due_in) if first_due_in > 0 else 0.0),
             )
             self._db.execute("COMMIT")
             return True
@@ -336,29 +443,50 @@ class SidecarState:
             return True
 
     def due(self, max_attempts: int = OUTBOX_MAX_ATTEMPTS) -> list[dict[str, Any]]:
-        """Unpublished rows whose backoff has elapsed and attempts remain."""
+        """Awaiting rows whose backoff has elapsed and attempts remain."""
         cur = self._db.execute(
-            "SELECT outbox_id, event_id, artifact_id, revision, envelope_json, attempts, last_error "
-            "FROM outbox WHERE published_at IS NULL AND attempts < ? AND "
+            f"SELECT {_OUTBOX_COLS} FROM outbox WHERE {_AWAITING} AND attempts < ? AND "
             "(next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY outbox_id",
             (max_attempts, time.time()),
         )
         return [dict(row) for row in cur.fetchall()]
 
     def pending(self, max_attempts: int = 10**9) -> list[dict[str, Any]]:
-        """Every unpublished row regardless of backoff (status/CLI view)."""
+        """Every awaiting row regardless of backoff (status/CLI view)."""
         cur = self._db.execute(
-            "SELECT outbox_id, event_id, artifact_id, revision, attempts, last_error "
-            "FROM outbox WHERE published_at IS NULL AND attempts < ? ORDER BY outbox_id",
+            f"SELECT {_OUTBOX_COLS} FROM outbox WHERE {_AWAITING} AND attempts < ? "
+            "ORDER BY outbox_id",
             (max_attempts,),
         )
         return [dict(row) for row in cur.fetchall()]
 
     def exhausted(self) -> list[dict[str, Any]]:
+        """Awaiting rows that used every attempt: the visible hold on a missing reply."""
         cur = self._db.execute(
-            "SELECT outbox_id, event_id, artifact_id, revision, attempts, last_error "
-            "FROM outbox WHERE published_at IS NULL AND attempts >= ? ORDER BY outbox_id",
+            f"SELECT {_OUTBOX_COLS} FROM outbox WHERE {_AWAITING} AND attempts >= ? "
+            "ORDER BY outbox_id",
             (OUTBOX_MAX_ATTEMPTS,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+    def awaiting_commands(self) -> list[dict[str, Any]]:
+        cur = self._db.execute(
+            f"SELECT {_OUTBOX_COLS} FROM outbox WHERE {_AWAITING} AND command_id IS NOT NULL "
+            "ORDER BY outbox_id"
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+    def rejected(self) -> list[dict[str, Any]]:
+        return self._rows_in_state("rejected")
+
+    def deduped(self) -> list[dict[str, Any]]:
+        return self._rows_in_state("deduped")
+
+    def _rows_in_state(self, state: str) -> list[dict[str, Any]]:
+        cur = self._db.execute(
+            f"SELECT {_OUTBOX_COLS}, reply_state, replied_at, fact_id FROM outbox "
+            "WHERE reply_state = ? ORDER BY outbox_id",
+            (state,),
         )
         return [dict(row) for row in cur.fetchall()]
 
@@ -368,11 +496,101 @@ class SidecarState:
             "SELECT attempts FROM outbox WHERE outbox_id = ?", (outbox_id,)
         ).fetchone()
         attempts = (row["attempts"] if row else 0) + 1
-        delay = min(OUTBOX_BACKOFF_BASE_S * (2 ** max(0, attempts - 1)), 3600.0)
         with self._db:
             self._db.execute(
                 "UPDATE outbox SET attempts = ?, last_error = ?, next_attempt_at = ? WHERE outbox_id = ?",
-                (attempts, error, time.time() + delay, outbox_id),
+                (attempts, error, time.time() + _backoff_s(attempts), outbox_id),
+            )
+
+    def record_send(
+        self, outbox_id: int, ok: bool, error: str | None = None, wait_s: float = 0.0
+    ) -> None:
+        """Count one send of a command row.
+
+        ok (the transport accepted it): the next resend is due in
+        max(wait_s, backoff), so the service has time to reply, and the row
+        stays AWAITING. Not ok: the error is recorded and the existing
+        backoff applies. Every send counts as an attempt.
+        """
+        row = self._db.execute(
+            "SELECT attempts FROM outbox WHERE outbox_id = ?", (outbox_id,)
+        ).fetchone()
+        attempts = (row["attempts"] if row else 0) + 1
+        backoff = _backoff_s(attempts)
+        with self._db:
+            if ok:
+                self._db.execute(
+                    "UPDATE outbox SET attempts = ?, next_attempt_at = ?, "
+                    "published_at = COALESCE(published_at, ?) "
+                    "WHERE outbox_id = ? AND reply_state IS NULL",
+                    (attempts, time.time() + max(wait_s, backoff), _now(), outbox_id),
+                )
+            else:
+                self._db.execute(
+                    "UPDATE outbox SET attempts = ?, last_error = ?, next_attempt_at = ? "
+                    "WHERE outbox_id = ? AND reply_state IS NULL",
+                    (attempts, error, time.time() + backoff, outbox_id),
+                )
+
+    def apply_reply(
+        self,
+        command_id: str,
+        state: str,
+        fact_id: str | None = None,
+        error_code: str | None = None,
+    ) -> bool:
+        """Apply a service reply to the AWAITING row of `command_id`.
+
+        published/duplicate/superseded close the row (fact_id = the first
+        event id, stamped on the artifact head); rejected closes it visibly
+        with the error code; failed keeps it awaiting and resends on the
+        backoff; accepted (and anything unknown) is ignored. Returns True only
+        when the row changed. A reply for a command_id that is not an awaiting
+        row of THIS sidecar is ignored.
+        """
+        row = self._db.execute(
+            "SELECT outbox_id, artifact_id, revision, attempts FROM outbox "
+            "WHERE command_id = ? AND reply_state IS NULL",
+            (command_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        if state in REPLY_TERMINAL_OK:
+            with self._db:
+                self._db.execute(
+                    "UPDATE outbox SET reply_state = ?, replied_at = ?, fact_id = ?, "
+                    "last_error = NULL, next_attempt_at = NULL WHERE outbox_id = ?",
+                    (state, _now(), fact_id, row["outbox_id"]),
+                )
+            if fact_id and row["artifact_id"]:
+                self.mark_published(
+                    str(row["artifact_id"]), int(row["revision"] or 1), fact_id
+                )
+            return True
+        if state == "rejected":
+            with self._db:
+                self._db.execute(
+                    "UPDATE outbox SET reply_state = 'rejected', replied_at = ?, "
+                    "last_error = ?, next_attempt_at = NULL WHERE outbox_id = ?",
+                    (_now(), error_code or "rejected", row["outbox_id"]),
+                )
+            return True
+        if state == "failed":
+            with self._db:
+                self._db.execute(
+                    "UPDATE outbox SET last_error = ?, next_attempt_at = ? WHERE outbox_id = ?",
+                    (error_code or "failed",
+                     time.time() + _backoff_s(max(1, int(row["attempts"]))), row["outbox_id"]),
+                )
+            return True
+        return False
+
+    def mark_deduped(self, outbox_id: int) -> None:
+        with self._db:
+            self._db.execute(
+                "UPDATE outbox SET reply_state = 'deduped', replied_at = ?, "
+                "next_attempt_at = NULL WHERE outbox_id = ? AND reply_state IS NULL",
+                (_now(), outbox_id),
             )
 
     def mark_outbox_published(self, outbox_id: int) -> None:
@@ -383,7 +601,7 @@ class SidecarState:
             )
 
     def _finish_publish(self, row: dict[str, Any]) -> None:
-        """Mark an outbox row published and stamp its artifact head."""
+        """Mark a PLAIN event row published and stamp its artifact head."""
         self.mark_outbox_published(int(row["outbox_id"]))
         if row.get("artifact_id"):
             self.mark_published(
@@ -394,11 +612,49 @@ class SidecarState:
         """Operator action: re-arm every exhausted row (attempts reset, backoff now)."""
         with self._db:
             cur = self._db.execute(
-                "UPDATE outbox SET attempts = 0, next_attempt_at = ? "
-                "WHERE published_at IS NULL AND attempts >= ?",
+                f"UPDATE outbox SET attempts = 0, next_attempt_at = ? "
+                f"WHERE {_AWAITING} AND attempts >= ?",
                 (time.time(), OUTBOX_MAX_ATTEMPTS),
             )
             return cur.rowcount
+
+    # -- publish.py dedupe feed -------------------------------------------------
+
+    def record_publish_shas(self, shas: Any, source: str) -> int:
+        """Remember file digests another publisher (publish.py) already sent.
+
+        Entries older than PUBLISH_SHA_RETENTION_S are dropped on the way."""
+        now = time.time()
+        clean = [s for s in shas if isinstance(s, str) and re.fullmatch(r"[0-9a-f]{64}", s)]
+        with self._db:
+            self._db.execute(
+                "DELETE FROM publish_shas WHERE seen_at < ?", (now - PUBLISH_SHA_RETENTION_S,)
+            )
+            for sha in clean:
+                self._db.execute(
+                    "INSERT INTO publish_shas (sha256, seen_at, source) VALUES (?, ?, ?) "
+                    "ON CONFLICT (sha256) DO UPDATE SET seen_at = excluded.seen_at",
+                    (sha, now, source),
+                )
+        return len(clean)
+
+    def has_publish_sha(self, sha256: str) -> bool:
+        row = self._db.execute(
+            "SELECT 1 FROM publish_shas WHERE sha256 = ? AND seen_at >= ?",
+            (sha256, time.time() - PUBLISH_SHA_RETENTION_S),
+        ).fetchone()
+        return row is not None
+
+    # -- queries shared with --status ---------------------------------------------
+
+    def outbox_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for row in self._db.execute(
+            "SELECT COALESCE(reply_state, CASE WHEN command_id IS NULL THEN 'unpublished-event' "
+            "ELSE 'awaiting' END) AS st, COUNT(*) AS n FROM outbox GROUP BY st"
+        ):
+            counts[row["st"]] = row["n"]
+        return counts
 
 
 # ---------------------------------------------------------------------------
@@ -453,11 +709,19 @@ class Sidecar:
         store_root: Path,
         registry: ProjectRegistry,
         service_name: str = "artifact-sidecar",
+        publish_dedupe_s: float = 0.0,
+        reply_wait_s: float = DEFAULT_REPLY_WAIT_S,
+        machine: str | None = None,
     ):
         self.state = state
         self.store_root = store_root
         self.registry = registry
         self.service_name = service_name
+        # A capture's first send waits this long so the agent's own
+        # publish.py can run first (the runtime default is 300 s).
+        self.publish_dedupe_s = float(publish_dedupe_s)
+        self.reply_wait_s = float(reply_wait_s)
+        self.machine = _sanitise_machine(machine) if machine else _machine_name()
         self._dir_cache: dict[str, Any] | None = None
 
     # -- project resolution --------------------------------------------------
@@ -814,16 +1078,26 @@ class Sidecar:
             )
         revision = (prior["revision"] + 1) if prior is not None else 1
 
-        # Build + validate the envelope BEFORE touching state or outbox.
-        event = self._build_event(
-            envelope, candidate, project, artifact_id, revision, sha, ref
-        )
+        # Build + validate the command BEFORE touching state or outbox.
         try:
-            validate_envelope(event)
+            command = self._build_command(
+                envelope, candidate, project, artifact_id, logical_path
+            )
+        except Exception as exc:  # noqa: BLE001
+            return Disposition(kind="error", detail=f"envelope failed validation: {exc}")
+        if _command_size(command) > PROJECT_ARTIFACT_CREATE_MAX_BYTES:
+            if guard_stale:
+                return Disposition(
+                    kind="error",
+                    detail=f"{COMMAND_TOO_LARGE_REASON}; not enqueued",
+                )
+            return self._hold(envelope, candidate, COMMAND_TOO_LARGE_REASON, sha, ref)
+        try:
+            validate_envelope(command)
         except (ContractViolation, Exception) as exc:  # noqa: BLE001
             return Disposition(kind="error", detail=f"envelope failed validation: {exc}")
 
-        # Atomic state+outbox commit; the drain loop publishes.
+        # Atomic state+outbox commit; the drain loop sends.
         artifact_row = {
             "artifact_id": artifact_id,
             "project_slug": project["slug"],
@@ -834,138 +1108,228 @@ class Sidecar:
             "title": candidate.capture.title,
             "source_event_id": source_event_id,
             "published_event_id": None,
-            "created_at": event["data"]["origin"]["created_at"],
+            "created_at": str(envelope.get("time")),
         }
         inserted = self.state.commit_artifact_and_outbox(
-            artifact_row, source_event_id, event["id"], event
+            artifact_row, source_event_id, command["id"], command,
+            command_id=command["command_id"], first_due_in=self.publish_dedupe_s,
         )
         if not inserted:
-            return Disposition(kind="duplicate", detail="event already enqueued",
+            return Disposition(kind="duplicate", detail="command already enqueued",
                                artifact_id=artifact_id, revision=revision)
         return Disposition(
             kind="enqueued",
-            detail="durably enqueued for publication",
+            detail="command durably enqueued",
             artifact_id=artifact_id,
             revision=revision,
         )
 
-    def _build_event(
+    def _build_command(
         self,
         source: dict[str, Any],
         candidate: Candidate,
         project: dict[str, Any],
         artifact_id: str,
-        revision: int,
-        sha: str,
-        ref: str,
+        logical_path: str,
     ) -> dict[str, Any]:
+        """The bloodbank.project.artifact.create command for one capture.
+
+        Hand-built (the pattern of bin/bb-emit): command_id is a uuid4 minted
+        now, once; it is the envelope id, the Nats-Msg-Id and identical on
+        every resend. Private audience: no url_date, no share_token, no hubs.
+        """
         capture = candidate.capture
-        source_data = source.get("data") or {}
-        actor = source.get("actor") or {}
-        artifact_block: dict[str, Any] = {
-            "artifact_id": artifact_id,
-            "revision": revision,
-            "title": capture.title,
-            "media_type": capture.media_type,
-            "sha256": sha,
-            "bytes": len(capture.data),
-            "content": {"storage": "content-addressed", "ref": ref},
+        files, primary_path = _command_files(capture, candidate)
+        kind = (
+            "folder" if len(files) > 1
+            else "page" if capture.media_type == "text/html"
+            else "file"
+        )
+        logical = logical_path or primary_path
+        title = _command_title(capture.title, primary_path)
+        artifact: dict[str, Any] = {
+            "name": _command_name(logical, artifact_id),
+            "kind": kind,
+            "audience": "private",
+            "title": title,
+            "entry": primary_path,
+            "manifest_sha256": project_artifact_manifest_sha256(files),
+            "files": files,
         }
-        twin = capture.render
-        if twin is not None and twin.data != capture.data and len(twin.data) <= MAX_CAPTURE_BYTES:
-            twin_sha = hashlib.sha256(twin.data).hexdigest()
-            artifact_block["render"] = {
-                "media_type": twin.media_type,
-                "sha256": twin_sha,
-                "bytes": len(twin.data),
-                "content": {"storage": "content-addressed", "ref": f"sha256:{twin_sha}"},
-            }
-        return build_envelope(
-            ce_type=ARTIFACT_TYPE,
-            kind="event",
-            source=f"urn:33god:service:{self.service_name}",
-            producer=self.service_name,
-            service=self.service_name,
-            actor={
+        actor = source.get("actor") or {}
+        origin: dict[str, Any] = {"tool": TOOL_NAME, "machine": self.machine}
+        cli = actor.get("cli") if isinstance(actor, dict) else None
+        if isinstance(cli, str) and cli.strip():
+            origin["agent"] = {"cli": cli.strip()[:40]}
+        origin["requested_at"] = _rfc3339_now()
+        data = {
+            "schema_version": 1,
+            "project": {"slug": project["slug"], "name": str(project["name"])[:120]},
+            "artifact": artifact,
+            "options": {"index": False, "allow_link": []},
+            "origin": origin,
+        }
+        command_id = str(uuid.uuid4())
+        source_corr = source.get("correlationid")
+        source_id = source.get("id")
+        return {
+            "specversion": "1.0",
+            "id": command_id,
+            "source": f"urn:33god:service:{self.service_name}",
+            "type": COMMAND_TYPE,
+            "subject": COMMAND_SUBJECT,
+            "time": _rfc3339_now(),
+            "datacontenttype": "application/json",
+            "dataschema": f"apicurio://holyfields/{COMMAND_TYPE}/versions/1",
+            "correlationid": source_corr if _is_uuid(source_corr) else command_id,
+            "causationid": source_id if _is_uuid(source_id) else None,
+            "producer": self.service_name,
+            "service": self.service_name,
+            "domain": "project",
+            "kind": "command",
+            "schemaref": f"{COMMAND_TYPE}.v1",
+            "actor": {
                 "type": "service",
                 "agent_id": f"bloodbank.service.{self.service_name}",
                 "cli": None,
                 "provider": None,
                 "model": None,
             },
-            correlation_id=str(source.get("correlationid") or uuid.uuid4()),
-            causation_id=str(source.get("id")),
-            data={
-                "schema_version": 1,
-                "project": project,
-                "artifact": artifact_block,
-                "origin": {
-                    "detected_by": self.service_name,
-                    "basis": candidate.basis,
-                    "qualification_reason": candidate.qualification_reason,
-                    "source_event": {
-                        "type": str(source.get("type")),
-                        "id": str(source.get("id")),
-                        "time": str(source.get("time")),
-                    },
-                    "session": {
-                        "producer": str(source.get("producer") or "unknown"),
-                        "cli": actor.get("cli") if isinstance(actor.get("cli"), str) else None,
-                        "thread_id": _str_or_none(source_data.get("thread_id")),
-                        "invocation_id": _str_or_none(source_data.get("invocation_id")),
-                    },
-                    "created_at": str(source.get("time")),
-                },
-            },
-            ordering_key=f"project:{project['slug']}",
-            validate=False,
-        )
+            "ordering_key": f"project:{project['slug']}",
+            "command_id": command_id,
+            "idempotency_key": project_artifact_create_idempotency_key(data),
+            "delivery": "single_consumer",
+            "data": data,
+        }
 
     # -- outbox drain -----------------------------------------------------------
 
-    def drain_outbox(self, publish: Callable[[dict[str, Any]], Any]) -> list[Disposition]:
-        """Publish every DUE outbox envelope through the SYNC `publish` callable.
+    async def drain_outbox_async(
+        self, send: Callable[[dict[str, Any], dict[str, str]], Awaitable[Any]]
+    ) -> list[Disposition]:
+        """Send every DUE outbox row through `send(envelope, headers)`.
 
-        A row is due when its backoff has elapsed and attempts remain. The
-        publish callable's success means THE TRANSPORT ACCEPTED the message;
-        only then is the row marked published. Any exception records the
-        attempt (bounded, with backoff) and leaves the row pending — errors
-        are never swallowed into a published state. Async transports use
-        drain_outbox_async instead.
+        Command rows (the sidecar's only output):
+          - before the FIRST accepted send the capture's primary sha256 is
+            checked against the publish.py feed (publish_shas); a hit makes
+            the row `deduped` and nothing is sent;
+          - headers carry Nats-Msg-Id = command_id and, on every send after
+            the first, Bb-Resend: <n>;
+          - a PubAck is NOT a terminal state: the row stays awaiting, the next
+            resend is due after max(reply_wait_s, backoff), and the service's
+            reply (apply_reply) closes it. A transport error records the
+            attempt on the existing backoff. Every send counts as an attempt.
+        Plain event rows (no command_id, enqueued through state.enqueue) are
+        the generic precedent: transport acceptance publishes them.
         """
         results: list[Disposition] = []
         for row in self.state.due():
             envelope = json.loads(row["envelope_json"])
+            command_id = row.get("command_id")
+            headers = {"Nats-Msg-Id": str(command_id or row["event_id"])}
+            if command_id is None:
+                try:
+                    await send(envelope, headers)
+                except Exception as exc:  # noqa: BLE001 - any transport error retries later
+                    self.state.record_attempt(row["outbox_id"], f"{type(exc).__name__}: {exc}")
+                    results.append(
+                        Disposition(kind="error", detail=f"outbox publish failed: {exc}")
+                    )
+                    continue
+                self.state._finish_publish(row)
+                results.append(Disposition(
+                    kind="published", detail="published", artifact_id=row["artifact_id"]))
+                continue
+            # Dedupe only before the FIRST attempt: once any send was tried
+            # (even one whose PubAck was lost) the command may be on the stream.
+            if row["published_at"] is None and int(row["attempts"] or 0) == 0:
+                sha = _primary_sha(envelope)
+                if sha is not None and self.state.has_publish_sha(sha):
+                    self.state.mark_deduped(row["outbox_id"])
+                    results.append(Disposition(
+                        kind="deduped",
+                        detail="publish.py already carries these bytes; no command sent",
+                        artifact_id=row["artifact_id"], revision=row["revision"]))
+                    continue
+            # A resend is any send after one was tried or accepted; after an
+            # operator `--retry-outbox` (attempts reset to 0) an accepted
+            # command still goes out marked as a resend.
+            if row["attempts"] > 0 or row["published_at"] is not None:
+                headers["Bb-Resend"] = str(max(1, int(row["attempts"] or 0)))
             try:
-                publish(envelope)
-            except Exception as exc:  # noqa: BLE001 - any transport error retries later
-                self.state.record_attempt(row["outbox_id"], f"{type(exc).__name__}: {exc}")
+                await send(envelope, headers)
+            except Exception as exc:  # noqa: BLE001
+                self.state.record_send(
+                    row["outbox_id"], False, f"{type(exc).__name__}: {exc}"
+                )
                 results.append(
-                    Disposition(kind="error", detail=f"outbox publish failed: {exc}")
+                    Disposition(kind="error", detail=f"command send failed: {exc}")
                 )
                 continue
-            self.state._finish_publish(row)
-            results.append(Disposition(kind="published", detail="published", artifact_id=row["artifact_id"]))
+            self.state.record_send(row["outbox_id"], True, None, self.reply_wait_s)
+            results.append(Disposition(
+                kind="sent", detail="command accepted by the transport; awaiting a reply",
+                artifact_id=row["artifact_id"], revision=row["revision"]))
         return results
 
-    async def drain_outbox_async(
-        self, publish: Callable[[dict[str, Any]], Awaitable[Any]]
-    ) -> list[Disposition]:
-        """Awaited twin of drain_outbox for real async transports."""
-        results: list[Disposition] = []
-        for row in self.state.due():
-            envelope = json.loads(row["envelope_json"])
-            try:
-                await publish(envelope)
-            except Exception as exc:  # noqa: BLE001
-                self.state.record_attempt(row["outbox_id"], f"{type(exc).__name__}: {exc}")
-                results.append(
-                    Disposition(kind="error", detail=f"outbox publish failed: {exc}")
-                )
-                continue
-            self.state._finish_publish(row)
-            results.append(Disposition(kind="published", detail="published", artifact_id=row["artifact_id"]))
-        return results
+    # -- replies and the publish.py dedupe feed ---------------------------------
+
+    def handle_reply(self, envelope: Any) -> bool:
+        """Apply one artifact.create reply (core NATS) to its awaiting row.
+
+        Applied only when kind == "reply", the type is the command's,
+        causationid == data.command_id and that command_id is an awaiting row
+        of this sidecar. Anything else (another client's reply, a wrong kind,
+        a causation mismatch) is ignored with no state change."""
+        if not isinstance(envelope, dict):
+            return False
+        data = envelope.get("data")
+        if (
+            envelope.get("kind") != "reply"
+            or envelope.get("type") != COMMAND_TYPE
+            or not isinstance(data, dict)
+        ):
+            return False
+        command_id = data.get("command_id")
+        if not isinstance(command_id, str) or envelope.get("causationid") != command_id:
+            return False
+        state = data.get("state")
+        if not isinstance(state, str):
+            return False
+        ids = data.get("event_ids")
+        fact_id = ids[0] if isinstance(ids, list) and ids and isinstance(ids[0], str) else None
+        error = data.get("error")
+        code = error.get("code") if isinstance(error, dict) and isinstance(error.get("code"), str) else None
+        return self.state.apply_reply(command_id, state, fact_id, code)
+
+    def record_published_command(self, envelope: Any) -> int:
+        """Core feed (a): every NON-sidecar artifact.create command's file digests."""
+        if not isinstance(envelope, dict) or envelope.get("kind") != "command" \
+                or envelope.get("type") != COMMAND_TYPE:
+            return 0
+        data = envelope.get("data")
+        origin = data.get("origin") if isinstance(data, dict) else None
+        if not isinstance(origin, dict) or origin.get("tool") == TOOL_NAME:
+            return 0
+        artifact = data.get("artifact")
+        return self._record_file_shas(artifact, "command")
+
+    def record_published_fact(self, envelope: Any) -> int:
+        """Durable feed (b): every NON-sidecar project.artifact.published fact."""
+        if not isinstance(envelope, dict) or envelope.get("type") != PUBLISHED_FACT_TYPE:
+            return 0
+        data = envelope.get("data")
+        origin = data.get("origin") if isinstance(data, dict) else None
+        if not isinstance(origin, dict) or origin.get("tool") == TOOL_NAME:
+            return 0
+        return self._record_file_shas(data.get("artifact"), "fact")
+
+    def _record_file_shas(self, artifact: Any, source: str) -> int:
+        files = artifact.get("files") if isinstance(artifact, dict) else None
+        if not isinstance(files, list):
+            return 0
+        shas = [f.get("sha256") for f in files if isinstance(f, dict)]
+        return self.state.record_publish_shas(shas, source)
 
     # -- held-capture resolution ---------------------------------------------
 
@@ -1299,6 +1663,116 @@ class Sidecar:
         # as `duplicate` and closes it then.
         self.state.resolve_hold(str(record["hold_id"]), slug, via="hold-reevaluate")
         return ("enqueued" if d.kind == "enqueued" else "duplicate"), d.detail, slug, logical_path
+
+
+def _sanitise_machine(raw: str) -> str:
+    raw = (raw or "").split(".")[0] or "unknown"
+    raw = re.sub(r"[^A-Za-z0-9._-]", "-", raw).lstrip("-._") or "unknown"
+    return raw[:63]
+
+
+def _machine_name() -> str:
+    return _sanitise_machine(socket.gethostname())
+
+
+def _rfc3339_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+_UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+_ABS_PATH_RE = re.compile(r"(?<![\w.])/(?:home|Users|root|tmp|var|etc|opt|srv|mnt)/")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _is_uuid(value: Any) -> bool:
+    return isinstance(value, str) and _UUID_RE.fullmatch(value) is not None
+
+
+def _command_size(command: dict[str, Any]) -> int:
+    """Serialized size exactly as the contract measures it (AD-8)."""
+    return len(json.dumps(command, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def _primary_sha(command: dict[str, Any]) -> str | None:
+    """sha256 of the command's primary (entry) file."""
+    try:
+        artifact = command["data"]["artifact"]
+        for item in artifact["files"]:
+            if item["path"] == artifact["entry"]:
+                return str(item["sha256"])
+    except (KeyError, TypeError):
+        pass
+    return None
+
+
+_NAME_SUFFIX_LEN = 9  # "-" + artifact_id[:8]
+
+
+def _command_name(logical_path: str, artifact_id: str) -> str:
+    """Stable per (slug, logical_path): sanitised path (tail kept) + '-' + id[:8].
+
+    Matches [a-z0-9][a-z0-9._-]* and at most 200 characters, so a new
+    revision of the same file supersedes the same minio-private location."""
+    text = re.sub(r"[^a-z0-9._-]+", "-", (logical_path or "").lower())
+    text = text[-(200 - _NAME_SUFFIX_LEN):].lstrip("._-")
+    return f"{text or 'capture'}-{artifact_id[:8]}"
+
+
+def _safe_segment(title: str) -> str:
+    """A capture title as one safe path segment ('' when nothing is left)."""
+    text = _CONTROL_RE.sub("-", str(title or "")).replace("/", "-").replace("\\", "-").strip()
+    # A leading dot would make the entry a hidden file the service skips.
+    text = text.lstrip(".").strip()
+    if text in ("", ".", ".."):
+        return ""
+    return text
+
+
+def _command_files(
+    capture: Any, candidate: Candidate
+) -> tuple[list[dict[str, Any]], str]:
+    """(files[], primary path). The primary file is the capture; a distinct
+    render twin is a second file with its own extension."""
+    ext = MEDIA_TYPE_EXTENSIONS.get(capture.media_type, "")
+    primary = _safe_segment(capture.title) or f"capture{ext}"
+    if len(primary) > 200:
+        stem_ext = os.path.splitext(primary)[1]
+        stem_ext = stem_ext if len(stem_ext) <= 16 else ""
+        primary = primary[: 200 - len(stem_ext)] + stem_ext
+    files = [_command_file(primary, capture.media_type, capture.data)]
+    twin = capture.render
+    if twin is not None and twin.data != capture.data and len(twin.data) <= MAX_CAPTURE_BYTES:
+        stem = os.path.splitext(primary)[0] or primary
+        twin_ext = MEDIA_TYPE_EXTENSIONS.get(twin.media_type, "")
+        twin_path = f"{stem}{twin_ext}"
+        if twin_path == primary or not twin_ext:
+            twin_path = f"{stem}.render{twin_ext}"
+        files.append(_command_file(twin_path, twin.media_type, twin.data))
+    return files, primary
+
+
+def _command_file(path: str, media_type: str, data: bytes) -> dict[str, Any]:
+    try:
+        inline = {"encoding": "utf8", "data": data.decode("utf-8")}
+    except UnicodeDecodeError:
+        inline = {"encoding": "base64", "data": base64.b64encode(data).decode("ascii")}
+    return {
+        "path": path,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+        "media_type": media_type,
+        "inline": inline,
+    }
+
+
+def _command_title(title: str, primary_path: str) -> str:
+    """Page/file title: bounded, no control characters, never a workstation path."""
+    text = _CONTROL_RE.sub(" ", str(title or "")).strip()[:300].strip()
+    if not text or _ABS_PATH_RE.search(text):
+        return primary_path[:300]
+    return text
 
 
 def _source_is_older(source_time: str, head_time: str) -> bool:

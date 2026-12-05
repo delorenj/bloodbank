@@ -3,6 +3,9 @@
 
 *** THIS IS A TEST, CLEARLY LABELED SYNTHETIC. ***
 
+*** RETIRED BY STORY 5.2: it waits for the sidecar to emit bloodbank.project.artifact.created, which the
+*** sidecar no longer does (it sends artifact.create commands). Use ops/live/artifact-sidecar-command-proof.py.
+
 It does NOT prove anything about real agent traffic: it fabricates a
 producer-shaped bloodbank.agent.tool.completed envelope (same wire shape the
 agent-hooks publishers emit, validated by the canonical assert_contract
@@ -207,6 +210,10 @@ def sidecar_status(state_dir: Path) -> dict:
 
 
 def main() -> int:
+    raise SystemExit(
+        "artifact-live-probe.py is retired by story 5.2 (the sidecar no longer emits "
+        "artifact.created); use ops/live/artifact-sidecar-command-proof.py"
+    )
     parser = argparse.ArgumentParser(description=(__doc__ or "artifact live probe").splitlines()[0])
     parser.add_argument("--project", default="bb")
     parser.add_argument("--skip-projector", action="store_true")

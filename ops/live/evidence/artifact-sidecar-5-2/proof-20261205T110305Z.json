@@ -1,0 +1,231 @@
+{
+  "started": "2026-12-05T11:00:18.488808+00:00",
+  "steps": {
+    "main": {
+      "sha256": "ea6cfdfb763f1789b6ab9cbf97711866c0e06678af3134655490f6e961aff63e",
+      "artifact_id": "ca7d9dc95bc859d78eab4b60446d62c3",
+      "revision": 1,
+      "source_event_id": "c9bfa019-5d84-46bd-8e31-aabc771ca362",
+      "project": "bb",
+      "command_id": "684aec80-87e2-4c05-9048-ce6053e17278",
+      "reply_state": "published",
+      "fact_id": "29615f39-ea99-55df-a4b1-714f005ea3ed",
+      "projected": true
+    },
+    "X": {
+      "sha256": "d3bbd3f98a1ec9583ecfa005b06cff4e5ffe73bfc14442dd329387b6097c85d9",
+      "artifact_id": "385b260060b25b089c6dc8d27f50c615",
+      "revision": 1,
+      "source_event_id": "ec42210e-a904-46d0-a310-49df606671ef",
+      "project": "bb",
+      "command_id": "9b09b2f9-6951-4ae9-88c4-92c32dc8ad57",
+      "reply_state": "deduped"
+    }
+  },
+  "dedupe_publish_seconds": 0.1,
+  "parity": {
+    "sidecar": {
+      "status": "ok",
+      "missing": 26
+    },
+    "vault": {
+      "status": "ok",
+      "missing": 0
+    }
+  },
+  "finished": "2026-12-05T11:03:05.150655+00:00",
+  "checks": [
+    {
+      "name": "the probe file exists",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "unit bloodbank-artifact-sidecar is active",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "unit bloodbank-artifact-service is active",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "unit bloodbank-artifact-vault-projector is active",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the dedupe probe file exists",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "X: publish.py published the second probe",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "name": "mainA: the sidecar captured the probe (artifacts row, same sha256)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainA: an outbox row exists for (artifact_id, revision)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainB: type bloodbank.project.artifact.create, kind command, cmd subject",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainB: origin.tool artifact-sidecar, audience private",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainB: causationid is the source agent event id",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainB: command_id == envelope id (the Nats-Msg-Id)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainB: the entry file's sha256 is the probe's",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainB: no absolute path in the command data",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainC: the outbox row ends terminal (published|duplicate|superseded)",
+      "ok": true,
+      "detail": "published"
+    },
+    {
+      "name": "mainC: the service ledger has the command, final, same state",
+      "ok": true,
+      "detail": "published"
+    },
+    {
+      "name": "mainD: the fact is project.artifact.published on host minio-private",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainD: the fact carries no entry_url, url_date or share_token_sha256",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainD: origin.tool artifact-sidecar, causationid == command_id",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainD: the reply named this fact",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainD: Candystore archived the fact",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainV: the vault projector projected the fact",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mainV: the vault path exists",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "XA: the sidecar captured the probe (artifacts row, same sha256)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "XA: an outbox row exists for (artifact_id, revision)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "XB: type bloodbank.project.artifact.create, kind command, cmd subject",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "XB: origin.tool artifact-sidecar, audience private",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "XB: causationid is the source agent event id",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "XB: command_id == envelope id (the Nats-Msg-Id)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "XB: the entry file's sha256 is the probe's",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "XB: no absolute path in the command data",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "XX: the row ends `deduped`",
+      "ok": true,
+      "detail": "deduped"
+    },
+    {
+      "name": "XX: no command was ever sent (published_at empty)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "XX: the service ledger never saw the sidecar's command",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "P: the sidecar leg evaluated (not an error)",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "P: the sidecar leg lists no miss for this proof's command or fact",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "P: the vault leg evaluated (not an error)",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "P: the vault leg lists no miss for this proof's command or fact",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "passed": 38,
+  "failed": 0
+}

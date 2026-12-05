@@ -3,19 +3,36 @@
 Consumes bloodbank.evt.agent.tool.completed and
 bloodbank.conversation.turn.completed from BLOODBANK_EVENTS with an
 explicit-ack durable consumer (plus bloodbank.evt.project.activity.recorded
-on a second durable, <durable>-activity),  captures qualifying artifact bytes into the
-content-addressed store, resolves the project through the canonical pjangler
-registry, validates and enqueues bloodbank.project.artifact.created events,
-and publishes them from the durable outbox through the REAL awaited
-JetStream transport (Nats-Msg-Id = stable event id, so server-side dedupe
-collapses replays).
+on a second durable, <durable>-activity), captures qualifying artifact bytes
+into the content-addressed store, resolves the project through the canonical
+pjangler registry, validates and enqueues bloodbank.project.artifact.create
+COMMANDS (audience private, origin.tool artifact-sidecar, causationid = the
+source agent event id), and sends them from the durable outbox through the
+REAL awaited JetStream transport (Nats-Msg-Id = the stable command_id, so
+server-side dedupe collapses resends). It never emits
+bloodbank.project.artifact.created.
+
+The terminal reply arrives on a CORE-NATS subscription to
+bloodbank.rpy.project.artifact.create (never a durable: replies live in the
+workqueue stream BLOODBANK_COMMANDS, where a durable would own and delete
+every client's replies). A row is "awaiting" until a terminal reply lands; a
+resend is the status query (the service answers a resend of a final
+command_id from its ledger). After bounded resends an awaiting row is an
+exhausted hold: nonzero --status, re-armed by --retry-outbox.
+
+Dedupe with publish.py: a capture's first send waits the dedupe window
+(ARTIFACT_SIDECAR_PUBLISH_DEDUPE_S) so the agent's own publish can run first.
+Two feeds record the digests of every non-sidecar publish: a core
+subscription to bloodbank.cmd.project.artifact.create, and a third durable
+(<durable>-published, DeliverPolicy.NEW) on
+bloodbank.evt.project.artifact.published. A capture whose bytes are already
+there becomes `deduped` and is not sent.
 
 Ack contract (durable-outbox-after-commit): the source message is acked only
 once its capture is durably enqueued, held, duplicate, or terminally
-unqualified — the outbox, not the ack, owns publication. Publication retries
-on the idle timer (not only on the next incoming event) with exponential
-backoff and bounded attempts; exhausted rows stay visible in --status
-(nonzero exit) until an operator re-arms them with --retry-outbox.
+unqualified — the outbox, not the ack, owns the send. Resends run on the idle
+timer (not only on the next incoming event) with exponential backoff and
+bounded attempts.
 
 Delivery policy: a NEW durable is created with DeliverPolicy.NEW (no
 seven-day vault dump); backfill over retained history is the explicit
@@ -25,11 +42,11 @@ BY_START_TIME). Both apply ONLY when the durable is first created.
 
 Usage:
   python3 main.py                 # run the consumer loop
-  python3 main.py --status        # state/outbox/holds snapshot (nonzero when exhausted/unresolved)
+  python3 main.py --status        # state/outbox/holds snapshot (nonzero when exhausted, rejected or unresolved)
   python3 main.py --hold-show     # list held captures awaiting attribution
   python3 main.py --hold-resolve <hold_id> <project-slug>
   python3 main.py --hold-publish <hold_id>  # enqueue an operator-resolved hold
-  python3 main.py --retry-outbox  # re-arm exhausted outbox rows
+  python3 main.py --retry-outbox  # re-arm exhausted (no terminal reply) command rows
   python3 main.py --hold-reevaluate [--dry-run|--apply] [--limit N] [--basis B[,B]]
   python3 main.py --hold-dismiss-replies [--dry-run|--apply]
                                   # replay unresolved holds through the CURRENT
@@ -62,6 +79,16 @@ Environment:
                                 deliberately). An unparseable value aborts
                                 startup rather than silently falling back.
   ARTIFACT_SIDECAR_OUTBOX_RETRY_S idle-timer outbox retry period, default 5
+  ARTIFACT_SIDECAR_PUBLISH_DEDUPE_S  how long a capture waits for the agent's own
+                                publish.py before its first send, default 300
+  ARTIFACT_SIDECAR_REPLY_WAIT_S  wait for the terminal reply after a send
+                                before the resend, default 150 (longer than
+                                the 120 s JetStream duplicate window)
+  ARTIFACT_SIDECAR_PUBLISHED_DURABLE  default <durable>-published; "" disables the
+                                published-fact dedupe feed (the core command
+                                feed stays)
+  ARTIFACT_SIDECAR_MACHINE      origin.machine of the commands (default: the
+                                sanitised short hostname)
   ARTIFACT_SIDECAR_CAPTURE_ROOTS ':'-separated ABSOLUTE roots under which an
                                 explicitly delivered local file (MEDIA:/path
                                 token in a producer-delivered reply, or a
@@ -72,8 +99,7 @@ Environment:
                                 the denylist: .hermes, .git, config/, …) is
                                 refused, never silently captured.
 
-NOT activated anywhere: no compose service, no systemd unit is installed by
-this file. See ops/systemd/ for the deployment templates the parent reviews.
+Deployment unit and the loop-clone bridge recipe: ops/systemd/artifact-sidecar/.
 """
 from __future__ import annotations
 
@@ -101,7 +127,14 @@ from nats.aio.msg import Msg
 
 import artifact_lib
 import discovery
-from artifact_lib import ProjectRegistry, RegistryError, ensure_store_root
+from artifact_lib import (
+    COMMAND_SUBJECT,
+    PUBLISHED_FACT_SUBJECT,
+    REPLY_SUBJECT,
+    ProjectRegistry,
+    RegistryError,
+    ensure_store_root,
+)
 from sidecar import Disposition, Sidecar, SidecarState
 
 logging.basicConfig(
@@ -120,6 +153,9 @@ SOURCE_SUBJECTS = (
 # the new subject (the cursor is already past it) and risks the proven
 # consumer; a separate durable leaves it untouched.
 ACTIVITY_SUBJECTS = ("bloodbank.evt.project.activity.recorded",)
+# The dedupe feed of publish.py facts rides a THIRD durable (own filter, always
+# DeliverPolicy.NEW: only a fact inside the dedupe window matters).
+PUBLISHED_SUBJECTS = (PUBLISHED_FACT_SUBJECT,)
 
 # Disposition kinds that are durable terminal states for the source message:
 # the capture is committed to the store and its outcome is durably recorded
@@ -172,8 +208,12 @@ def build_consumer_config(
         durable_name=durable,
         description=(
             "Project artifact discovery sidecar ("
-            + ("activity report" if subjects == ACTIVITY_SUBJECTS else "tool/turn")
-            + " source events)"
+            + (
+                "published-fact dedupe feed" if subjects == PUBLISHED_SUBJECTS
+                else "activity report source events" if subjects == ACTIVITY_SUBJECTS
+                else "tool/turn source events"
+            )
+            + ")"
         ),
         deliver_policy=policy,
         ack_policy=AckPolicy.EXPLICIT,
@@ -212,7 +252,12 @@ def build_sidecar() -> tuple[Sidecar, SidecarState, Path]:
     state = SidecarState(state_dir / "state.sqlite3")
     registry = load_registry()
     return (
-        Sidecar(state=state, store_root=store_root, registry=registry),
+        Sidecar(
+            state=state, store_root=store_root, registry=registry,
+            publish_dedupe_s=float(_env("ARTIFACT_SIDECAR_PUBLISH_DEDUPE_S", "300")),
+            reply_wait_s=float(_env("ARTIFACT_SIDECAR_REPLY_WAIT_S", "150")),
+            machine=_env("ARTIFACT_SIDECAR_MACHINE", "") or None,
+        ),
         state,
         store_root,
     )
@@ -225,6 +270,9 @@ class Runtime:
         self._js: Any = None
         self._sub: Any = None
         self._activity_sub: Any = None
+        self._published_sub: Any = None
+        self._reply_sub: Any = None
+        self._command_sub: Any = None
         self._stop = asyncio.Event()
         # Two consumers share one outbox: drains are serialized so a row is
         # never published twice concurrently (single-threaded flag, no Lock).
@@ -284,6 +332,7 @@ class Runtime:
         activity_durable: str | None = None,
         activity_backfill: bool = False,
         activity_backfill_since: datetime | None = None,
+        published_durable: str | None = None,
     ) -> None:
         self._nc = await nats.connect(
             nats_url,
@@ -293,6 +342,11 @@ class Runtime:
             reconnect_time_wait=2,
         )
         self._js = self._nc.jetstream()
+        # Core subscriptions open BEFORE the first send (the startup drain runs
+        # after connect returns): a reply to a command sent a moment later must
+        # not be missed. Core, never a durable: see the module docstring.
+        self._reply_sub = await self._nc.subscribe(REPLY_SUBJECT, cb=self._on_reply)
+        self._command_sub = await self._nc.subscribe(COMMAND_SUBJECT, cb=self._on_command)
         self._sub = await self._bind(
             durable, SOURCE_SUBJECTS, backfill=backfill, backfill_since=backfill_since
         )
@@ -303,6 +357,41 @@ class Runtime:
                 backfill=activity_backfill,
                 backfill_since=activity_backfill_since,
             )
+        if published_durable:
+            self._published_sub = await self._bind(
+                published_durable,
+                PUBLISHED_SUBJECTS,
+                backfill=False,
+                backfill_since=None,
+            )
+
+    @staticmethod
+    def _decode(msg: Any) -> Any:
+        try:
+            return json.loads(msg.data.decode("utf-8"))
+        except Exception:  # noqa: BLE001 - malformed messages are ignored
+            return None
+
+    async def _on_reply(self, msg: Msg) -> None:
+        """Core callback: a reply to some artifact.create command."""
+        try:
+            envelope = self._decode(msg)
+            if self.sidecar.handle_reply(envelope):
+                data = envelope.get("data") or {}
+                log.info(
+                    "reply applied command=%s state=%s",
+                    data.get("command_id"), data.get("state"),
+                )
+        except Exception:  # noqa: BLE001 - a reply must never kill the subscription
+            log.exception("reply handling failed")
+
+    async def _on_command(self, msg: Msg) -> None:
+        """Core callback: another client's artifact.create command (publish.py
+        dedupe feed a). The sidecar's own commands are ignored by origin.tool."""
+        try:
+            self.sidecar.record_published_command(self._decode(msg))
+        except Exception:  # noqa: BLE001
+            log.exception("command feed handling failed")
 
     async def aclose(self) -> None:
         """Close the transport cleanly (SIGTERM path and tests)."""
@@ -313,21 +402,23 @@ class Runtime:
             finally:
                 await nc.close()
 
-    async def _publish(self, envelope: dict[str, Any]) -> None:
-        """Publish through the real awaited JetStream transport.
+    async def _send(self, envelope: dict[str, Any], headers: dict[str, str]) -> None:
+        """Send through the real awaited JetStream transport.
 
-        Nats-Msg-Id carries the STABLE event id: JetStream's server-side
-        dedupe window collapses outbox replays of the same event id instead
-        of producing duplicates after a crash.
+        Nats-Msg-Id carries the STABLE command_id: JetStream's server-side
+        dedupe window collapses resends of the same command instead of
+        producing duplicates. Bb-Resend marks every send after the first.
+        The bytes are serialized exactly as the 512 KiB size check measured
+        them (compact, ensure_ascii=False), so non-ASCII text never inflates
+        a command past the check.
         """
-        subject = envelope["subject"]
         ack = await self._js.publish(
-            subject,
-            json.dumps(envelope).encode("utf-8"),
+            envelope["subject"],
+            json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
             timeout=5,
-            headers={"Nats-Msg-Id": str(envelope["id"])},
+            headers=headers,
         )
-        log.debug("published %s -> seq %s", envelope["id"], getattr(ack, "seq", "?"))
+        log.debug("sent %s -> seq %s", envelope["id"], getattr(ack, "seq", "?"))
 
     async def _drain_outbox(self) -> int:
         """Serialized outbox drain (two consumers share one outbox).
@@ -352,29 +443,22 @@ class Runtime:
         return published
 
     async def _drain_outbox_once(self) -> int:
-        """Publish due outbox rows through JetStream; returns published count.
+        """Send due outbox rows through JetStream; returns the count sent.
 
-        Publication errors are recorded on the row (bounded attempts,
-        exponential backoff) and never mark anything published — a row is
-        'published' only when the transport accepted it.
+        A transport error is recorded on the row (bounded attempts,
+        exponential backoff). A PubAck is NOT a terminal state: the row
+        awaits the service's reply (see Sidecar.drain_outbox_async).
         """
-        published = 0
-        for row in self.sidecar.state.due():
-            envelope = json.loads(row["envelope_json"])
-            try:
-                await self._publish(envelope)
-            except Exception as exc:  # noqa: BLE001
-                self.sidecar.state.record_attempt(
-                    row["outbox_id"], f"{type(exc).__name__}: {exc}"
-                )
-                log.warning(
-                    "outbox publish failed event=%s attempts=%s",
-                    row["event_id"], row["attempts"] + 1,
-                )
-                continue
-            self.sidecar.state._finish_publish(row)
-            published += 1
-        return published
+        results = await self.sidecar.drain_outbox_async(self._send)
+        sent = 0
+        for d in results:
+            if d.kind in ("sent", "published"):
+                sent += 1
+            elif d.kind == "deduped":
+                log.info("capture deduped against publish.py artifact=%s rev=%s", d.artifact_id, d.revision)
+            elif d.kind == "error":
+                log.warning("outbox send failed artifact=%s", d.artifact_id)
+        return sent
 
     async def _handle(self, msg: Msg) -> None:
         # Source validation: subject must be one we subscribed; the envelope
@@ -439,6 +523,15 @@ class Runtime:
                     log.warning("candidate error (retryable): %s; nak", d.detail)
         await msg.nak(delay=5)
 
+    async def _handle_fact(self, msg: Msg) -> None:
+        """Published-fact durable: record the digests of non-sidecar publishes.
+        Malformed or foreign messages are acked and ignored."""
+        try:
+            self.sidecar.record_published_fact(self._decode(msg))
+        except Exception:  # noqa: BLE001
+            log.exception("published-fact feed handling failed; acking")
+        await msg.ack()
+
     async def _refresh_registry(self) -> None:
         """Bounded registry re-fetch; keeps last-good on failure."""
         try:
@@ -457,10 +550,16 @@ class Runtime:
             loop.add_signal_handler(sig, self._stop.set)
         self._last_drain = time.monotonic()
         self._last_refresh = time.monotonic()
-        subs = [s for s in (self._sub, self._activity_sub) if s is not None]
-        await asyncio.gather(*(self._consume(sub) for sub in subs))
+        pairs = [
+            (self._sub, self._handle),
+            (self._activity_sub, self._handle),
+            (self._published_sub, self._handle_fact),
+        ]
+        await asyncio.gather(
+            *(self._consume(sub, handler) for sub, handler in pairs if sub is not None)
+        )
 
-    async def _consume(self, sub: Any) -> None:
+    async def _consume(self, sub: Any, handler: Any = None) -> None:
         """Fetch/handle loop for one durable; idle duties are shared."""
         retry_period = float(_env("ARTIFACT_SIDECAR_OUTBOX_RETRY_S", "5"))
         refresh_period = float(_env("ARTIFACT_SIDECAR_REGISTRY_REFRESH_S", "300"))
@@ -488,7 +587,7 @@ class Runtime:
                 continue
             self._last_drain = time.monotonic()
             for msg in msgs:
-                await self._handle(msg)
+                await (handler or self._handle)(msg)
 
 
 async def amain(args: argparse.Namespace) -> int:
@@ -498,26 +597,37 @@ async def amain(args: argparse.Namespace) -> int:
         if args.status:
             pending = state.pending()
             exhausted = state.exhausted()
+            rejected = state.rejected()
+            deduped = state.deduped()
+            awaiting = state.awaiting_commands()
             holds = state.holds()
+
+            def row_detail(r: dict[str, Any]) -> dict[str, Any]:
+                return {
+                    "command_id": r.get("command_id") or r["event_id"],
+                    "attempts": r["attempts"],
+                    "last_error": r["last_error"],
+                }
+
             print(json.dumps({
                 "store_root": str(store_root),
                 "artifacts": _artifact_summary(state),
+                "outbox": state.outbox_counts(),
                 "pending_outbox": len(pending),
-                "pending_detail": [
-                    {"event_id": r["event_id"], "attempts": r["attempts"], "last_error": r["last_error"]}
-                    for r in pending
-                ],
-                "exhausted_outbox": len(exhausted),
-                "exhausted_detail": [
-                    {"event_id": r["event_id"], "attempts": r["attempts"], "last_error": r["last_error"]}
-                    for r in exhausted
-                ],
+                "awaiting_commands": len(awaiting),
+                "awaiting_detail": [row_detail(r) for r in awaiting],
+                "exhausted": len(exhausted),
+                "exhausted_detail": [row_detail(r) for r in exhausted],
+                "rejected": len(rejected),
+                "rejected_detail": [row_detail(r) for r in rejected],
+                "deduped": len(deduped),
                 "unresolved_holds": len(holds),
             }, indent=2))
-            # Health signal: exhausted publication attempts and unresolved
-            # holds are operator-visible states; nonzero exit makes them
-            # impossible to miss in scripts and monitors.
-            return 1 if (exhausted or holds) else 0
+            # Health signal: a command with no terminal reply after its
+            # bounded resends (exhausted), a permanently rejected command and
+            # unresolved holds are operator-visible states; nonzero exit makes
+            # them impossible to miss in scripts and monitors.
+            return 1 if (exhausted or rejected or holds) else 0
         if args.hold_show:
             print(json.dumps(state.holds(include_resolved=args.all), indent=2))
             return 0
@@ -573,19 +683,23 @@ async def amain(args: argparse.Namespace) -> int:
             if activity_since_raw.strip()
             else backfill_since
         )
+        published_durable = _env("ARTIFACT_SIDECAR_PUBLISHED_DURABLE", f"{durable}-published")
         runtime = Runtime(sidecar)
         log.info(
-            "connecting %s durable=%s subjects=%s activity_durable=%s",
+            "connecting %s durable=%s subjects=%s activity_durable=%s published_durable=%s",
             nats_url, durable, SOURCE_SUBJECTS, activity_durable or "(disabled)",
+            published_durable or "(disabled)",
         )
         await runtime.connect(
             nats_url, durable, backfill=backfill, backfill_since=backfill_since,
             activity_durable=activity_durable or None,
             activity_backfill=activity_backfill,
             activity_backfill_since=activity_backfill_since,
+            published_durable=published_durable or None,
         )
-        # Crash catch-up: publish anything the outbox still holds through the
-        # REAL transport (awaited JetStream publish, Nats-Msg-Id dedupe).
+        # Crash catch-up: send anything the outbox still holds through the
+        # REAL transport (awaited JetStream publish, Nats-Msg-Id dedupe). The
+        # reply subscription is already open.
         try:
             await runtime._drain_outbox()
         except Exception as exc:  # noqa: BLE001
@@ -615,7 +729,7 @@ _DOC_LINES = (__doc__ or "artifact-sidecar").splitlines()
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=_DOC_LINES[0])
-    parser.add_argument("--status", action="store_true", help="state/outbox/holds snapshot (nonzero on exhausted/unresolved)")
+    parser.add_argument("--status", action="store_true", help="state/outbox/holds snapshot (nonzero on exhausted/rejected/unresolved)")
     parser.add_argument("--hold-show", action="store_true", help="list held captures")
     parser.add_argument("--all", action="store_true", help="include resolved holds")
     parser.add_argument("--hold-resolve", nargs=2, metavar=("HOLD_ID", "SLUG"))
@@ -634,7 +748,7 @@ def main() -> int:
     parser.add_argument("--basis", default=None, metavar="BASIS[,BASIS]",
                         help="with --hold-reevaluate: only holds of these detection bases "
                              "(agent_tool_write, conversation_reply_delivered, conversation_reply_mermaid)")
-    parser.add_argument("--retry-outbox", action="store_true", help="re-arm exhausted outbox rows")
+    parser.add_argument("--retry-outbox", action="store_true", help="re-arm exhausted command rows (no terminal reply)")
     args = parser.parse_args()
     try:
         return asyncio.run(amain(args))
