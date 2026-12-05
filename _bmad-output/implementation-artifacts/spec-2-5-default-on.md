@@ -2,7 +2,7 @@
 title: 'Story 2.5: Default on'
 type: 'feature'
 created: '2026-12-04'
-status: 'awaiting-operator'
+status: done
 baseline_revision: 'ccf1ed187243827bf502df6c5417f79e61a89c8a'
 review_loop_iteration: 0
 followup_review_recommended: true
@@ -174,3 +174,12 @@ Per-tool default: `video.py` will reuse `bus.via_service`, and its flip is epic 
 - The soak gate stays blocked by f300247b until an owner resolves it.
 - If this landing's redeploy fails, the bridge carries into the next epic run.
 - The first real `--apply` happens at landing and is unproven live; it was proven only as a dry run and in unit tests.
+
+## Operator Confirmation
+
+Confirmed 2026-12-05: the external actions this story owed were carried out.
+
+- Bring carries-macbook-air online on the tailnet (it was offline at 2026-12-04, last seen 40m before the final check) so big-chungus can `ssh mac`.
+- From big-chungus run `python3 ~/code/33GOD/bloodbank/ops/live/artifact-service-default-on-proof.py --ssh mac` and confirm every check is ok: the Mac skillex checkout is fast-forwarded to the local all-skills HEAD and its receipt shows `state: published` (then `duplicate` on rerun).
+
+_Appended by the bmad-loop orchestrator (`bmad-loop confirm`, #335): a human confirmed these external actions out of band, and the story was advanced from `awaiting-operator` to `done`._
