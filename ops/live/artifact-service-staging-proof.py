@@ -8,7 +8,11 @@ reply whose ``causationid`` equals the command_id and expects ``published``, the
 anonymously and compares their sha256 to the local bytes.
 
 ``--negatives`` adds a command whose ref names a blob that was never staged: expect ``failed``,
-``staged_blob_missing``, ``retryable: true`` and nothing published under that name.
+``staged_blob_missing``, ``retryable: true`` and nothing published under that name. It then cleans up
+after itself: a ``failed`` row is never final (AD-7), and the parity ``command`` leg counts a non-final
+row as a miss for ever, so the proof stages the ghost blob and resends the SAME command_id (after the
+stream's 120 s dedupe window, as a client resend would) and expects ``published``. That is also the
+live proof that a resend after re-staging re-runs. The proof is therefore safe to rerun.
 
 The unit must be running real storage with the story 2.1 code (the loop-clone drop-in documented
 in ops/systemd/artifact-service/bloodbank-artifact-service.service, or the shared checkout after
@@ -28,6 +32,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -38,6 +43,7 @@ import nats
 
 HERE = Path(__file__).resolve().parent
 BUCKET = "artifact-staging"
+DEDUPE_WINDOW_S = 120  # BLOODBANK_COMMANDS duplicate_window: the same Nats-Msg-Id inside it is dropped
 PUBLIC = "https://s3.delo.sh"
 
 # The bus probe already owns emit(), the manifest helper and the reply constants: reuse, not copy.
@@ -107,8 +113,8 @@ def command_data(name: str, nonce: str, blob: bytes, *, blob_ref: bool = True) -
     return data, page
 
 
-async def send_and_wait(nc, data: dict, args: argparse.Namespace) -> dict | None:
-    command_id = str(uuid.uuid4())
+async def send_and_wait(nc, data: dict, args: argparse.Namespace, command_id: str | None = None) -> dict | None:
+    command_id = command_id or str(uuid.uuid4())
     replies: asyncio.Queue = asyncio.Queue()
 
     async def on_reply(msg) -> None:
@@ -175,7 +181,8 @@ async def run(args: argparse.Namespace) -> int:
             ghost = os.urandom(4096)  # never staged
             ghost_name = f"{args.name}-missing-{uuid.uuid4().hex[:8]}"
             gdata, _ = command_data(ghost_name, uuid.uuid4().hex, ghost)
-            greply = await send_and_wait(nc, gdata, args)
+            ghost_command_id = str(uuid.uuid4())
+            greply = await send_and_wait(nc, gdata, args, ghost_command_id)
             check("missing-ref reply arrived", greply is not None)
             if greply is not None:
                 gstate = greply["data"]["state"]
@@ -188,6 +195,19 @@ async def run(args: argparse.Namespace) -> int:
                 ghost_url = f"{PUBLIC}/projects/bloodbank/{gdata['artifact']['url_date']}/{ghost_name}/index.html"
                 status, _ = anonymous_get(ghost_url)
                 check("nothing published for the missing-ref command", status in (403, 404))
+                # Clean up: the failed row is not final. Stage the blob, wait out the dedupe window and
+                # resend the same command_id so the row ends final (parity `command` leg stays at 0).
+                stage(args.alias, ghost)
+                print(f"  waiting {DEDUPE_WINDOW_S + 5}s so the resend is outside the stream dedupe window")
+                time.sleep(DEDUPE_WINDOW_S + 5)
+                rreply = await send_and_wait(nc, gdata, args, ghost_command_id)
+                check("resend after re-staging arrived", rreply is not None)
+                if rreply is not None:
+                    print(f"resend state    {rreply['data']['state']}")
+                    check("the resend of the ghost command is published (the row is final)",
+                          rreply["data"]["state"] == "published")
+                    status, _ = anonymous_get(ghost_url)
+                    check("the re-staged ghost is served", status == 200)
     finally:
         await nc.close()
     return 0 if all(ok for _, ok in checks) else 1

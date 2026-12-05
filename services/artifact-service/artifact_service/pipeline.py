@@ -383,7 +383,7 @@ class Pipeline:
                 )
 
             if head is not None and (
-                self._is_late_resend(delivery, view, head) or self._is_out_of_order(delivery, head)
+                self._is_late_resend(delivery, view, head) or self._is_out_of_order(delivery, view, head)
             ):
                 reply = contract.build_reply(
                     **self._reply_ids(view),
@@ -458,13 +458,20 @@ class Pipeline:
         seq = getattr(delivery, "stream_seq", None)
         return seq if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0 else None
 
-    def _is_out_of_order(self, delivery: Delivery, head: dict) -> bool:
+    def _is_out_of_order(self, delivery: Delivery, view: CommandView, head: dict) -> bool:
         """AD-12: commands for one location apply in stream-sequence order. A delivery whose
         sequence is below the one already applied (an old redelivery, or a worker that lost the
-        race for the location lock) must not overwrite the newer bytes."""
+        race for the location lock) must not overwrite newer bytes.
+
+        "Newer" is the producer's intent, not the sequence alone: a delivery that is later than the
+        location's watermark (``requested_at`` strictly newer) is never overwritten by something
+        older, so it applies even when a late ``Bb-Resend`` (a high sequence, an old intent) was
+        answered first and moved ``head_seq`` past it. A tie on the clock falls back to the sequence."""
         seq = self._stream_seq(delivery)
         applied = head.get("head_seq")
-        return seq is not None and applied is not None and seq < int(applied)
+        if seq is None or applied is None or seq >= int(applied):
+            return False
+        return view.requested_at <= contract.parse_time(head["watermark"])
 
     def _head_is_served(self, delivery: Delivery, view: CommandView) -> bool:
         """The ledger says the head matches; confirm the storage still serves those bytes before

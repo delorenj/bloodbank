@@ -1,0 +1,5 @@
+{
+  "command_ledger": {
+    "f300247b-f1ea-47ea-a0ef-e668b51c3b9b": "2.1 staging proof ghost-ref negative: a retryable failed/staged_blob_missing row whose random blob was never kept, so no resend can ever succeed. The proof now restages and resends its ghost, so this is the only such row; 2026-12-04, epic 2 gate."
+  }
+}

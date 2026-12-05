@@ -442,8 +442,8 @@ Segment 4 of `type` MUST be one of:
 | `target`           | `watch`                  | One watched target (a person or organisation the operator keeps watch on): `detected` (an inbound message of any provider was matched to it) and `routed` (the sink filed or updated a ticket, only notified, skipped a duplicate, or failed). `data.watch_id` is the target's slug; `ordering_key = watch:<watch_id>`. |
 | `implementation`   | `game`                   | Candidate: `started` once per canonical new-game implementation, not per retry, reservation or revision. |
 | `pack`             | `game`                   | Candidate: `released`, one exact immutable pack/version/hash actually playable on verified channels, not upload/registration/deploy. |
-|| `app_launch`     | `project`                | Candidate: `recorded`, first actual native app startup per persisted installation + native bundle/version/final iOS build (§11.5). ||
-|| `device`         | `project`                | Device enrollment and management: enrollment commands and lifecycle facts. ||
+| `app_launch`     | `project`                | Candidate: `recorded`, first actual native app startup per persisted installation + native bundle/version/final iOS build (§11.5). |
+| `device`         | `project`                | Device enrollment and management: enrollment commands and lifecycle facts. |
 | `concept_pool`     | `game`                   | Candidate: `breached` projects an existing complete low-water episode; never a competing threshold evaluator. |
 | `item`             | `game`                   | Candidate: `created` once per new ready Thing landed in content main; registry status remains explicit and separate. |
 

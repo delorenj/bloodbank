@@ -11,6 +11,9 @@ bloodbank unit, not for one service:
     before it lands) loses that drop-in once the clone's subtree is in the shared checkout (the clone
     HEAD is an ancestor of the shared HEAD, or the subtree tree hashes are equal), and is restarted if it
     was active. A bridge whose subtree has not landed is kept, with the reason printed;
+  * "tracked code" is the WorkingDirectory plus the sibling trees the unit imports at run time (`WATCH`
+    below: artifact-service loads its wire contract from services/agent-hooks/core and the schemas), so a
+    landing that touches only a dependency restarts it too, and a half-edited dependency holds it as `dirty`;
   * a unit whose subtree in the shared checkout has tracked, uncommitted modifications (another agent's
     work in progress, an autostash) or whose checkout is mid-rebase is left alone (`dirty`): neither a
     restart nor a bridge retire runs onto half-edited code, and that is not a failure;
@@ -36,6 +39,21 @@ from pathlib import Path
 BRIDGE = "loop-clone.conf"
 DEFAULT_SHARED = "~/code/33GOD/bloodbank"
 DEFAULT_CLONE = "~/code/bloodbank-loop"
+
+# Code a unit loads from OUTSIDE its WorkingDirectory, as paths relative to the repo root (the shared
+# checkout, or the clone for a bridged unit). Add a row when a service imports a sibling tree. An absent
+# path is ignored, so a row is harmless on a checkout that predates it.
+# The artifact units import the wire contract: core.validate (services/agent-hooks/core) and the artifact
+# command/fact schemas it loads (project/, which $refs _common/).
+_CONTRACT = ("services/agent-hooks/core", "schemas/bloodbank/project", "schemas/_common")
+WATCH = {
+    # contract.py puts services/agent-hooks on sys.path and imports core.validate; the env file is read by
+    # ExecStart through `op run`.
+    "bloodbank-artifact-service.service": _CONTRACT + ("ops/systemd/artifact-service",),
+    # main.py / sidecar.py and the projector import core.validate and core.envelope the same way.
+    "bloodbank-artifact-sidecar.service": _CONTRACT,
+    "bloodbank-artifact-vault-projector.service": _CONTRACT,
+}
 
 
 def _under(path: str, root: str) -> bool:
@@ -129,20 +147,30 @@ class System:
                 workdir = str(Path(workdir).resolve())
             out.append({"name": name, "active": kv.get("ActiveState") == "active", "entered": entered,
                         "workdir": workdir, "dropins": kv.get("DropInPaths", "").split(),
-                        "newest": self.newest_tracked(workdir), "dirty": self.dirty(workdir)})
+                        "newest": self.newest_tracked(workdir, name), "dirty": self.dirty(workdir, name)})
         return out
 
-    def dirty(self, workdir: str) -> str | None:
-        """Why the shared checkout is not settled for the unit at `workdir`, or None. The shared checkout
-        is mid-rebase, or has tracked modifications under the unit's subtree (the same relative path,
-        whether the unit runs the shared checkout or the clone through a bridge)."""
-        if not workdir:
-            return None
+    def _root_of(self, workdir: str) -> str | None:
         for root in (self.shared, self.clone):
-            if root and _under(workdir, root):
-                sub = str(Path(workdir).relative_to(root))
-                break
-        else:
+            if root and workdir and _under(workdir, root):
+                return root
+        return None
+
+    def watched(self, workdir: str, name: str = "") -> list:
+        """The unit's code trees: its WorkingDirectory first, then the `WATCH` rows that exist, all
+        absolute and under the same repo root as the WorkingDirectory."""
+        root = self._root_of(workdir)
+        out = [workdir] if workdir else []
+        if root:
+            out += [str(Path(root) / rel) for rel in WATCH.get(name, ()) if (Path(root) / rel).exists()]
+        return out
+
+    def dirty(self, workdir: str, name: str = "") -> str | None:
+        """Why the shared checkout is not settled for the unit at `workdir`, or None. The shared checkout
+        is mid-rebase, or has tracked modifications under the unit's subtree or a watched dependency (the
+        same relative path, whether the unit runs the shared checkout or the clone through a bridge)."""
+        root = self._root_of(workdir)
+        if not workdir or root is None:
             return None
         for marker in ("rebase-merge", "rebase-apply"):
             r = self._run(["git", "-C", self.shared, "rev-parse", "--git-path", marker])
@@ -152,24 +180,29 @@ class System:
                     path = Path(self.shared) / path
                 if path.exists():
                     return f"the shared checkout is mid-rebase ({marker})"
-        st = self._run(["git", "-C", self.shared, "status", "--porcelain", "--untracked-files=no", "--", sub])
+        subs = [str(Path(w).relative_to(root)) for w in self.watched(workdir, name)]
+        st = self._run(["git", "-C", self.shared, "status", "--porcelain", "--untracked-files=no", "--", *subs])
         if st.returncode == 0 and st.stdout.strip():
-            return f"{len(st.stdout.splitlines())} tracked file(s) under {sub} modified in the shared checkout"
+            return f"{len(st.stdout.splitlines())} tracked file(s) under {', '.join(subs)} modified in the shared checkout"
         return None
 
-    def newest_tracked(self, workdir: str) -> float | None:
+    def newest_tracked(self, workdir: str, name: str = "") -> float | None:
+        """Newest mtime of a tracked file under the WorkingDirectory or a watched dependency."""
         if not workdir or not Path(workdir).is_dir():
             return None
-        listing = self._run(["git", "-C", workdir, "ls-files", "-z", "--", "."])
-        if listing.returncode != 0:
-            return None
         newest = None
-        for rel in filter(None, listing.stdout.split("\0")):
-            try:
-                m = (Path(workdir) / rel).stat().st_mtime
-            except OSError:
-                continue  # deleted in the working tree
-            newest = m if newest is None or m > newest else newest
+        for tree in self.watched(workdir, name):
+            listing = self._run(["git", "-C", tree, "ls-files", "-z", "--", "."]) if Path(tree).is_dir() else None
+            if listing is None or listing.returncode != 0:
+                if tree == workdir:
+                    return None
+                continue
+            for rel in filter(None, listing.stdout.split("\0")):
+                try:
+                    m = (Path(tree) / rel).stat().st_mtime
+                except OSError:
+                    continue  # deleted in the working tree
+                newest = m if newest is None or m > newest else newest
         return newest
 
     def landed(self, unit: dict) -> tuple:

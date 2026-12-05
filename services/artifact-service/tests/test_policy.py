@@ -301,3 +301,24 @@ def test_a_long_word_run_is_linted_in_linear_time():
     start = time.monotonic()
     assert ContentPolicy().check(view, [Material(items[0].file, data)]) is None
     assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize(
+    "link, hit",
+    [
+        ("https://api.hs.delo.sh/memory", "api.hs.delo.sh"),
+        ("https://minio.s3.delo.sh/", "minio.s3.delo.sh"),
+        ("https://a.b.c.delo.sh/x", "a.b.c.delo.sh"),
+        ("https://s3.delo.sh:9001/", "s3.delo.sh:9001"),
+    ],
+)
+def test_multi_label_internal_hosts_and_the_s3_port_are_refused(link, hit):
+    """DW-18 (epic 2 gate): the lint is the only enforcement on the default path, so a link to a
+    multi-label private host (the Hindsight API) must not leave in a share."""
+    refusal = check_share({"index.html": f"<a href='{link}'>x</a>"})
+    assert refusal is not None and refusal.code == "internal_link" and hit in refusal.message
+
+
+def test_the_public_hosts_still_pass_with_the_wider_host_pattern():
+    page = "https://s3.delo.sh/share/t/n/i.html https://v.delo.sh/t/n s3.delo.sh https://delo.sh"
+    assert check_share({"index.html": page}) is None

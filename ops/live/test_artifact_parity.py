@@ -270,6 +270,45 @@ class CommandLeg(unittest.TestCase):
         self.assertEqual(leg["misses"][0]["error_code"], "storage_unavailable")
         self.assertEqual((leg["pending_in_grace"], leg["detail"]["non_final"]), (1, 2))
 
+    def ack(self, doc):
+        path = self.tmp / "ack.json"
+        path.write_text(doc if isinstance(doc, str) else json.dumps(doc))
+        return path
+
+    def test_an_acknowledged_non_final_row_is_not_a_miss_but_is_reported(self):
+        ledger = [self.row(1, "failed", 0, 600), self.row(2, "failed", 0, 600)]
+        src = CommandSources(self.tmp, ledger=ledger)
+        path = self.ack({"command_ledger": {uid(1): "ghost blob, never kept"}})
+        leg = ap.leg_command(src, NOW, self.a(acknowledged=path))
+        self.assertEqual([m["id"] for m in leg["misses"]], [f"command-ledger:{uid(2)}"])  # only the other row
+        self.assertEqual(leg["detail"]["acknowledged_non_final"], {uid(1): "ghost blob, never kept"})
+        self.assertEqual(leg["detail"]["non_final"], 2)
+
+    def test_an_acknowledgment_hides_nothing_else_about_its_command(self):
+        """It excuses the non-final row only: a final row, an outbox row or a fact miss still count."""
+        ledger = [self.row(1, "published")]
+        outbox = [(uid(5001), uid(1), "{}", zts(30), None)]
+        src = CommandSources(self.tmp, ledger=ledger, outbox=outbox)
+        leg = ap.leg_command(src, NOW, self.a(acknowledged=self.ack({"command_ledger": {uid(1): "x"}})))
+        self.assertTrue(any(m["id"] == f"command-outbox:{uid(5001)}" for m in leg["misses"]))
+
+    def test_a_missing_acknowledgment_file_is_empty_and_a_malformed_one_is_an_error(self):
+        src = CommandSources(self.tmp, ledger=[self.row(1, "failed", 0, 600)])
+        leg = ap.leg_command(src, NOW, self.a(acknowledged=self.tmp / "nope.json"))
+        self.assertEqual(leg["missing"], 1)
+        for bad in ("{not json", json.dumps({"command_ledger": {uid(1): ""}}), json.dumps({"command_ledger": []}),
+                    json.dumps([])):
+            leg = ap.leg_command(src, NOW, self.a(acknowledged=self.ack(bad)))
+            self.assertEqual(leg["status"], "error", bad)
+            self.assertIn("acknowledgment file", leg["error"])
+
+    def test_the_tracked_acknowledgment_file_is_valid_and_every_entry_has_a_reason(self):
+        rows = ap.load_acknowledged(ap.ACKNOWLEDGED)
+        self.assertTrue(rows)
+        for command_id, reason in rows.items():
+            self.assertRegex(command_id, ap.UUID_RE)
+            self.assertGreater(len(reason), 20)
+
     def test_published_without_a_fact_is_a_miss(self):
         leg, _ = self.leg(ledger=[self.row(1), self.row(2, minutes_ago=5)],
                           outbox=[(uid(5001), uid(1), "{}", zts(600), zts(599)), (uid(5002), uid(2), "{}", zts(5), zts(4))])

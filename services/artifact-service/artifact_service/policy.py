@@ -46,7 +46,8 @@ KEY_MATERIAL = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 KEY_SCAN_LIMIT = 5_000_000
 # Links an outsider-facing page must not carry (identical to publish.py's legacy copy, parity-tested).
 INTERNAL_LINK = re.compile(
-    r"(s3\.delo\.sh/(?!share/)[\w.-]+|(?<![\w.-])(?!s3\.|v\.)[\w-]+\.delo\.sh|192\.168\.\d+\.\d+|"
+    r"(s3\.delo\.sh/(?!share/)[\w.-]+|s3\.delo\.sh:\d+|"
+    r"(?<![\w.-])(?!s3\.delo\.sh\b|v\.delo\.sh\b)(?:[\w-]+\.)+delo\.sh|192\.168\.\d+\.\d+|"
     r"\b10\.\d+\.\d+\.\d+\b|(?<![\w-])[\w-]+\.ts\.net|op://|localhost:\d+|127\.0\.0\.1)", re.I)
 SHARE_LINT_EXT = {".html", ".htm", ".js", ".mjs", ".css", ".json", ".md", ".txt", ".svg"}
 LINT_SIZE_LIMIT = 5_000_000  # a file over this is not linted (legacy parity: ``> 5_000_000`` skips)

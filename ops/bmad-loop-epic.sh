@@ -9,6 +9,9 @@ EPIC="${1:?epic number}"
 DST="${2:-$HOME/code/bloodbank-loop}"
 cd "$DST" || exit 2
 git pull -q --rebase origin main || { echo "pre-run pull failed"; exit 3; }
+# Retire a loop-clone bridge a previous landing missed BEFORE this run edits the clone: while the bridge is
+# installed the live artifact-service runs the clone's working tree. (By path, so it is read fresh.)
+"$DST/ops/bmad-loop-landed.sh" "$DST"
 bmad-loop validate --project . >/dev/null || { bmad-loop validate --project . | grep -E 'FAIL'; exit 4; }
 bmad-loop run --project . --epic "$EPIC"; rc=$?
 echo "bmad-loop exit $rc"
@@ -38,8 +41,7 @@ rm -f /tmp/bmad-loop-verify-cmds.$$
 
 # Always land it (solo shop: a red gate is fixed forward, never left on one disk).
 git push -q origin HEAD:main && echo "pushed $(git log --oneline -1)"
-git -C "$HOME/code/33GOD/bloodbank" pull -q --rebase --autostash || true
-# Every bloodbank systemd --user unit should run what just landed: restart stale active units and retire
-# the loop-clone bridge once the clone code is in the shared checkout (never starts a stopped unit).
-python3 "$HOME/code/33GOD/bloodbank/ops/systemd/redeploy-landed.py" --apply --clone "$DST" || true
+# Every bloodbank systemd --user unit should run what just landed. A separate script, started by path:
+# this file is replaced by the pull it performs, and bash keeps reading its old copy (epic 2 lesson).
+"$DST/ops/bmad-loop-landed.sh" "$DST"
 echo "EPIC $EPIC loop_rc=$rc verify_rc=$verify_rc"

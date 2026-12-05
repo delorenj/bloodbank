@@ -207,8 +207,8 @@ class Units(unittest.TestCase):
     def system(self, handler):
         sysm = rl.System(SHARED, CLONE)
         sysm._run = lambda cmd, cwd=None: handler(cmd)
-        sysm.newest_tracked = lambda workdir: 123.0
-        sysm.dirty = lambda workdir: None
+        sysm.newest_tracked = lambda workdir, name='': 123.0
+        sysm.dirty = lambda workdir, name='': None
         return sysm
 
     def test_parses_listing_and_show(self):
@@ -272,8 +272,8 @@ class Units(unittest.TestCase):
             sysm = rl.System(str(real), None)
             sysm._run = lambda cmd, cwd=None: (Cmd("bloodbank-a.service x x\n") if "list-unit-files" in cmd else
                                               Cmd(f"WorkingDirectory={link}/services/a\nActiveState=active\n"))
-            sysm.newest_tracked = lambda w: None
-            sysm.dirty = lambda w: None
+            sysm.newest_tracked = lambda w, name="": None
+            sysm.dirty = lambda w, name="": None
             got = sysm.units()
             self.assertEqual(got[0]["workdir"], str(real / "services" / "a"))
             step = rl.plan(got, {"shared": str(real), "clone": None, "landed": {}})[0]
@@ -416,6 +416,68 @@ class Landing(unittest.TestCase):
         self.assertIsNone(self.sys.dirty(""))
         self.assertIsNone(self.sys.dirty("/nowhere/svc"))
 
+    # --- a unit's code outside its WorkingDirectory (finding: epic 2 gate) ---
+
+    NAME = "bloodbank-svc.service"
+
+    def watch(self, *rels):
+        patcher = unittest.mock.patch.dict(rl.WATCH, {self.NAME: tuple(rels)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for rel in rels:
+            (self.shared / rel).mkdir(parents=True, exist_ok=True)
+            (self.shared / rel / "dep.py").write_text("1\n")
+        git(self.shared, "add", "-A")
+        git(self.shared, "commit", "-qm", "deps")
+
+    def test_a_dependency_newer_than_the_process_is_newer_code(self):
+        self.watch("services/dep")
+        wd = str(self.shared / "services" / "svc")
+        own = os.stat(Path(wd) / "a.py").st_mtime
+        dep = self.shared / "services" / "dep" / "dep.py"
+        os.utime(dep, (own + 900, own + 900))
+        self.assertEqual(self.sys.newest_tracked(wd, self.NAME), own + 900)
+        self.assertEqual(self.sys.newest_tracked(wd), own)  # a unit with no WATCH row sees only its own tree
+        step = rl.plan([{"name": self.NAME, "active": True, "entered": own + 10, "workdir": wd, "dropins": [],
+                         "newest": self.sys.newest_tracked(wd, self.NAME), "dirty": None}],
+                       {"shared": str(self.shared), "clone": str(self.clone), "landed": {}})[0]
+        self.assertEqual(step["action"], "restart")  # only the dependency changed
+
+    def test_an_untracked_or_missing_dependency_is_ignored(self):
+        self.watch("services/dep")
+        rl.WATCH[self.NAME] = ("services/dep", "services/not-there")
+        wd = str(self.shared / "services" / "svc")
+        junk = self.shared / "services" / "dep" / "junk.log"
+        junk.write_text("x")
+        own = os.stat(Path(wd) / "a.py").st_mtime
+        os.utime(junk, (own + 500, own + 500))
+        self.assertNotEqual(self.sys.newest_tracked(wd, self.NAME), own + 500)
+
+    def test_a_modified_dependency_holds_the_unit_as_dirty(self):
+        self.watch("services/dep", "schemas/x")
+        wd = str(self.shared / "services" / "svc")
+        self.assertIsNone(self.sys.dirty(wd, self.NAME))
+        (self.shared / "schemas" / "x" / "dep.py").write_text("edited\n")
+        why = self.sys.dirty(wd, self.NAME)
+        self.assertIn("schemas/x", why)
+        self.assertIsNone(self.sys.dirty(wd))  # not watched by a unit without the row
+
+    def test_a_bridged_unit_watches_the_dependency_in_the_clone_root_and_checks_it_in_the_shared_one(self):
+        self.watch("services/dep")
+        git(self.clone, "pull", "-q")
+        (self.shared / "services" / "dep" / "dep.py").write_text("edited\n")
+        self.assertIn("services/dep", self.sys.dirty(str(self.clone / "services" / "svc"), self.NAME))
+
+    def test_every_artifact_unit_that_imports_the_validator_watches_it_and_the_schemas(self):
+        for name in ("bloodbank-artifact-service.service", "bloodbank-artifact-sidecar.service",
+                     "bloodbank-artifact-vault-projector.service"):
+            rows = rl.WATCH[name]
+            self.assertIn("services/agent-hooks/core", rows, name)
+            self.assertIn("schemas/bloodbank/project", rows, name)
+        for name, rows in rl.WATCH.items():
+            for rel in rows:  # every row exists in this checkout, so a typo cannot silently watch nothing
+                self.assertTrue((HERE.parents[1] / rel).exists(), f"{name}: {rel}")
+
     def test_remove_dropin_removes_an_empty_directory_only(self):
         d = Path(self.tmp.name) / "x.service.d"
         d.mkdir()
@@ -425,6 +487,25 @@ class Landing(unittest.TestCase):
         self.assertTrue(d.exists())
         self.sys.remove_dropin(str(d / "env.conf"))
         self.assertFalse(d.exists())
+
+
+class LandingScript(unittest.TestCase):
+    """The landing hook must live in a script started by path, before the run and after the push."""
+
+    def test_epic_script_calls_the_landed_script_before_the_run_and_after_the_push(self):
+        text = (HERE.parent / "bmad-loop-epic.sh").read_text()
+        call = 'ops/bmad-loop-landed.sh" "$DST"'
+        self.assertEqual(text.count(call), 2)
+        first, last = text.index(call), text.rindex(call)
+        self.assertLess(first, text.index("bmad-loop run"))
+        self.assertGreater(last, text.index("git push"))
+        self.assertNotIn("redeploy-landed.py", text)  # the call itself is in the fresh-read script
+
+    def test_landed_script_pulls_then_applies_and_never_fails_the_caller(self):
+        text = (HERE.parent / "bmad-loop-landed.sh").read_text()
+        self.assertLess(text.index("pull"), text.index("redeploy-landed.py --apply"))
+        self.assertEqual(text.count("|| true"), 2)
+        subprocess.run(["bash", "-n", str(HERE.parent / "bmad-loop-landed.sh")], check=True)
 
 
 if __name__ == "__main__":

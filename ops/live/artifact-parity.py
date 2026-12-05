@@ -78,6 +78,9 @@ METRICS_FILE = HOME / ".local/state/node-exporter-textfile/artifact-parity.prom"
 VIDEO_PY = HOME / ".agents/skills/artifacts/scripts/video.py"
 SERVICE_DB = HOME / ".local/state/artifact-service/state.sqlite3"
 NTFY_ALERT = HOME / ".local/bin/ntfy-alert"
+# Non-final ledger rows nobody can resolve (a retryable `failed` whose blob is gone for good), by command_id,
+# each with the reason. Tracked in git so an acknowledgment is reviewed, never an invisible local file.
+ACKNOWLEDGED = Path(__file__).resolve().parent / "parity-acknowledged.json"
 
 ALL_LEGS = ("published", "sidecar", "vault", "hook", "command")
 PUBLISHED_TYPE = "bloodbank.project.artifact.published"
@@ -625,6 +628,22 @@ def candystore_fact_ids(src: Sources, ids: list[str]) -> set[str]:
     return found
 
 
+def load_acknowledged(path: Path) -> dict:
+    """{command_id: reason} for the command leg. A missing file is empty; a malformed one is an error,
+    never silently ignored (that would hide every acknowledgment and every real miss behind it)."""
+    try:
+        doc = json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise SourceError(f"acknowledgment file {path} unreadable: {exc}") from exc
+    rows = doc.get("command_ledger") if isinstance(doc, dict) else None
+    if not isinstance(rows, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip()
+                                             for k, v in rows.items()):
+        raise SourceError(f"acknowledgment file {path}: expected {{\"command_ledger\": {{<command_id>: <reason>}}}}")
+    return rows
+
+
 def leg_command(src: Sources, now: dt.datetime, a) -> dict:
     leg = new_leg("command")
     grace = now - dt.timedelta(minutes=a.grace_minutes)
@@ -636,6 +655,7 @@ def leg_command(src: Sources, now: dt.datetime, a) -> dict:
             outbox = conn.execute("select event_id, command_id, created_at, published_at from outbox").fetchall()
             dead_letters = conn.execute("select count(*) from dead_letter").fetchone()[0]
         spool = src.command_spool(a.command_spool)
+        acknowledged = load_acknowledged(a.acknowledged)
         in_scope = [r for r in ledger if not r["final"] or (u := parse_ts(r["updated_at"])) is None or u >= cutoff]
         event_id_of = {r["command_id"]: r["event_id"] for r in outbox}
         published = [r for r in in_scope if r["state"] == "published"]
@@ -655,10 +675,13 @@ def leg_command(src: Sources, now: dt.datetime, a) -> dict:
             return
         misses.append({"id": miss_id, "age_s": age_s(when, now), **ctx})
 
-    non_final = 0
+    non_final, acked = 0, {}
     for r in ledger:
         if not r["final"]:
             non_final += 1
+            if r["command_id"] in acknowledged:  # shown in the detail, never a miss
+                acked[r["command_id"]] = acknowledged[r["command_id"]]
+                continue
             judge(f"command-ledger:{r['command_id']}", parse_ts(r["updated_at"]), state=r["state"],
                   error_code=reply_error_code(r["reply_json"]))
     non_uuid = 0
@@ -682,6 +705,7 @@ def leg_command(src: Sources, now: dt.datetime, a) -> dict:
     leg["pending_in_grace"] = pending
     leg["detail"] = {"window_days": a.window_days, "ledger_rows": len(ledger),
                      "ledger_states": dict(Counter(r["state"] for r in ledger)), "non_final": non_final,
+                     "acknowledged_non_final": acked,
                      "dead_letters": dead_letters, "published_checked": len(published),
                      "non_uuid_fact_ids": non_uuid,
                      "outbox_unpublished": sum(1 for r in outbox if r["published_at"] is None),
@@ -882,6 +906,9 @@ def parse_args(argv=None):
     ap.add_argument("--vault-db", type=Path, default=VAULT_DB)
     ap.add_argument("--service-db", type=Path, default=SERVICE_DB,
                     help="artifact-service sqlite (opened read only) for the command leg")
+    ap.add_argument("--acknowledged", type=Path, default=ACKNOWLEDGED,
+                    help="JSON file of non-final command ledger rows that are known and unresolvable "
+                         "(default: ops/live/parity-acknowledged.json)")
     ap.add_argument("--command-spool", type=Path, default=default_command_spool(),
                     help="client command spool for the command leg (default: $ARTIFACTS_COMMAND_SPOOL or "
                          "${XDG_STATE_HOME:-~/.local/state}/artifacts/command-spool)")

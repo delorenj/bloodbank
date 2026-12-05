@@ -136,7 +136,7 @@ Four layers ran (blind-hunter ~15, edge-case-hunter 19, verification-gap 5, inte
 
 ## Design Notes
 
-The bridge is not a new runtime. It is the documented `loop-clone.conf` drop-in, kept until landing instead of removed after the proof. Removing it would leave a default-on client talking to an epic 1 service. Under that service, refs reply `failed` and share options are `rejected`, so every large or `--share` publish would exit 1. The clone does not change until the next loop run, which goes through the landing script, and that script retires the bridge first.
+The bridge is not a new runtime. It is the documented `loop-clone.conf` drop-in, kept until landing instead of removed after the proof. Removing it would leave a default-on client talking to an epic 1 service. Under that service, refs reply `failed` and share options are `rejected`, so every large or `--share` publish would exit 1. The clone does not change until the next loop run. (Epic 2 gate correction: the landing script did NOT retire the bridge first. Its redeploy line was added by the very landing that ran it, and a running bash keeps reading the copy of the script it opened, so the line never executed and the bridge outlived the epic. The call now lives in `ops/bmad-loop-landed.sh`, started by path, and runs both before `bmad-loop run` and after the push.)
 
 Per-tool default: `video.py` will reuse `bus.via_service`, and its flip is epic 3's. So the default belongs to the caller, not the parser.
 

@@ -134,13 +134,13 @@ severity: medium
 reason: Pipeline._materialize builds a list of Material(bytes) for every file before _write (pipeline.py L493-509, L397-402); this predates story 2.1, but refs now let a command carry far more than 512 KiB. 2000 files at the schema's per-file maximum is unbounded. Matters for epic 3 video; settle it with a cumulative materialized-bytes cap or streaming writes when the heavy lane lands.
 status: open
 
-### DW-18: The share link lint misses some internal links: multi-label hosts (a.b.delo.sh), non-UTF-8 text, text types outside SHARE_LINT_EXT (.xml, .csv, .yaml, .map, .webmanifest, .ipynb) and files over 5 MB.
+### DW-18: The share link lint misses some internal links: non-UTF-8 text, text types outside SHARE_LINT_EXT (.xml, .csv, .yaml, .map, .webmanifest, .ipynb) and files over 5 MB.
 origin: spec-deferred 95c5ca65f81c
 location: services/artifact-service/artifact_service/policy.py:48 (INTERNAL_LINK, SHARE_LINT_EXT, LINT_SIZE_LIMIT); skillex artifacts/scripts/publish.py INTERNAL_LINK
 source_spec: `spec-2-3-share-through-the-service.md`
 severity: medium
-reason: Verified on the regex: at `b` the lookbehind (?<![\w.-]) fails after a dot, and from `a` the run [\w-]+ cannot cross `.b`, so a.b.delo.sh has no hit. The regex, extension list and 5 MB limit are publish.py's legacy lint, copied by design (spec Always: parity-tested; matrix row "Lint scope": legacy parity), so the gap predates this story and lives in both copies. Fixing it changes both copies and the parity test together.
-status: open
+reason: (Multi-label hosts fixed at the epic 2 gate: legacy parity was no reason to wait, story 2.3's review had already changed both copies together, and the service lint is the only enforcement on the default path.) Verified on the regex: at `b` the lookbehind (?<![\w.-]) fails after a dot, and from `a` the run [\w-]+ cannot cross `.b`, so a.b.delo.sh has no hit. The regex, extension list and 5 MB limit are publish.py's legacy lint, copied by design (spec Always: parity-tested; matrix row "Lint scope": legacy parity), so the gap predates this story and lives in both copies. Fixing it changes both copies and the parity test together.
+status: open (epic 2 gate: multi-label hosts (a.b.delo.sh, api.hs.delo.sh) and `s3.delo.sh:<port>` are now linted, in both copies and the parity test; the extension list, the 5 MB limit and non-UTF-8 text remain)
 
 ### DW-19: The ops/live harness tests (test_artifact_caller_compat.py, like the sibling test_artifact_parity.py and test_bb41_consumer_retirement.py) run in no mise task or CI step, so the anchor-drift and
 origin: spec-deferred 936a0ebc43d6
@@ -156,4 +156,28 @@ location: n/a
 source_spec: `spec-2-5-default-on.md`
 severity: low
 reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str); item 2: not a mapping (got str). Read `spec-2-5-default-on.md`'s frontmatter and re-file them by hand.
+status: resolved (epic 2 gate re-filed both items: the ghost row is acknowledged in `ops/live/parity-acknowledged.json` and the proof now restages and resends its ghost; the bridge guard is `ops/bmad-loop-landed.sh`, run before `bmad-loop run` and after the push)
+
+### DW-21: One share URL, two artifact ids: `--share-token T` from a second project slug is the same storage prefix and now the same ordering location, but its wire `artifact_id` and `idempotency_key` still follow AD-5 (slug included).
+origin: epic 2 gate (finding: share location included the slug but the storage prefix did not)
+location: services/agent-hooks/core/validate.py (`project_artifact_location`), services/artifact-service/artifact_service/contract.py (`CommandView.location` vs the wire id)
+source_spec: `spec-2-3-share-through-the-service.md`
+severity: low
+reason: The gate fixed the harmful part (ordering, locking, watermark and prune now key on `minio-share|<token_sha>|<name>`, so a late older resend from another slug is superseded and two slugs cannot interleave puts). The AD-5 id formula is the wire contract shared with the legacy publisher and every consumer of `project.artifact.published`; changing it re-ids every share fact ever published. Consequence left: a republish of one share URL from another slug is announced as a new artifact id (and answers `published`, not `duplicate`, because the head key differs). Existing share rows in the ledger `location` table are keyed by the old slug form, so the first command per share URL after the gate re-publishes once. Revisit only if a consumer needs one id per share URL.
+status: open
+
+### DW-22: A `failed` retryable ledger row has no terminal fate of its own: an orphan (its blob gone for good, its spool entry removed) stays non-final and counts as a parity `command` miss until someone acknowledges it by hand.
+origin: epic 2 gate (finding: the 2.1 proof's ghost row blocked the soak gate)
+location: services/artifact-service/artifact_service/pipeline.py (`_answer_error(final=False)`), ops/live/artifact-parity.py (`leg_command`, `load_acknowledged`)
+source_spec: `spec-2-1-staging-bucket-and-ref-reads.md`
+severity: low
+reason: The gate fixed the cause (the proof restages and resends its ghost) and gave parity a reviewed, git-tracked acknowledgment file for the one row that cannot be resent (`ops/live/parity-acknowledged.json`, shown as `acknowledged_non_final`, never a miss). A service-side expire/dismiss command (a final row written through the ledger) was NOT built: it would be a new operator command and state with one known user, and AD-7 keeps `failed` retryable on purpose. Build it if a second orphan ever appears outside a test.
+status: open
+
+### DW-23: `redeploy-landed.py` `WATCH` is a hand-kept map from unit name to imported trees, so a new service that imports a sibling tree is invisible until someone adds its row.
+origin: epic 2 gate (finding: a validator-only landing never restarted artifact-service)
+location: ops/systemd/redeploy-landed.py (`WATCH`)
+source_spec: `spec-2-5-default-on.md`
+severity: low
+reason: Rows cover the three artifact units (core.validate and the project schemas). A unit-file metadata line (`# redeploy-watch:`) was considered and rejected: the installed unit is a copy that would have to be re-installed to change what is watched, while the map ships with the checkout the redeploy runs from. `test_every_artifact_unit_that_imports_the_validator_watches_it_and_the_schemas` pins the current rows. Other bloodbank units (`bloodbank-http`, `agent-hooks-health`) run from the repo root, so their WorkingDirectory already covers what they import.
 status: open

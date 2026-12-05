@@ -23,8 +23,9 @@
 # While an epic is only in the loop clone (not yet in the shared checkout) the unit runs that code through
 # the `loop-clone.conf` drop-in (the "bridge"). With publish.py defaulting to the service (story 2.5) a
 # client that speaks refs and shares must not meet an older service, so the bridge STAYS installed until the
-# clone's code lands. The landing script (ops/bmad-loop-epic.sh) calls ops/systemd/redeploy-landed.py --apply
-# right after its pull: it removes the drop-in once the clone HEAD is an ancestor of the shared HEAD (or the
+# clone's code lands. The landing script (ops/bmad-loop-epic.sh) runs ops/bmad-loop-landed.sh (by path, so it is
+# always read fresh) BEFORE `bmad-loop run` and after its push; that pulls the shared checkout and calls
+# ops/systemd/redeploy-landed.py --apply, which removes the drop-in once the clone HEAD is an ancestor of the shared HEAD (or the
 # service subtree is byte-identical), daemon-reloads, restarts the unit, and restarts every other active
 # bloodbank-* unit whose tracked code is newer than its process. It never starts a stopped unit. Dry run:
 #   python3 ~/code/33GOD/bloodbank/ops/systemd/redeploy-landed.py --clone ~/code/bloodbank-loop

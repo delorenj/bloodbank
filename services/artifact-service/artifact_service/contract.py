@@ -241,8 +241,13 @@ class CommandView:
         token = artifact.get("share_token") if host == "minio-share" else None
         token_sha = hashlib.sha256(token.encode("utf-8")).hexdigest() if token else None
         url_date = artifact.get("url_date")
-        location = project_artifact_location(host, slug, url_date, artifact["name"], token_sha)
-        artifact_id = str(uuid.uuid5(PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, location))
+        wire_location = project_artifact_location(host, slug, url_date, artifact["name"], token_sha)
+        artifact_id = str(uuid.uuid5(PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, wire_location))
+        # The ordering key (lock, head, watermark, head_seq) names what is physically addressed.
+        # For a share that is token + name: the storage prefix has no slug, so `--share-token T`
+        # from another project is the same URL and must be ordered against the same head. The wire
+        # ids (artifact_id, idempotency_key) keep the AD-5 formula, slug included.
+        location = f"minio-share|{token_sha}|{artifact['name']}" if host == "minio-share" else wire_location
         prefix = (
             f"{slug}/{url_date}/{artifact['name']}/"
             if host == "minio-projects"
