@@ -612,6 +612,17 @@ def reply_error_code(reply_json) -> str | None:
         return None
 
 
+def reply_event_ids(reply_json) -> list[str]:
+    """``data.event_ids`` of a stored reply envelope: the fact ids the command answered with, which is
+    the only record of the fact for a command whose outbox insert was ignored (a second key that landed
+    on an existing fact id, or a duplicate). Empty when absent or unreadable."""
+    try:
+        ids = (json.loads(reply_json).get("data") or {}).get("event_ids")
+    except (ValueError, TypeError, AttributeError):
+        return []
+    return [str(i).lower() for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
+
+
 def candystore_fact_ids(src: Sources, ids: list[str]) -> set[str]:
     """Which of these (uuid-checked) ids are bloodbank.project.artifact.published events in Candystore.
 
@@ -660,9 +671,16 @@ def leg_command(src: Sources, now: dt.datetime, a) -> dict:
         event_id_of = {r["command_id"]: r["event_id"] for r in outbox}
         published = [r for r in in_scope if r["state"] == "published"]
         # Candystore's id::text is lowercase; the contract accepts an uppercase uuid from a producer.
-        fact_ids = {r["command_id"]: str(event_id_of.get(r["command_id"]) or r["idempotency_key"]).lower()
-                    for r in published}
-        present = candystore_fact_ids(src, list(fact_ids.values()))
+        # The fact a command answered with is named by its own reply (data.event_ids); a command with no
+        # outbox row of its own still has one. The outbox row, then the idempotency key, are the fallbacks
+        # for a reply that names none (an old row); the key only equals the fact id for a non-video.
+        fact_ids = {}
+        for r in published:
+            ids = reply_event_ids(r["reply_json"])
+            if not ids:
+                ids = [str(event_id_of.get(r["command_id"]) or r["idempotency_key"]).lower()]
+            fact_ids[r["command_id"]] = ids
+        present = candystore_fact_ids(src, sorted({i for ids in fact_ids.values() for i in ids}))
     except (SourceError, sqlite3.Error) as exc:
         return errored("command", exc)
 
@@ -686,12 +704,13 @@ def leg_command(src: Sources, now: dt.datetime, a) -> dict:
                   error_code=reply_error_code(r["reply_json"]))
     non_uuid = 0
     for r in published:
-        fid = fact_ids[r["command_id"]]
-        if not UUID_RE.fullmatch(fid):
+        ids = fact_ids[r["command_id"]]
+        if not all(UUID_RE.fullmatch(i) for i in ids):
             non_uuid += 1
-        if fid in present:
+        if any(i in present for i in ids):
             continue
-        judge(f"command-fact:{r['command_id']}", parse_ts(r["updated_at"]), state=r["state"], fact_id=fid)
+        judge(f"command-fact:{r['command_id']}", parse_ts(r["updated_at"]), state=r["state"],
+              fact_id=ids[0])
     for r in outbox:
         if r["published_at"] is None:
             judge(f"command-outbox:{r['event_id']}", parse_ts(r["created_at"]), command_id=r["command_id"])

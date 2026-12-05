@@ -15,7 +15,7 @@ COLUMNS = {
     "ledger": ["command_id", "idempotency_key", "artifact_id", "state", "final", "reply_json", "updated_at"],
     "location": [
         "location", "artifact_id", "head_key", "head_meta_sha256", "watermark", "deleted",
-        "share_token_sha256", "head_seq",
+        "share_token_sha256", "head_seq", "head_fact_id",
     ],
     "outbox": ["event_id", "command_id", "envelope_json", "created_at", "published_at"],
     "video_token": ["name", "token", "basis", "command_id", "decided_at"],
@@ -220,6 +220,7 @@ def test_an_older_ledger_gains_head_seq_without_losing_rows(tmp_path):
     path = tmp_path / "state.sqlite3"
     Ledger(path).close()
     db = sqlite3.connect(path)
+    db.execute("ALTER TABLE location DROP COLUMN head_fact_id")
     db.execute("ALTER TABLE location DROP COLUMN head_seq")
     db.execute(
         "INSERT INTO location VALUES('L','a','k','m','2026-12-04T16:00:00Z',0,NULL)"
@@ -305,5 +306,88 @@ def test_a_ledger_from_before_story_3_3_gains_the_token_tables(tmp_path):
     try:
         assert ledger.video_token("clip") is None and ledger.token_overrides() == []
         assert ledger.row("c1")["state"] == "published"  # the old rows are untouched
+    finally:
+        ledger.close()
+
+
+# ---------------------------------------------------------------- epic 3 gate: a fact is found by its id
+
+
+def _published(ledger, command_id, key, event_id, envelope=None):
+    """A ``published`` row whose reply names ``event_id``; ``envelope`` adds the outbox row (a
+    command whose fact id already existed gets none: the insert is ignored)."""
+    import json as _json
+
+    ledger.commit(
+        command_id=command_id,
+        idempotency_key=key,
+        artifact_id="a1",
+        state="published",
+        final=True,
+        reply_json=_json.dumps({"id": "r-" + command_id, "data": {"state": "published", "event_ids": [event_id]}}),
+        now=NOW,
+        outbox={"event_id": event_id, "envelope_json": envelope} if envelope is not None else None,
+    )
+
+
+def test_fact_by_key_finds_a_fact_another_command_put_in_the_outbox(tmp_path):
+    """Two keys can yield one fact id (the id covers the OUTPUT manifest): the second command's
+    outbox insert is ignored, so its fact is found through its own reply's event id."""
+    ledger = Ledger(tmp_path / "state.sqlite3")
+    try:
+        _published(ledger, "c1", "key-b", "F", envelope='{"id":"F"}')
+        _published(ledger, "c2", "key-x", "F", envelope='{"id":"F","second":true}')
+        assert ledger.outbox_envelope("F") == '{"id":"F"}'  # the first insert stays
+        assert ledger.fact_by_key("key-b") == '{"id":"F"}'
+        assert ledger.fact_by_key("key-x") == '{"id":"F"}'  # was None: every resend re-encoded
+        assert ledger.fact_by_key("key-none") is None
+        assert ledger.outbox_envelope("nope") is None
+    finally:
+        ledger.close()
+
+
+def test_the_location_head_remembers_its_fact_id(tmp_path):
+    ledger = Ledger(tmp_path / "state.sqlite3")
+    try:
+        loc = {
+            "location": "L", "artifact_id": "a", "head_key": "k", "head_meta_sha256": "m",
+            "watermark": NOW, "deleted": 0, "share_token_sha256": None, "head_seq": None,
+            "head_fact_id": "F",
+        }
+        commit(ledger, location=loc)
+        assert ledger.head("L")["head_fact_id"] == "F"
+        commit(ledger, command_id="c2", location={k: v for k, v in loc.items() if k != "head_fact_id"})
+        assert ledger.head("L")["head_fact_id"] is None  # a head without a fact (page, file) says so
+    finally:
+        ledger.close()
+
+
+def test_an_older_ledger_gains_head_fact_id_without_losing_rows(tmp_path):
+    path = tmp_path / "state.sqlite3"
+    Ledger(path).close()
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE location DROP COLUMN head_fact_id")
+    db.execute("INSERT INTO location VALUES('L','a','k','m','2026-12-04T16:00:00Z',0,NULL,7)")
+    db.commit()
+    db.close()
+    ledger = Ledger(path)
+    try:
+        head = ledger.head("L")
+        assert head["head_key"] == "k" and head["head_seq"] == 7 and head["head_fact_id"] is None
+    finally:
+        ledger.close()
+
+
+def test_a_stale_binding_is_released_only_for_the_token_it_holds(tmp_path):
+    """A binding whose token holds nothing any more (deleted out of band) is released by token, so a
+    binding another command has just replaced is never dropped by mistake."""
+    ledger = Ledger(tmp_path / "state.sqlite3")
+    try:
+        ledger.bind_video_token("clip", "a" * 16, "sent", "c1", NOW)
+        assert ledger.release_stale_video_token("clip", "b" * 16) is False
+        assert ledger.video_token("clip") == "a" * 16
+        assert ledger.release_stale_video_token("clip", "a" * 16) is True
+        assert ledger.video_token("clip") is None
+        assert ledger.bind_video_token("clip", "c" * 16, "sent", "c2", NOW) == ("c" * 16, True)
     finally:
         ledger.close()

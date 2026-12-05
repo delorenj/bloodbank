@@ -117,7 +117,10 @@ def test_the_newest_r2_page_wins_when_several_tokens_hold_the_name(v):
 
 def test_the_ledger_binding_wins_over_r2_and_the_sent_token(v):
     v.ledger.bind_video_token(NAME, BOUND, "sent", "00000000-0000-4000-8000-000000000001", "2026-12-04T15:00:00Z")
+    put_page(v, BOUND)  # the binding is live: its token still serves the name
+    v.vsink.stamps[f"{BOUND}/{NAME}"] = 1
     put_page(v, EXISTING)
+    v.vsink.stamps[f"{EXISTING}/{NAME}"] = 5  # a NEWER page for the name under another token
     outcome, _ = v.deliver(make_video_command(v, token=T1))
     assert outcome.state == "published"
     assert replies(v)[-1]["data"]["url_changed"] is True
@@ -186,12 +189,14 @@ def test_two_machines_publishing_a_new_name_at_once_get_one_url(v):
         t.start()
     for t in threads:
         t.join(30)
-    assert [o.state for o in outcomes.values()] == ["published", "published"]
+    # One clip from two machines is one content at one name: the second is answered from the first
+    # (epic 3 gate: the token is not part of the content), under the first one's URL.
+    assert sorted(o.state for o in outcomes.values()) == ["duplicate", "published"]
     winner = v.ledger.video_token(NAME)
     assert winner in (T1, T2)
     loser = T2 if winner == T1 else T1
     assert paths_under(v, loser) == [] and paths_under(v, winner)
-    finals = [d for d in replies(v) if d["data"]["state"] == "published"]
+    finals = [d for d in replies(v) if d["data"]["state"] in ("published", "duplicate")]
     assert {d["data"]["artifact"]["entry_url"] for d in finals} == {url_of(winner)}
     assert sorted(d["data"].get("url_changed", False) for d in finals) == [False, True]
     (row,) = v.ledger.token_overrides()
@@ -211,7 +216,7 @@ def test_two_slugs_sending_one_name_share_an_ordering_location_and_one_url(v):
     v.deliver(a)
     outcome, _ = v.deliver(b)
     assert outcome.state == "published", terminal(v)  # not token_conflict
-    assert v.ledger.head(f"r2-video|{NAME}")["head_key"] == b["idempotency_key"]
+    assert v.ledger.head(f"r2-video|{NAME}")["head_key"] == contract.validate_command(b).dedupe_key
     assert len(v.bus.fact_docs()) == 2
     assert {d["data"]["artifact"]["entry_url"] for d in replies(v)} == {url_of(T1)}
     assert paths_under(v, T1) and v.vsink.deletes  # beta replaced alpha's media under the one URL
@@ -497,3 +502,147 @@ def test_heartbeat_sends_progress_while_the_verify_and_the_listing_block(v, monk
     for name, counts in seen.items():
         assert all(n >= 4 for n in counts), (name, counts)
     assert set(seen) == {"find", "list", "purge"}
+
+
+# ---------------------------------------------------------------- epic 3 gate: a binding names something stored
+
+
+def drop_token(r, token):
+    """What legacy ``video.py --delete NAME`` does: every key under the token, and no word to the service."""
+    for key in [k for k in r.vsink.keys() if k.startswith(token + "/")]:
+        r.vsink.delete(key)
+
+
+def docs_of(r, env):
+    return [d for d in replies(r) if d["data"]["command_id"] == env["command_id"]]
+
+
+def test_a_name_deleted_out_of_band_publishes_under_the_token_the_client_sent(v):
+    v.deliver(make_video_command(v, token=T1))
+    drop_token(v, T1)
+    again = make_video_command(v, token=T2, requested_at="2026-12-04T16:20:00Z")  # --new, or a fresh lookup's mint
+    outcome, _ = v.deliver(again)
+    assert outcome.state == "published", terminal(v)
+    for doc in docs_of(v, again):
+        assert doc["data"]["artifact"]["entry_url"] == url_of(T2)  # the deleted URL is not revived
+        assert "url_changed" not in doc["data"]
+    assert v.ledger.video_token(NAME) == T2
+    assert paths_under(v, T1) == [] and NAME in paths_under(v, T2)
+    assert v.bus.fact_docs()[-1]["data"]["artifact"]["entry_url"] == url_of(T2)
+    assert v.ledger.token_overrides() == []
+    assert_wire_valid(v.bus)
+
+
+def test_a_deleted_name_republished_unchanged_is_rebuilt_not_answered_duplicate(v):
+    v.deliver(make_video_command(v, token=T1))
+    encodes = len(v.runner.encodes())
+    drop_token(v, T1)
+    outcome, _ = v.deliver(make_video_command(v, token=T2, command_id="dddddddd-0000-4000-8000-0000000000d2"))
+    assert outcome.state == "published"
+    assert len(v.runner.encodes()) == encodes + 1
+    assert NAME in paths_under(v, T2)
+
+
+def test_a_binding_whose_token_still_holds_media_is_kept(v):
+    """A first publish that put its media and died before the page still owns the name: only a
+    token holding NOTHING is released."""
+    v.ledger.bind_video_token(NAME, BOUND, "sent", "00000000-0000-4000-8000-000000000001", "2026-12-04T15:00:00Z")
+    v.vsink.objects[f"{BOUND}/{NAME}-0123456789.mp4"] = (b"partial", "video/mp4", "x")
+    outcome, _ = v.deliver(make_video_command(v, token=T1))
+    assert outcome.state == "published"
+    assert replies(v)[-1]["data"]["artifact"]["entry_url"] == url_of(BOUND)
+    assert replies(v)[-1]["data"]["url_changed"] is True
+    assert v.ledger.video_token(NAME) == BOUND
+
+
+def test_a_binding_left_by_a_refused_first_publish_does_not_capture_the_name(v):
+    """media_rejected after the bind writes nothing: the next publish of the name is not pinned to
+    the dead token."""
+    from artifact_service.video import RunResult
+
+    v.runner.overrides.append((lambda argv: "libx264" in argv, RunResult(1, "", "Invalid data found")))
+    outcome, _ = v.deliver(make_video_command(v, token=T1))
+    assert outcome.state == "rejected" and v.vsink.keys() == []
+    v.runner.overrides.clear()
+    outcome, _ = v.deliver(make_video_command(v, token=T2, requested_at="2026-12-04T16:20:00Z"))
+    assert outcome.state == "published"
+    assert replies(v)[-1]["data"]["artifact"]["entry_url"] == url_of(T2)
+    assert "url_changed" not in replies(v)[-1]["data"]
+
+
+# ---------------------------------------------------------------- epic 3 gate: the token is not content
+
+
+def test_a_rerun_that_sent_another_token_is_a_duplicate_with_no_second_encode(v):
+    """A client whose R2 lookup failed mints a fresh token on every run: the wire key differs each
+    time, but the service owns the token, so unchanged content at a live name is a duplicate."""
+    v.deliver(make_video_command(v, token=T1))
+    encodes, puts, facts = len(v.runner.encodes()), v.vsink.put_count, len(v.bus.fact_docs())
+    for n, token in enumerate((T2, "3" * 32, "4" * 16)):
+        env = make_video_command(v, token=token, command_id=f"cccccccc-0000-4000-8000-00000000000{n}")
+        outcome, _ = v.deliver(env)
+        assert outcome.state == "duplicate", terminal(v)
+        accepted, duplicate = docs_of(v, env)
+        assert duplicate["data"]["url_changed"] is True
+        assert duplicate["data"]["artifact"]["entry_url"] == url_of(T1)
+        assert duplicate["data"]["idempotency_key"] == env["idempotency_key"]  # the wire key is the command's own
+    assert len(v.runner.encodes()) == encodes and v.vsink.put_count == puts
+    assert len(v.bus.fact_docs()) == facts
+    assert_wire_valid(v.bus)
+
+
+def test_a_second_key_that_lands_on_the_same_fact_answers_duplicate_on_every_resend(v):
+    """A renamed source encodes to the same outputs, so the same fact id: its outbox insert is
+    ignored. The head remembers the fact id, so the next resend is a duplicate, not another encode."""
+    v.runner.content_keyed = True
+    first = make_video_command(v, token=T1)
+    v.deliver(first)
+    (fact,) = v.bus.fact_docs()
+    renamed = [
+        make_video_command(v, token=T1, source_name="talk-renamed.mp4", command_id=f"eeeeeeee-0000-4000-8000-00000000000{n}")
+        for n in range(3)
+    ]
+    assert renamed[0]["idempotency_key"] != first["idempotency_key"]
+    outcome, _ = v.deliver(renamed[0])
+    assert outcome.state == "published"
+    assert docs_of(v, renamed[0])[-1]["data"]["event_ids"] == [fact["id"]]  # one fact for both keys
+    encodes = len(v.runner.encodes())
+    for env in renamed[1:]:
+        outcome, _ = v.deliver(env)
+        assert outcome.state == "duplicate", terminal(v)
+        assert docs_of(v, env)[-1]["data"]["event_ids"] == [fact["id"]]
+    assert len(v.runner.encodes()) == encodes
+    assert v.ledger.head(f"r2-video|{NAME}")["head_fact_id"] == fact["id"]
+
+
+def test_the_dedupe_key_leaves_the_token_out_and_keeps_everything_else():
+    a = contract.validate_command(make_video_command(token=T1))
+    b = contract.validate_command(make_video_command(token=T2))
+    assert a.idempotency_key != b.idempotency_key  # the wire key (AD-5) still covers the token
+    assert a.dedupe_key == b.dedupe_key
+    assert a.dedupe_key not in (a.idempotency_key, b.idempotency_key)
+    assert contract.validate_command(make_video_command(token=T1, title="Other")).dedupe_key != a.dedupe_key
+    assert contract.validate_command(make_video_command(token=T1, slug="beta")).dedupe_key != a.dedupe_key
+    page = contract.validate_command(__import__("conftest").make_command())
+    assert page.dedupe_key == page.idempotency_key  # page, file and folder are unchanged
+
+
+# ---------------------------------------------------------------- epic 3 gate: an encode is for one token
+
+
+def test_a_finished_encode_for_another_token_is_not_reused(v):
+    """The page names its own URL: an encode finished under one token is never published under another."""
+    x = make_video_command(v, token=T1, command_id="aaaaaaaa-0000-4000-8000-0000000000a1")
+    v.vsink.fail_put = OSError("R2 reset")  # every put fails: X nakks with a finished encode and nothing stored
+    outcome, _ = v.deliver(x)
+    assert outcome.disposition == "nak" and v.vsink.keys() == []
+    v.vsink.fail_put = None
+    y = make_video_command(v, token=T2, title="Y", requested_at="2026-12-04T16:20:00Z")
+    outcome, _ = v.deliver(y)  # T1 holds nothing: the name moves to T2
+    assert outcome.state == "published" and v.ledger.video_token(NAME) == T2
+    encodes = len(v.runner.encodes())
+    outcome, _ = v.deliver(x, n=2)
+    assert outcome.state == "published"
+    assert len(v.runner.encodes()) == encodes + 1  # re-encoded for T2
+    page = v.vsink.objects[f"{T2}/{NAME}"][0].decode("utf-8")
+    assert url_of(T2) in page and T1 not in page

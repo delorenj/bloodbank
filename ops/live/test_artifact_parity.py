@@ -321,6 +321,23 @@ class CommandLeg(unittest.TestCase):
         leg, _ = self.leg(ledger=[self.row(1, key=uid(777))], facts=[])
         self.assertEqual([m["id"] for m in leg["misses"]], [f"command-fact:{uid(1)}"])
 
+    def test_the_fact_is_the_one_the_reply_names_when_the_command_has_no_outbox_row(self):
+        """A command whose outbox insert was ignored (a second key on an existing fact id) is answered
+        from its reply's event_ids; its idempotency key is not a fact id for a video."""
+        reply = json.dumps({"data": {"event_ids": [uid(6001)]}})
+        ledger = [self.row(1, key=uid(777), reply=reply)]
+        leg, src = self.leg(ledger=ledger, facts=[uid(6001)])
+        self.assertEqual(leg["missing"], 0)
+        leg, _ = self.leg(ledger=ledger, facts=[uid(777)])  # the key is not consulted when the reply names ids
+        self.assertEqual([m["id"] for m in leg["misses"]], [f"command-fact:{uid(1)}"])
+        self.assertEqual(leg["misses"][0]["fact_id"], uid(6001))
+
+    def test_a_reply_with_event_ids_beats_the_outbox_row_of_the_same_command(self):
+        reply = json.dumps({"data": {"event_ids": [uid(6001)]}})
+        leg, _ = self.leg(ledger=[self.row(1, reply=reply)],
+                          outbox=[(uid(5001), uid(1), "{}", zts(600), zts(599))], facts=[uid(6001)])
+        self.assertEqual(leg["missing"], 0)
+
     def test_published_row_outside_the_window_is_not_checked(self):
         leg, _ = self.leg(ledger=[self.row(1, minutes_ago=60 * 24 * 40)])
         self.assertEqual((leg["missing"], leg["expected"]), (0, 0))

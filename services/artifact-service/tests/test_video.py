@@ -827,6 +827,52 @@ def test_subprocess_runner_kills_a_child_that_outlives_its_timeout(tmp_path):
     assert time.monotonic() - started < 10 and not marker.exists()
 
 
+def test_subprocess_runner_kill_running_ends_every_live_child_and_forgets_it():
+    """The unit's stop path: ffmpeg runs in a ``heavy`` scope outside the unit's cgroup, so systemd's
+    SIGKILL at TimeoutStopSec never reaches it. The service kills what it started itself."""
+    runner = SubprocessRunner(tick_interval=0.05)
+    results = []
+    worker = threading.Thread(
+        target=lambda: results.append(
+            runner.run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=60, tick=lambda: None)
+        )
+    )
+    started = time.monotonic()
+    worker.start()
+    deadline = time.monotonic() + 10
+    while runner.running() != 1 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert runner.running() == 1
+    assert runner.kill_running() == 1
+    worker.join(10)
+    assert results and results[0].returncode < 0 and time.monotonic() - started < 10
+    assert runner.running() == 0 and runner.kill_running() == 0
+
+
+@pytest.mark.skipif(not Path("/proc/self/cmdline").exists(), reason="needs /proc")
+def test_recover_kills_an_encoder_child_a_dead_service_left_in_its_work_dir(tmp_path):
+    """A service SIGKILLed mid-encode (stop timeout, OOM, crash) leaves ffmpeg running in its heavy
+    scope, writing into a work dir recover() is about to delete: recover() ends it first. A process
+    that names no work dir path is left alone."""
+    enc = VideoEncoder(tmp_path / "w", runner=None, heavy=None)
+    ws = enc.workspace("key-1")
+    ws.prepare()
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    orphan = subprocess.Popen([*sleeper, str(ws.tmp / "encode.mp4")], start_new_session=True)
+    bystander = subprocess.Popen([*sleeper, str(tmp_path / "elsewhere" / "encode.mp4")], start_new_session=True)
+    try:
+        time.sleep(0.3)  # the interpreter has exec'd and /proc/<pid>/cmdline is readable
+        enc.recover()
+        assert orphan.wait(timeout=10) < 0
+        assert bystander.poll() is None
+        assert not ws.root.exists()
+    finally:
+        for proc in (orphan, bystander):
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+
+
 def test_subprocess_runner_reports_a_missing_binary_and_a_signalled_child():
     runner = SubprocessRunner()
     with pytest.raises(ToolNotFound):

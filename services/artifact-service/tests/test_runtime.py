@@ -255,6 +255,51 @@ def test_shutdown_returns_the_deliveries_that_never_started():
     assert len(leftover) == 2 and set(map(id, leftover)).isdisjoint(map(id, gate.started))
 
 
+def test_shutdown_past_the_stop_grace_kills_the_running_children_once_then_waits():
+    """systemd SIGKILLs the unit at TimeoutStopSec, but an encoder child in a ``heavy`` scope is not
+    in the unit's cgroup: past the grace the lanes call ``on_grace`` (kill the children) so the
+    running command ends (nak, redelivered after the restart) instead of orphaning ffmpeg."""
+    release = threading.Event()
+    calls = []
+
+    def on_grace():
+        calls.append(1)
+        release.set()  # the killed child returns, the handler finishes
+        return 1
+
+    lanes = Lanes(lambda d: release.wait(10), stop_grace=0.2, on_grace=on_grace)
+    lanes.submit(video())
+    queued = video()
+    lanes.submit(queued)
+    assert eventually(lambda: lanes.counts()["heavy"]["running"] == 1)
+    started = time.monotonic()
+    leftover = lanes.shutdown()
+    assert calls == [1] and time.monotonic() - started < 5
+    assert leftover == [queued]  # never started: the caller naks it
+
+
+def test_work_that_ends_inside_the_stop_grace_is_never_killed():
+    calls = []
+    lanes = Lanes(lambda d: time.sleep(0.1), stop_grace=5, on_grace=lambda: calls.append(1))
+    lanes.submit(video())
+    assert eventually(lambda: lanes.counts()["heavy"]["running"] == 1)
+    lanes.shutdown()
+    assert calls == []
+
+
+def test_a_failing_on_grace_still_lets_shutdown_finish():
+    release = threading.Event()
+
+    def on_grace():
+        release.set()
+        raise OSError("no such process")
+
+    lanes = Lanes(lambda d: release.wait(10), stop_grace=0.1, on_grace=on_grace)
+    lanes.submit(video())
+    assert eventually(lambda: lanes.counts()["heavy"]["running"] == 1)
+    assert lanes.shutdown() == []
+
+
 def test_a_handler_exception_does_not_kill_the_lane():
     seen = []
 

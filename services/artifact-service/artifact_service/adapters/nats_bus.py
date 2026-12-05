@@ -28,6 +28,7 @@ from ..runtime import (
     FACT_SUBJECT,
     FILTER_SUBJECT,
     REPLY_SUBJECT,
+    STOP_GRACE_S,
     STREAM,
     Lanes,
     ProgressThrottle,
@@ -223,7 +224,7 @@ class Runtime:
                 public_base=self.settings.public_base,
                 video_base=self.settings.video_base,
             )
-            lanes = Lanes(self._handle)
+            lanes = Lanes(self._handle, stop_grace=STOP_GRACE_S, on_grace=self._kill_children)
             log.info("artifact-service running (fake_storage=%s)", self.settings.fake_storage)
 
             await asyncio.to_thread(self.pipeline.drain_outbox)
@@ -295,6 +296,12 @@ class Runtime:
             except Exception:
                 pass
             await nc.close()
+
+    def _kill_children(self) -> int:
+        """End the encoder's running children (the stop grace is over): an ffmpeg under ``heavy`` is
+        outside the unit's cgroup, so systemd's SIGKILL would not reach it."""
+        kill = getattr(getattr(self._encoder, "runner", None), "kill_running", None)
+        return kill() if kill is not None else 0
 
     def _handle(self, delivery: JsDelivery) -> None:
         assert self.pipeline is not None

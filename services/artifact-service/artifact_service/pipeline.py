@@ -522,18 +522,19 @@ class Pipeline:
 
             if (
                 head is not None
-                and head["head_key"] == view.idempotency_key
+                and head["head_key"] == view.dedupe_key
                 and head["head_meta_sha256"] == view.meta_sha256
                 and not head["deleted"]
                 and self._head_is_served(delivery, view)
             ):
+                fact_id = contract.fact_event_id(view, self.public_base)
                 reply = contract.build_reply(
                     **self._reply_ids(view),
                     state="duplicate",
                     now=now,
                     view=view,
                     public_base=self.public_base,
-                    event_ids=[contract.fact_event_id(view, self.public_base)],
+                    event_ids=[fact_id],
                 )
                 # A duplicate is still the newest request: it moves the watermark and the head
                 # sequence, so an older late resend cannot overwrite the head afterwards.
@@ -543,7 +544,7 @@ class Pipeline:
                     reply,
                     final=True,
                     now=now,
-                    location=self._location_row(delivery, view, head),
+                    location=self._location_row(delivery, view, head, fact_id=fact_id),
                 )
 
             if head is not None and (
@@ -579,7 +580,7 @@ class Pipeline:
                 event_ids=[fact["id"]],
                 indexes=indexes,
             )
-            location = self._location_row(delivery, view, head)
+            location = self._location_row(delivery, view, head, fact_id=fact["id"])
             outbox = {"event_id": fact["id"], "envelope_json": contract.dumps(fact)}
             return self._commit_and_answer(
                 delivery, view, reply, final=True, now=now, outbox=outbox, location=location
@@ -589,9 +590,9 @@ class Pipeline:
 
     def _process_video(self, delivery: Delivery, view: CommandView, ws: Workspace) -> Outcome:
         """The heavy-lane path for ``kind: video`` (stories 3.2, 3.3). Order: final-row replay, token
-        resolution (read-only), accepted, location lock, token binding, head (duplicate / superseded),
-        resume-or-(disk, materialize, policy, encode), build the fact, sink put (media, then the
-        page), verify, purge, public check, prune, ONE commit, reply, ack."""
+        resolution (read-only), accepted, location lock, stale-binding release, token binding, head
+        (duplicate / superseded), resume-or-(disk, materialize, policy, encode), build the fact, sink
+        put (media, then the page), verify, purge, public check, prune, ONE commit, reply, ack."""
         ports = self.ports
         delivery.progress()
 
@@ -608,6 +609,7 @@ class Pipeline:
             # The binding is the atomic decision for one name: the first to bind wins, whatever
             # the pre-lock resolution saw (a concurrent first publish of one name from two machines).
             now = ports.clock()
+            self._release_if_stale(delivery, view, keep=token)
             bound, _ = self.ledger.bind_video_token(view.name, token, basis, view.command_id, contract.iso(now))
             if bound != token:
                 view = self._with_token(view, bound)
@@ -622,7 +624,7 @@ class Pipeline:
                 reply = self._video_reply(view, "duplicate", now, url_changed=changed, event_ids=[fact_id])
                 return self._commit_and_answer(
                     delivery, view, reply, final=True, now=now,
-                    location=self._location_row(delivery, view, head),
+                    location=self._location_row(delivery, view, head, fact_id=fact_id),
                 )
 
             if head is not None and (
@@ -639,6 +641,10 @@ class Pipeline:
                 self.ledger.release_video_token(view.name, view.command_id)
                 raise
             encoded = ws.finished()  # a finished encode is reused: no second ffmpeg run
+            if encoded is not None and encoded.details.get("token") != view.video["token"]:  # type: ignore[index]
+                # Finished under another token (the binding moved between deliveries): its page names
+                # that token's URL, so it is built again for this one.
+                encoded = None
             if encoded is None:
                 encoded = self._encode(delivery, view, ws)
 
@@ -650,7 +656,7 @@ class Pipeline:
             reply = self._video_reply(view, "published", now, url_changed=changed, event_ids=[fact["id"]])
             self._video_publish(delivery, view, encoded)
 
-            location = self._location_row(delivery, view, head)
+            location = self._location_row(delivery, view, head, fact_id=fact["id"])
             outbox = {"event_id": fact["id"], "envelope_json": contract.dumps(fact)}
             return self._commit_and_answer(
                 delivery, view, reply, final=True, now=now, outbox=outbox, location=location
@@ -659,11 +665,15 @@ class Pipeline:
     # -- token authority (story 3.3)
 
     def _resolve_token(self, delivery: Delivery, view: CommandView) -> tuple[str, str]:
-        """The token this name is published under, read-only: the ledger binding, else the newest
-        R2 page for the name (a video published before the service existed), else the token the
-        client sent. Returns ``(token, basis)``."""
+        """The token this name is published under, read-only: the ledger binding while its token
+        still holds something, else the newest R2 page for the name (a video published before the
+        service existed), else the token the client sent. Returns ``(token, basis)``.
+
+        A binding whose token holds nothing (the name was deleted outside the service, e.g. legacy
+        ``video.py --delete``, or its first publish was refused after it bound) is not followed: the
+        deleted URL must not come back, and the client's new token (``--new``, a fresh mint) wins."""
         bound = self.ledger.video_token(view.name)
-        if bound is not None:
+        if bound is not None and self._token_holds(delivery, bound, view.name):
             return bound, "ledger"
         delivery.progress()
         with _heartbeat(delivery):
@@ -671,6 +681,28 @@ class Pipeline:
         if found is not None:
             return found, "sink"
         return view.video["token"], "sent"  # type: ignore[index]
+
+    def _token_holds(self, delivery: Delivery, token: str, name: str) -> bool:
+        """Does the sink still hold anything under ``token``? The page answers first (one HEAD); only
+        a missing page lists the prefix (a first publish that put its media and died keeps its token)."""
+        delivery.progress()
+        with _heartbeat(delivery):
+            if self.ports.video.sha256(f"{token}/{name}") is not None:  # type: ignore[union-attr]
+                return True
+            return bool(self.ports.video.list_keys(f"{token}/"))  # type: ignore[union-attr]
+
+    def _release_if_stale(self, delivery: Delivery, view: CommandView, keep: str) -> None:
+        """Inside the location lock (one name, one lock): drop the name's binding when its token
+        holds nothing and differs from the token this command resolved, so the bind below records
+        the new one. A binding is only ever dropped by the token it holds."""
+        held = self.ledger.video_token(view.name)
+        if held is None or held == keep or self._token_holds(delivery, held, view.name):
+            return
+        if self.ledger.release_stale_video_token(view.name, held):
+            log.info(
+                "video token binding for %s released: its token holds nothing (command %s)",
+                view.name, view.command_id,
+            )
 
     @staticmethod
     def _with_token(view: CommandView, token: str) -> CommandView:
@@ -706,16 +738,20 @@ class Pipeline:
 
     def _video_duplicate(self, delivery: Delivery, view: CommandView, head: dict | None) -> str | None:
         """The id of the fact a duplicate answers with, or None when the command must be built.
-        A duplicate is the same key and meta at the head, not deleted, whose first fact is in the
-        ledger and whose every output the sink still serves (a lost object makes the answer false)."""
+        A duplicate is the same content (``dedupe_key``: the token left out) and meta at the head, not
+        deleted, whose fact the head names, and whose every output the sink still serves under the
+        bound token (a lost object, or a binding that moved to a new token, makes the answer false)."""
         if (
             head is None
-            or head["head_key"] != view.idempotency_key
+            or head["head_key"] != view.dedupe_key
             or head["head_meta_sha256"] != view.meta_sha256
             or head["deleted"]
         ):
             return None
-        stored = self.ledger.fact_by_key(view.idempotency_key)
+        # The head names its fact: two keys can yield one fact id (the outbox keeps the first
+        # command's row), so the fact is never looked up through the command that wrote the head.
+        fact_id = head.get("head_fact_id")
+        stored = self.ledger.outbox_envelope(fact_id) if fact_id else self.ledger.fact_by_key(view.idempotency_key)
         if stored is None:
             return None
         try:
@@ -874,9 +910,12 @@ class Pipeline:
             "actor": view.actor,
         }
 
-    def _location_row(self, delivery: Delivery, view: CommandView, head: dict | None) -> dict:
+    def _location_row(
+        self, delivery: Delivery, view: CommandView, head: dict | None, fact_id: str | None = None
+    ) -> dict:
         """The location head after ``view`` is applied (or answered ``duplicate``): the watermark
-        never moves backwards and ``head_seq`` is the highest stream sequence seen for it."""
+        never moves backwards and ``head_seq`` is the highest stream sequence seen for it. The head
+        keys on ``view.dedupe_key`` and names the fact the location now answers with."""
         watermark = view.requested_at
         head_seq = self._stream_seq(delivery)
         if head is not None:
@@ -886,12 +925,13 @@ class Pipeline:
         return {
             "location": view.location,
             "artifact_id": view.artifact_id,
-            "head_key": view.idempotency_key,
+            "head_key": view.dedupe_key,
             "head_meta_sha256": view.meta_sha256,
             "watermark": contract.iso(watermark),
             "deleted": 0,
             "share_token_sha256": view.share_token_sha256,
             "head_seq": head_seq,
+            "head_fact_id": fact_id,
         }
 
     @staticmethod

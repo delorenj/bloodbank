@@ -330,6 +330,28 @@ class CommandView:
     def secrets(self) -> tuple[str, ...]:
         return (self.share_token,) if self.share_token else ()
 
+    @property
+    def dedupe_key(self) -> str:
+        """The key the location head compares to answer ``duplicate`` (AD-5).
+
+        page, file, folder and share: the ``idempotency_key``. r2-video (video, gallery): the same
+        formula with ``video.token`` left out of the options, besides ``token_source``. The service
+        owns the token (story 3.3): a rerun of unchanged content that sent another token (``--new``,
+        or a client whose R2 lookup failed and minted one) is the same content at the same name, so
+        it must not be built again. The wire ``idempotency_key`` is untouched (it is the command's
+        own and the validator recomputes it); this key is service-internal and only ever stored in
+        the location head. The token still decides WHERE: the duplicate check reads the stored
+        objects under the bound token, whose page names its own URL."""
+        if self.host != VIDEO_HOST or self.video is None:
+            return self.idempotency_key
+        options: dict = {"video": {k: v for k, v in self.video.items() if k not in ("token", "token_source")}}
+        if self.kind == "gallery":
+            options["items"] = list(self.items or ())
+        blob = json.dumps(options, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        options_sha = hashlib.sha256(blob.encode("utf-8")).hexdigest()
+        location = project_artifact_location(self.host, self.slug, None, self.name)
+        return str(uuid.uuid5(PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, f"{location}|{self.manifest_sha256}|{options_sha}"))
+
 
 MAX_URL_CHARS = 2048  # the reply and fact schemas' https_url limit (the command schema has none)
 

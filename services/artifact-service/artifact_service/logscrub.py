@@ -1,7 +1,8 @@
 """Keep secrets out of the service's logs (AD-19). Stdlib only.
 
 ``RedactingFilter`` rewrites every record that reaches a handler it is attached to: the S3 secret
-key, the hub token, any share token value present in the environment, and presigned query
+key, the hub token, the R2 key pair and the Cloudflare purge token (story 3.3), any share token
+value present in the environment, and presigned query
 parameters (``X-Amz-Signature``, ``X-Amz-Credential``, ``X-Amz-Security-Token``) become
 ``<redacted>``. The message, its args, the traceback text and the stack text are all covered.
 ``install(env)`` attaches the filter to the root handlers (a filter on a logger does not see
@@ -21,13 +22,22 @@ REDACTED = "<redacted>"
 CLAMPED_LOGGERS = ("botocore", "boto3", "urllib3", "s3transfer", "nats")
 MIN_SECRET_LENGTH = 4  # shorter values would mangle ordinary log text
 
-_SECRET_ENV = ("ARTIFACT_SERVICE_S3_SECRET_KEY", "ARTIFACT_SERVICE_HUB_TOKEN")
+# Every credential the unit's `op run` resolves into the environment. The S3 access key is left out on
+# purpose (it is the service's readable name, `artifact-service`); the R2 access key id is not a name,
+# so it is redacted with its secret. The R2 endpoint and the Cloudflare zone id are not secrets.
+_SECRET_ENV = (
+    "ARTIFACT_SERVICE_S3_SECRET_KEY",
+    "ARTIFACT_SERVICE_HUB_TOKEN",
+    "ARTIFACT_SERVICE_R2_ACCESS_KEY",
+    "ARTIFACT_SERVICE_R2_SECRET_KEY",
+    "ARTIFACT_SERVICE_CF_PURGE_TOKEN",
+)
 _PRESIGNED = re.compile(r"(X-Amz-(?:Signature|Credential|Security-Token))=[^&\s\"'<>]+", re.IGNORECASE)
 
 
 def secrets_from_env(env: Mapping[str, str]) -> list[str]:
-    """The secret values the service holds: the S3 secret key, the hub token, and every env var
-    whose name mentions a share token."""
+    """The secret values the service holds: every name in ``_SECRET_ENV`` and every env var whose
+    name mentions a share token."""
     names = [n for n in env if n in _SECRET_ENV or "SHARE_TOKEN" in n.upper()]
     return [v.strip() for n in names if len(v := (env.get(n) or "").strip()) >= MIN_SECRET_LENGTH]
 

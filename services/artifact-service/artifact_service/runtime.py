@@ -29,6 +29,7 @@ __all__ = [
     "FILTER_SUBJECT",
     "HEAVY_KINDS",
     "LANE_SIZES",
+    "STOP_GRACE_S",
     "STREAM",
     "ConsumerPlan",
     "Lanes",
@@ -52,6 +53,10 @@ FILTER_SUBJECT = "bloodbank.cmd.project.artifact.create"
 REPLY_SUBJECT = "bloodbank.rpy.project.artifact.create"
 FACT_SUBJECT = "bloodbank.evt.project.artifact.published"
 ACK_WAIT_S = 120
+# How long a stop waits for running commands before it kills the encoder's children (an ffmpeg
+# under ``heavy`` lives outside the unit's cgroup). Below the unit's TimeoutStopSec=120, leaving
+# room for the nak, the outbox drain and the close.
+STOP_GRACE_S = 90.0
 PROGRESS_INTERVAL_S = 15.0
 LANE_SIZES = {"fast": 4, "heavy": 1}
 HEAVY_KINDS = frozenset({"video", "gallery"})
@@ -296,10 +301,16 @@ class Lanes:
         sizes: dict[str, int] | None = None,
         *,
         classify: Callable[[bytes], str] = lane_for,
+        stop_grace: float | None = None,
+        on_grace: Callable[[], Any] | None = None,
     ) -> None:
         self.sizes = dict(sizes or LANE_SIZES)
         self._handler = handler
         self._classify = classify
+        # Shutdown waits ``stop_grace`` seconds for running work, then calls ``on_grace`` (the
+        # runtime kills the encoder's children) and waits for the work to end. None: wait forever.
+        self._stop_grace = stop_grace
+        self._on_grace = on_grace
         self._pools = {
             lane: ThreadPoolExecutor(max_workers=size, thread_name_prefix=f"lane-{lane}")
             for lane, size in self.sizes.items()
@@ -379,9 +390,29 @@ class Lanes:
 
     def shutdown(self) -> list[Any]:
         """Stop taking work, let running deliveries finish, and return the deliveries that never
-        started (the caller naks them so they are redelivered at once)."""
+        started (the caller naks them so they are redelivered at once). Running work that outlives
+        the stop grace gets ``on_grace`` once (its children are killed, it ends transient)."""
         with self._lock:
             self._closing = True
+        if self._stop_grace is not None and self._on_grace is not None:
+            deadline = time.monotonic() + self._stop_grace
+            while time.monotonic() < deadline:
+                with self._lock:
+                    if not self._running:
+                        break
+                time.sleep(0.05)
+            with self._lock:
+                late = len(self._running)
+            if late:
+                try:
+                    killed = self._on_grace()
+                    log.warning(
+                        "stop grace of %.0f s over with %d command(s) running: killed %s child process(es); "
+                        "the command is redelivered after the restart",
+                        self._stop_grace, late, killed,
+                    )
+                except Exception as exc:
+                    log.warning("stop grace over; killing the running children failed (%s)", type(exc).__name__)
         for pool in self._pools.values():
             pool.shutdown(wait=True)
         with self._lock:

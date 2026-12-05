@@ -7,6 +7,7 @@ share token: a share location is keyed by ``share_token_sha256`` (AD-19).
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -76,7 +77,9 @@ _LOCATION_COLUMNS = (
     "deleted",
     "share_token_sha256",
     "head_seq",
+    "head_fact_id",
 )
+_OPTIONAL_LOCATION_COLUMNS = ("head_seq", "head_fact_id")  # absent from a row means NULL
 
 
 def default_path() -> Path:
@@ -148,6 +151,15 @@ def read_dead_letters(path: str | os.PathLike) -> list[dict] | None:
         db.close()
 
 
+def _reply_event_ids(reply_json: str) -> list[str]:
+    """``data.event_ids`` of a stored reply envelope (empty when absent or unreadable)."""
+    try:
+        ids = json.loads(reply_json)["data"]["event_ids"]
+    except (ValueError, KeyError, TypeError):
+        return []
+    return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
+
+
 class Ledger:
     """sqlite-backed ledger. Thread-safe: every operation runs under one lock."""
 
@@ -176,6 +188,8 @@ class Ledger:
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(location)")}
         if "head_seq" not in columns:  # AD-12: the stream sequence of the command at the head
             self._db.execute("ALTER TABLE location ADD COLUMN head_seq INTEGER")
+        if "head_fact_id" not in columns:  # epic 3 gate: the fact a video head answers a duplicate with
+            self._db.execute("ALTER TABLE location ADD COLUMN head_fact_id TEXT")
 
     def _secure(self) -> None:
         for suffix in ("", "-wal", "-shm"):
@@ -220,15 +234,31 @@ class Ledger:
         return dict(zip(_LOCATION_COLUMNS, found)) if found else None
 
     def fact_by_key(self, idempotency_key: str) -> str | None:
-        """The fact (envelope JSON) the newest ``published`` command with this idempotency key
-        left in the outbox, else None. A video's fact id covers its OUTPUTS, so it cannot be
-        derived from the key: a duplicate reads the first fact back from here."""
+        """The fact (envelope JSON) of the newest ``published`` command with this idempotency key,
+        else None. A video's fact id covers its OUTPUTS, so it cannot be derived from the key, and two
+        keys can yield one fact id (a renamed source, another encode mode): the outbox keeps only the
+        FIRST command's row for that id. So the fact is found through the command's own reply
+        (``data.event_ids``), never by joining the outbox on the command."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT reply_json FROM ledger WHERE idempotency_key = ? AND state = 'published' "
+                "ORDER BY updated_at DESC, rowid DESC",
+                (idempotency_key,),
+            ).fetchall()
+            for (reply_json,) in rows:
+                for event_id in _reply_event_ids(reply_json):
+                    found = self._db.execute(
+                        "SELECT envelope_json FROM outbox WHERE event_id = ?", (event_id,)
+                    ).fetchone()
+                    if found:
+                        return found[0]
+        return None
+
+    def outbox_envelope(self, event_id: str) -> str | None:
+        """The fact (envelope JSON) the outbox holds under ``event_id``, else None."""
         with self._lock:
             found = self._db.execute(
-                "SELECT o.envelope_json FROM outbox o JOIN ledger l ON l.command_id = o.command_id "
-                "WHERE l.idempotency_key = ? AND l.state = 'published' "
-                "ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1",
-                (idempotency_key,),
+                "SELECT envelope_json FROM outbox WHERE event_id = ?", (event_id,)
             ).fetchone()
         return found[0] if found else None
 
@@ -327,17 +357,19 @@ class Ledger:
                     )
                 if location is not None:
                     values = tuple(
-                        location.get(column) if column == "head_seq" else location[column]
+                        location.get(column) if column in _OPTIONAL_LOCATION_COLUMNS else location[column]
                         for column in _LOCATION_COLUMNS
                     )
                     db.execute(
                         "INSERT INTO location(location, artifact_id, head_key, head_meta_sha256, "
-                        "watermark, deleted, share_token_sha256, head_seq) VALUES(?,?,?,?,?,?,?,?) "
+                        "watermark, deleted, share_token_sha256, head_seq, head_fact_id) "
+                        "VALUES(?,?,?,?,?,?,?,?,?) "
                         "ON CONFLICT(location) DO UPDATE SET artifact_id=excluded.artifact_id, "
                         "head_key=excluded.head_key, head_meta_sha256=excluded.head_meta_sha256, "
                         "watermark=excluded.watermark, deleted=excluded.deleted, "
                         "share_token_sha256=excluded.share_token_sha256, "
-                        "head_seq=MAX(COALESCE(location.head_seq, 0), COALESCE(excluded.head_seq, 0))",
+                        "head_seq=MAX(COALESCE(location.head_seq, 0), COALESCE(excluded.head_seq, 0)), "
+                        "head_fact_id=excluded.head_fact_id",
                         values,
                     )
                 if dead_letter is not None:
@@ -380,6 +412,15 @@ class Ledger:
         object was written, so the name must stay free to take another token)."""
         with self._lock:
             self._db.execute("DELETE FROM video_token WHERE name = ? AND command_id = ?", (name, command_id))
+
+    def release_stale_video_token(self, name: str, token: str) -> bool:
+        """Drop ``name``'s binding when it still holds ``token`` (the caller found nothing stored
+        under that token: a delete outside the service, or a first publish refused after it bound).
+        Keyed by the token, so a binding another command has just replaced is never dropped.
+        Returns True when a row was removed."""
+        with self._lock:
+            cur = self._db.execute("DELETE FROM video_token WHERE name = ? AND token = ?", (name, token))
+            return cur.rowcount > 0
 
     def record_token_override(
         self, command_id: str, name: str, sent_token: str, kept_token: str, now: str

@@ -138,5 +138,6 @@ claudemap-maps.json
 # Re-delete the line if init puts it back.
 !.bmad-loop/policy.toml
 .bmad-loop/runs/
+.bmad-loop/archive/
 .bmad-loop/cache/
 _bmad/render/

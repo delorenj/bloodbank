@@ -26,6 +26,7 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -147,10 +148,36 @@ class Runner(Protocol):
 
 class SubprocessRunner:
     """``Runner`` over ``subprocess.Popen``: a ``communicate(timeout=tick)`` loop, so progress goes
-    out while ffmpeg works and a hung child is killed (with its process group) at the deadline."""
+    out while ffmpeg works and a hung child is killed (with its process group) at the deadline.
+
+    Every live child is tracked, so the service's stop path can end them (``kill_running``): an
+    encode runs under ``heavy``, whose ``systemd-run --scope`` moves it OUT of the unit's cgroup, so
+    systemd's SIGKILL at TimeoutStopSec would otherwise leave ffmpeg running with no deadline."""
 
     def __init__(self, tick_interval: float = TICK_S) -> None:
         self.tick_interval = tick_interval
+        self._live: set[subprocess.Popen] = set()
+        self._live_lock = threading.Lock()
+
+    def running(self) -> int:
+        """How many children are running now."""
+        with self._live_lock:
+            return sum(1 for proc in self._live if proc.poll() is None)
+
+    def kill_running(self) -> int:
+        """SIGKILL every running child's process group (the stop path). Returns how many. The
+        ``run`` call waiting on each sees a signal exit (a transient answer: nak, redelivered)."""
+        with self._live_lock:
+            live = [proc for proc in self._live if proc.poll() is None]
+        for proc in live:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        return len(live)
 
     def run(self, argv: Sequence[str], *, timeout: float, tick: Callable[[], None]) -> RunResult:
         try:
@@ -165,6 +192,8 @@ class SubprocessRunner:
             )
         except (FileNotFoundError, PermissionError, NotADirectoryError):
             raise ToolNotFound(Path(str(argv[0])).name) from None
+        with self._live_lock:
+            self._live.add(proc)
         deadline = time.monotonic() + timeout
         try:
             while True:
@@ -181,6 +210,9 @@ class SubprocessRunner:
             if proc.poll() is None:
                 self._kill(proc)
             raise
+        finally:
+            with self._live_lock:
+                self._live.discard(proc)
 
     @staticmethod
     def _kill(proc: subprocess.Popen) -> None:
@@ -898,10 +930,12 @@ class VideoEncoder:
         return self.free_bytes(self.work_root) >= 2 * int(bytes_total) + self.reserve_bytes
 
     def recover(self) -> None:
-        """Startup sweep: a directory without ``done.json`` is a crash leftover; a finished one is
-        kept for the resume, and dropped once it is older than ``finished_ttl``."""
+        """Startup sweep: first end any encoder child a previous run left behind (``kill_orphans``),
+        then: a directory without ``done.json`` is a crash leftover; a finished one is kept for the
+        resume, and dropped once it is older than ``finished_ttl``."""
         if not self.work_root.is_dir():
             return
+        self.kill_orphans()
         now = self.clock()
         for entry in self.work_root.iterdir():
             try:
@@ -914,6 +948,41 @@ class VideoEncoder:
                     ws.remove()
             except OSError as exc:
                 log.warning("work dir sweep skipped an entry (%s)", type(exc).__name__)
+
+    def kill_orphans(self) -> int:
+        """SIGKILL every process of this user whose command line names a path under the work root:
+        an ffmpeg a SIGKILLed service left in its ``heavy`` scope (outside the unit's cgroup, so
+        systemd never killed it), still writing into a work dir this sweep is about to delete and
+        competing with the redelivered command's encode. Linux ``/proc`` only; elsewhere a no-op.
+        Returns how many were killed."""
+        proc_root = Path("/proc")
+        if not proc_root.is_dir():
+            return 0
+        roots = {
+            str(r).rstrip("/") + "/"
+            for r in (self.work_root, os.path.abspath(self.work_root), self.work_root.resolve())
+        }
+        me, uid = os.getpid(), os.getuid()
+        killed = 0
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit() or int(entry.name) == me:
+                continue
+            try:
+                if entry.stat().st_uid != uid:
+                    continue
+                args = (entry / "cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+            except OSError:
+                continue
+            if not any(root in arg for arg in args for root in roots):
+                continue
+            try:
+                os.kill(int(entry.name), signal.SIGKILL)
+                killed += 1
+            except OSError:
+                pass
+        if killed:
+            log.warning("killed %d encoder process(es) a previous run left in the work dir", killed)
+        return killed
 
     # -- build
 
@@ -1012,6 +1081,7 @@ class VideoEncoder:
             "height": final["height"],
             "duration": final["duration"],
             "bytes": mp4.bytes,
+            "token": opts.get("token"),  # the page names this token's URL: a resume checks it
         }
         return ws.write_done(outputs, details)
 
@@ -1090,7 +1160,7 @@ class VideoEncoder:
         outputs.append(
             _write_page(ws, name, render_gallery(url=url, title=title, desc=desc, items=cards))
         )
-        return ws.write_done(outputs, {"mode": "gallery", "items": details_items})
+        return ws.write_done(outputs, {"mode": "gallery", "items": details_items, "token": opts.get("token")})
 
 
 # --------------------------------------------------------------------------- local sink

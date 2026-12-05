@@ -12,11 +12,20 @@ from artifact_service.logscrub import REDACTED, RedactingFilter, install, secret
 S3_SECRET = "wJalrXUtnFEMI/" + "K7MDENG/bPxRfiCYEXAMPLEKEY"  # the AWS docs dummy, split on purpose
 HUB = "0123456789abcdef0123"
 SHARE = "feedfacefeedfacefeedfaceFEEDFACE"
+# Story 3.3's R2 and Cloudflare credentials (dummies): the R2 key pair and the purge bearer token.
+R2_ACCESS = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+R2_SECRET = "r2" + "secretVALUE0123456789abcdefABCDEF"
+CF_PURGE = "cf" + "purgeTOKEN987654-_abcdefghijkl"
 ENV = {
     "ARTIFACT_SERVICE_S3_ACCESS_KEY": "artifact-service",
     "ARTIFACT_SERVICE_S3_SECRET_KEY": S3_SECRET,
     "ARTIFACT_SERVICE_HUB_TOKEN": HUB,
     "ARTIFACT_SERVICE_SHARE_TOKEN": SHARE,
+    "ARTIFACT_SERVICE_R2_ACCESS_KEY": R2_ACCESS,
+    "ARTIFACT_SERVICE_R2_SECRET_KEY": R2_SECRET,
+    "ARTIFACT_SERVICE_R2_ENDPOINT": "https://example.r2.cloudflarestorage.com",
+    "ARTIFACT_SERVICE_CF_PURGE_TOKEN": CF_PURGE,
+    "ARTIFACT_SERVICE_CF_ZONE_ID": "0123456789abcdef0123456789abcdef",
     "LOG_LEVEL": "INFO",
 }
 PRESIGNED = (
@@ -40,15 +49,15 @@ def logger():
     log.handlers[:] = []
 
 
-def test_secrets_come_from_the_secret_key_the_hub_token_and_share_tokens_only():
+def test_secrets_come_from_the_secret_keys_the_tokens_and_share_tokens_only():
     found = secrets_from_env(ENV)
-    assert sorted(found) == sorted([S3_SECRET, HUB, SHARE])
+    assert sorted(found) == sorted([S3_SECRET, HUB, SHARE, R2_ACCESS, R2_SECRET, CF_PURGE])
     assert "artifact-service" not in found  # the access key is the service's readable name
     assert secrets_from_env({"ARTIFACT_SERVICE_HUB_TOKEN": "", "X_SHARE_TOKEN_A": "  "}) == []
     assert secrets_from_env({"MY_SHARE_TOKEN": "abcdefgh"}) == ["abcdefgh"]
 
 
-@pytest.mark.parametrize("secret", [S3_SECRET, HUB, SHARE])
+@pytest.mark.parametrize("secret", [S3_SECRET, HUB, SHARE, R2_ACCESS, R2_SECRET, CF_PURGE])
 def test_a_secret_in_the_message_or_the_args_is_redacted(logger, secret):
     log, stream = logger
     log.warning(f"transient error: login failed for {secret} at node")
@@ -56,6 +65,26 @@ def test_a_secret_in_the_message_or_the_args_is_redacted(logger, secret):
     out = stream.getvalue()
     assert secret not in out
     assert out.count(REDACTED) == 2 and "(3)" in out
+
+
+def test_every_secret_env_the_r2_adapter_reads_is_covered():
+    """Story 3.3 added the R2 key pair and the Cloudflare purge token: the scrubber's list must name
+    every credential env the adapter reads (the endpoint and zone id are not secrets)."""
+    from artifact_service.adapters import r2_store
+
+    covered = set(logscrub._SECRET_ENV)
+    for name in (r2_store.R2_ACCESS_KEY_ENV, r2_store.R2_SECRET_KEY_ENV, r2_store.CF_PURGE_TOKEN_ENV):
+        assert name in covered
+
+
+def test_a_boto_or_purge_error_echoing_the_r2_secret_or_the_bearer_token_is_redacted(logger):
+    log, stream = logger
+    try:
+        raise RuntimeError(f"SignatureDoesNotMatch for {R2_SECRET}; Authorization: Bearer {CF_PURGE}")
+    except RuntimeError:
+        log.exception("purge failed")
+    out = stream.getvalue()
+    assert R2_SECRET not in out and CF_PURGE not in out and out.count(REDACTED) == 2
 
 
 def test_the_percent_encoded_secret_is_redacted_too(logger):
