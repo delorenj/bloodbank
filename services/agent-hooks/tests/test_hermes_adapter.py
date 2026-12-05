@@ -133,5 +133,54 @@ class HermesNativeWireTest(unittest.TestCase):
         self.assertEqual(data["working_directory"], PROJECT)
 
 
+def _tool_event(ce_type: str, hook: str, tool_call_id: str, tool_input: dict) -> dict:
+    """The shell-hooks wire for a tool hook: Hermes puts its call id under `extra`."""
+    extra = {"task_id": "t1", "tool_call_id": tool_call_id, "api_request_id": "req-1", "turn_id": "turn-1"}
+    if hook == "post_tool_call":
+        extra["result"] = '{"bytes_written": 5}'
+    return _shape(ce_type, {"hook_event_name": hook, "tool_name": "write_file", "tool_input": tool_input,
+                            "session_id": "20261205_200000_abcdef", "cwd": PROJECT, "profile": "p",
+                            "extra": extra})
+
+
+class HermesNestedToolCallIdTest(unittest.TestCase):
+    """DW-56: a call an execute_code script makes now carries Hermes' own `<outer id>#nested-<n>`
+    id on BOTH hooks; before, pre_tool_call sent "" and the adapter synthesized an input hash that
+    collided for identical calls (and post_tool_call never fired)."""
+
+    ARGS = {"path": "/tmp/x.txt", "content": "same"}
+
+    def both(self, call_id):
+        return (_tool_event("bloodbank.agent.tool.requested", "pre_tool_call", call_id, self.ARGS),
+                _tool_event("bloodbank.agent.tool.completed", "post_tool_call", call_id, self.ARGS))
+
+    def test_nested_id_is_used_verbatim_on_requested_and_completed(self):
+        requested, completed = self.both("call_ab12#nested-1")
+        self.assertEqual(requested["tool_call_id"], "call_ab12#nested-1")
+        self.assertEqual(completed["tool_call_id"], "call_ab12#nested-1")
+        self.assertEqual(requested["invocation_id"], completed["invocation_id"])
+
+    def test_identical_nested_calls_do_not_collide(self):
+        first, _ = self.both("call_ab12#nested-1")
+        second, _ = self.both("call_ab12#nested-2")
+        self.assertNotEqual(first["tool_call_id"], second["tool_call_id"])
+
+    def test_derived_ids_name_their_parent_call(self):
+        for call_id, parent in (("call_ab12#nested-3", "call_ab12"), ("tc1#0", "tc1"),  # connector batch entry
+                                ("call_ab12#nested-1#nested-2", "call_ab12#nested-1")):
+            for data in self.both(call_id):
+                self.assertEqual(data.get("parent_tool_call_id"), parent, call_id)
+        for call_id in ("call_ab12", "toolu_01AEw4", "functions.write_file:0"):
+            for data in self.both(call_id):
+                self.assertNotIn("parent_tool_call_id", data, call_id)
+
+    def test_an_id_less_call_still_gets_the_synthesized_fallback(self):
+        # Older Hermes, or a caller with no enclosing call: requested and completed still agree.
+        requested, completed = self.both("")
+        self.assertRegex(requested["tool_call_id"], r"^[0-9a-f]{32}$")
+        self.assertEqual(requested["tool_call_id"], completed["tool_call_id"])
+        self.assertNotIn("parent_tool_call_id", requested)
+
+
 if __name__ == "__main__":
     unittest.main()

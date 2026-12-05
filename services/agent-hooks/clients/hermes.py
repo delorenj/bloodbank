@@ -205,9 +205,11 @@ class HermesAdapter(ClientAdapter):
             }
 
         if ce_type == "bloodbank.agent.tool.requested":
+            call_id = _tool_call_id(correlation, flat)
             return {
                 "invocation_id": correlation,
-                "tool_call_id": _tool_call_id(correlation, flat),
+                "tool_call_id": call_id,
+                **_parent_call(call_id),
                 "tool_name": _tool_name(flat),
                 "arguments": _tool_arguments(flat) or {},
                 "working_directory": cwd,
@@ -215,9 +217,11 @@ class HermesAdapter(ClientAdapter):
             }
 
         if ce_type == "bloodbank.agent.tool.completed":
+            call_id = _tool_call_id(correlation, flat)
             data_out = {
                 "invocation_id": correlation,
-                "tool_call_id": _tool_call_id(correlation, flat),
+                "tool_call_id": call_id,
+                **_parent_call(call_id),
                 "tool_name": _tool_name(flat),
                 "outcome": _outcome(flat),
                 "working_directory": cwd,
@@ -334,11 +338,27 @@ def _tool_name(payload: dict) -> str:
 
 
 def _tool_call_id(session_id: str, payload: dict) -> str:
+    """Hermes' own call id, always preferred. Since DW-56 that includes a call an execute_code
+    script makes (`<outer id>#nested-<n>`, on both pre and post). The input-hash fallback is for an
+    id-less call only (older Hermes, a caller with no enclosing call): it pairs requested with
+    completed, but two identical calls in one session share it."""
     v = _value(payload, "tool_call_id", "tool_use_id", "id")
     if isinstance(v, str) and v:
         return v
     seed = f"{session_id}:{_tool_name(payload)}:{json.dumps(payload.get('tool_input'), sort_keys=True, default=str)}"
     return hashlib.sha1(seed.encode("utf-8"), usedforsecurity=False).hexdigest()[:32]
+
+
+# The two ids Hermes derives for a call made beneath another one: `<outer>#nested-<n>` (a call an
+# execute_code script makes, model_tools.enclosing_tool_call) and `<outer>#<position>` (a
+# connector batch entry, tools/connectors/dispatch.py). Greedy, so the parent is the nearest one.
+_DERIVED_CALL_ID = re.compile(r"^(?P<parent>.+)#(?:nested-\d+|\d+)$")
+
+
+def _parent_call(call_id: str) -> dict[str, str]:
+    """`{"parent_tool_call_id": <outer id>}` for a Hermes-derived id, else nothing."""
+    match = _DERIVED_CALL_ID.match(call_id or "")
+    return {"parent_tool_call_id": match.group("parent")} if match else {}
 
 
 def _outcome(payload: dict) -> str:

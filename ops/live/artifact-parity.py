@@ -40,10 +40,11 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
              `vault_created_facts` in parity-acknowledged.json are `acknowledged`.
   hook       write-family agent.tool.requested with no agent.tool.completed in the last --hook-hours (24),
              per actor.cli, paired by tool_call_id AND invocation_id (a session), so an id reused in another
-             session cannot mask a loss. Hermes calls made inside an execute_code script are out of the leg
-             (detail.nested_unpairable): hermes suppresses post_tool_call for them by design and the adapter
-             gives them a synthesized, collision-prone id (32 hex, payload.extra.tool_call_id empty), so they
-             can never pair (DW-56). DW-50, two rules:
+             session cannot mask a loss. Hermes calls made inside an execute_code script are measured like
+             any call: since hermes a4a21828208 (DW-56) they carry `<outer id>#nested-<n>` on both hooks
+             (detail.nested_measured). Only rows older than HOOK_NESTED_CUTOFF in the old shape (a
+             synthesized 32 hex id, payload.extra.tool_call_id empty, post_tool_call suppressed) are out of
+             the leg (detail.nested_unpairable); an old-shape row after it is a miss. DW-50, two rules:
              (A) a PROVABLY ABANDONED unpaired call is not a miss (detail.abandoned_count, a capped
              detail.abandoned sample with a reason). The proof is the CLI's own record of how the call ended,
              never the file system (a landed write whose file was later deleted or renamed looks exactly like
@@ -1094,16 +1095,27 @@ def leg_clean(leg: dict) -> bool:
     return leg.get("status") == "ok" and (not leg.get("missing") or bool(leg.get("tolerated")))
 
 
-# A hermes call made inside an execute_code script: hermes passes no native id (the adapter synthesizes a sha1
-# prefix of session + tool + input, services/agent-hooks/clients/hermes.py _tool_call_id) and suppresses its
-# post_tool_call, so it can never pair (DW-56). Both markers are required, so a shape change fails toward a miss.
-HOOK_NESTED_SQL = ("(r.actor->>'cli' = 'hermes' and r.data->>'tool_call_id' ~ '^[0-9a-f]{32}$' "
-                   "and r.data->'payload'->'extra'->>'tool_call_id' = '')")
+# A hermes call made inside an execute_code script BEFORE the DW-56 fix went live: hermes passed no native id (the
+# adapter synthesized a sha1 prefix of session + tool + input, services/agent-hooks/clients/hermes.py _tool_call_id)
+# and suppressed its post_tool_call, so it could never pair. Both markers are required, so a shape change fails
+# toward a miss. Hermes a4a21828208 gives such a call `<outer id>#nested-<n>` on both hooks, so from
+# HOOK_NESTED_CUTOFF (that build live in the gateway) a nested call is measured like any call
+# (detail.nested_measured) and an old-shape row past the cutoff is a miss, not an exclusion.
+HOOK_NESTED_CUTOFF = dt.datetime(2026, 12, 5, 20, 45, tzinfo=dt.timezone.utc)  # gateway restarted on a4a21828208 at 20:44:03Z
+HOOK_NESTED_ID_MARK = "#nested-"
+
+
+def hook_nested_sql(cutoff: dt.datetime) -> str:
+    return ("(r.actor->>'cli' = 'hermes' and r.data->>'tool_call_id' ~ '^[0-9a-f]{32}$' "
+            "and r.data->'payload'->'extra'->>'tool_call_id' = '' "
+            f"and r.time < {sql_str(cutoff.isoformat())})")
+
+
 HOOK_TARGET_SQL = ("coalesce(r.data->'arguments'->>'file_path', r.data->'arguments'->>'notebook_path', "
                    "r.data->'arguments'->>'path', r.data->'payload'->'tool_input'->>'path')")
 
 
-def hook_sql(since: dt.datetime, grace: dt.datetime) -> str:
+def hook_sql(since: dt.datetime, grace: dt.datetime, nested_cutoff: dt.datetime | None = None) -> str:
     """The hook leg's one query. Set based: the completed (call id, session) pairs of the window are collected
     once and hash joined. The earlier correlated `exists(... c.data @> jsonb_build_object(...))` ran a detoasting
     scan of every completed row after each request (234 s on the 43 GB events table, past the 180 s client
@@ -1115,7 +1127,7 @@ def hook_sql(since: dt.datetime, grace: dt.datetime) -> str:
         "r.data->>'tool_call_id' as call_id, coalesce(r.data->>'invocation_id', '') as session, "
         f"{HOOK_TARGET_SQL} as target, r.data->'payload'->>'profile' as profile, "
         "coalesce(r.data->>'hostname', r.data->>'host') as host, "
-        f"coalesce({HOOK_NESTED_SQL}, false) as nested "
+        f"coalesce({hook_nested_sql(nested_cutoff or HOOK_NESTED_CUTOFF)}, false) as nested "
         "from events r where r.type = 'bloodbank.agent.tool.requested' "
         f"and r.time > {sql_str(since.isoformat())} and r.time < {sql_str(grace.isoformat())} "
         f"and lower(r.data->>'tool_name') in ({tools}) and coalesce(r.data->>'tool_call_id', '') <> ''), "
@@ -1136,12 +1148,13 @@ def leg_hook(src: Sources, now: dt.datetime, a) -> dict:
     except SourceError as exc:
         return errored("hook", exc)
     per_cli, missing_cli, nested = Counter(), Counter(), Counter()
-    unpaired = []
+    unpaired, nested_measured = [], 0
     for r in rows:
         if r.get("nested"):
             nested[r.get("tool") or "unknown"] += 1
             continue
         per_cli[r.get("cli") or "unknown"] += 1
+        nested_measured += HOOK_NESTED_ID_MARK in (r.get("call_id") or "")
         if not r.get("done"):
             unpaired.append(r)
     looked_up = hook_records(src, unpaired)
@@ -1168,6 +1181,7 @@ def leg_hook(src: Sources, now: dt.datetime, a) -> dict:
                      "unpaired_by_cli": dict(missing_cli), "abandoned_count": sum(abandoned_cli.values()),
                      "abandoned_by_cli": dict(abandoned_cli), "abandoned": sample,
                      "nested_unpairable": sum(nested.values()), "nested_unpairable_by_tool": dict(nested),
+                     "nested_cutoff": HOOK_NESTED_CUTOFF.isoformat(), "nested_measured": nested_measured,
                      "records_read": len(looked_up), "budget": a.hook_unpaired_budget,
                      "allowed": sum(allowed_by_cli.values()), "allowed_by_cli": allowed_by_cli,
                      "over_budget_by_cli": over}

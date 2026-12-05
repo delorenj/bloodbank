@@ -916,6 +916,18 @@ class HookAbandonedAndBudget(unittest.TestCase):
         self.assertEqual((leg["detail"]["nested_unpairable"], leg["detail"]["nested_unpairable_by_tool"]),
                          (2, {"write_file": 2}))
 
+    def test_nested_calls_with_hermes_ids_are_measured_like_any_call(self):
+        # Since the DW-56 fix hermes gives a nested call `<outer>#nested-<n>` and fires its post hook: such a call
+        # is in the leg, pairs when its completed landed and is a miss when it did not.
+        rows = [self.row(1, cli="hermes", tool="write_file", call_id="call_X#nested-1", done=True),
+                self.row(2, cli="hermes", tool="write_file", call_id="call_X#nested-2", done=False),
+                self.row(3, cli="hermes", tool="patch", done=True)]
+        leg = self.leg(rows)
+        self.assertEqual((leg["expected"], leg["missing"]), (3, 1))
+        self.assertEqual(self.miss_ids(leg), ["hook:call_X#nested-2"])
+        self.assertEqual((leg["detail"]["nested_measured"], leg["detail"]["nested_unpairable"]), (2, 0))
+        self.assertEqual(leg["detail"]["nested_cutoff"], ap.HOOK_NESTED_CUTOFF.isoformat())
+
     def test_abandoned_sample_is_capped_but_the_count_is_exact(self):
         n = ap.ABANDONED_SAMPLE_CAP + 10
         records = {("claude", "sess-0001"): {f"t{i}": self.rec(True) for i in range(n)}}
@@ -1166,9 +1178,16 @@ class HookSqlShapes(unittest.TestCase):
                      "r.data->'payload'->>'profile'",  # hermes record store
                      "coalesce(r.data->>'invocation_id', '') as session",  # claude record store + pairing
                      "r.data->'payload'->'extra'->>'tool_call_id' = ''",  # nested hermes marker
+                     f"r.time < {ap.sql_str(ap.HOOK_NESTED_CUTOFF.isoformat())}",  # only before the DW-56 deploy
                      "done.call_id = req.call_id and done.session = req.session"):
             self.assertIn(expr, sql)
         self.assertNotIn("patch_text", sql)  # no codex patch parsing: no codex apply_patch shape exists on the bus
+
+    def test_the_nested_exclusion_ends_at_the_hermes_deploy(self):
+        # Hermes a4a21828208 (DW-56) went live with the gateway restart; a nested-shaped row after it is a miss.
+        self.assertEqual(ap.HOOK_NESTED_CUTOFF.tzinfo, dt.timezone.utc)
+        self.assertGreater(ap.HOOK_NESTED_CUTOFF, dt.datetime(2026, 12, 5, 20, 5, tzinfo=dt.timezone.utc))
+        self.assertLess(ap.HOOK_NESTED_CUTOFF, dt.datetime(2026, 12, 6, tzinfo=dt.timezone.utc))
 
 
 def _postgres_reachable() -> bool:
@@ -1215,7 +1234,7 @@ class HookSqlOnPostgres(unittest.TestCase):
         return {"outcome": "success", "tool_name": tool, "tool_call_id": call_id, "invocation_id": session}
 
     def test_the_real_sql_pairs_extracts_and_flags_on_recorded_shapes(self):
-        nested_id = "2b9ac90904a72f052976f55bc9807e6b"
+        nested_id, late_id = "2b9ac90904a72f052976f55bc9807e6b", "9c1b6c2a4f3e8d7b0a1928374655aabb"
         events = [
             self.ev(1, 600, "requested", "claude", self.claude("Edit", "toolu_A", "S1", file_path="/x/a.kt")),
             self.ev(2, 599, "completed", "claude", self.completed("toolu_A", "S1")),
@@ -1231,14 +1250,22 @@ class HookSqlOnPostgres(unittest.TestCase):
             self.ev(11, 5, "requested", "claude", self.claude("Write", "toolu_F", "S1", file_path="/x/f")),  # in grace
             self.ev(12, 1600, "requested", "claude", self.claude("Write", "toolu_G", "S1", file_path="/x/g")),  # too old
             self.ev(13, 530, "requested", "claude", self.claude("Write", "", "S1", file_path="/x/h")),  # no call id
+            # After the DW-56 deploy (the cutoff, 525 min ago here): an old-shape nested row is measured (a miss),
+            # and a fixed hermes' nested call carries its own `<outer>#nested-<n>` id on both events and pairs.
+            self.ev(14, 520, "requested", "hermes", self.hermes("write_file", late_id, "", "/y/scratch/u.json")),
+            self.ev(15, 515, "requested", "hermes", self.hermes("write_file", "call_D#nested-1", "call_D#nested-1",
+                                                                "/y/scratch/v.json")),
+            self.ev(16, 514, "completed", "hermes", self.completed("call_D#nested-1", "20261205_114556_67a7ad",
+                                                                   "write_file")),
         ]
-        sql = ap.hook_sql(self.T0 - dt.timedelta(hours=24), self.T0 - dt.timedelta(minutes=15))
+        sql = ap.hook_sql(self.T0 - dt.timedelta(hours=24), self.T0 - dt.timedelta(minutes=15),
+                          nested_cutoff=self.T0 - dt.timedelta(minutes=525))
         self.assertTrue(sql.startswith("with req as ("))
         shadowed = sql.replace("with req as (", "with events(id, time, type, actor, data) as (values "
                                + ", ".join(events) + "), req as (", 1)
         rows = {r["call_id"]: r for r in ap.Sources().psql_rows(shadowed)}
         self.assertEqual(set(rows), {"toolu_A", "toolu_B", "toolu_C", "call_D", nested_id,
-                                     "0123456789abcdef0123456789abcdef"})
+                                     "0123456789abcdef0123456789abcdef", late_id, "call_D#nested-1"})
         pick = lambda r: (r["cli"], r["done"], r["target"], r["session"], r["profile"], r["nested"])  # noqa: E731
         self.assertEqual(pick(rows["toolu_A"]), ("claude", True, "/x/a.kt", "S1", None, False))
         self.assertEqual(pick(rows["toolu_B"]), ("claude", False, "/x/b.py", "S1", None, False))
@@ -1246,10 +1273,14 @@ class HookSqlOnPostgres(unittest.TestCase):
         self.assertEqual(pick(rows["call_D"]), ("hermes", True, "/y/b.mjs", "20261205_114556_67a7ad", "mdh-pm", False))
         self.assertEqual(pick(rows[nested_id])[5], True)
         self.assertEqual(pick(rows["0123456789abcdef0123456789abcdef"])[5], False)  # a native id is never nested
+        self.assertEqual(pick(rows[late_id])[1::4], (False, False))  # past the cutoff: measured, unpaired
+        self.assertEqual(pick(rows["call_D#nested-1"]), ("hermes", True, "/y/scratch/v.json",
+                                                         "20261205_114556_67a7ad", "mdh-pm", False))
         leg = ap.leg_hook(type("S", (ap.Sources,), {"psql_rows": lambda s, q: list(rows.values()),
                                                    "tool_records": lambda s, c, k, i: None})(),
                           self.T0, args(Path(tempfile.mkdtemp())))
-        self.assertEqual((leg["expected"], leg["missing"], leg["detail"]["nested_unpairable"]), (5, 3, 1))
+        self.assertEqual((leg["expected"], leg["missing"], leg["detail"]["nested_unpairable"],
+                          leg["detail"]["nested_measured"]), (7, 4, 1, 1))
 
 
 class CommandSources(ap.Sources):
