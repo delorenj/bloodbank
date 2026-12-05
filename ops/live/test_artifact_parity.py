@@ -806,6 +806,240 @@ class SidecarVaultHook(unittest.TestCase):
         self.assertEqual(leg["detail"]["unpaired_by_cli"], {"claude": 1})
 
 
+class HookAbandonedAndBudget(unittest.TestCase):
+    """DW-50: unpaired write calls that provably never landed are not misses; the remainder is tolerated within
+    a rate budget (clean for ok/streak/exit/reset-alert) and still a listed miss."""
+
+    REQ_MIN = 600  # the requests happened 600 minutes before NOW
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.work = self.tmp / "work"
+        self.work.mkdir()
+
+    def touch(self, name: str, minutes_ago: float) -> str:
+        import os
+        path = self.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+        when = (NOW - dt.timedelta(minutes=minutes_ago)).timestamp()
+        os.utime(path, (when, when))
+        return str(path)
+
+    def row(self, n, done=False, tool="Write", cli="claude", **kw):
+        return {"id": str(n), "time": iso(self.REQ_MIN), "cli": cli, "tool": tool, "call_id": f"t{n}", "done": done, **kw}
+
+    def leg(self, rows, **kw):
+        return ap.leg_hook(FakeSources(self.tmp, hook_rows=rows), NOW, args(self.tmp, **kw))
+
+    def miss_ids(self, leg):
+        return [m["id"] for m in leg["misses"]]
+
+    def test_old_mtime_is_abandoned(self):
+        leg = self.leg([self.row(1, target=self.touch("a.py", self.REQ_MIN + 60))], hook_unpaired_budget=0)
+        self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (0, 1))
+        self.assertEqual(leg["detail"]["abandoned"][0]["id"], "hook:t1")
+        self.assertIn("old mtime", leg["detail"]["abandoned"][0]["reason"])
+        self.assertEqual(leg["expected"], 1)  # abandoned calls still count as expected requests
+
+    def test_absent_file_with_parent_present_is_abandoned(self):
+        leg = self.leg([self.row(1, target=str(self.work / "never-written.py"))])
+        self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (0, 1))
+        self.assertIn("absent, parent present", leg["detail"]["abandoned"][0]["reason"])
+
+    def test_newer_mtime_is_not_abandoned(self):
+        leg = self.leg([self.row(1, target=self.touch("a.py", self.REQ_MIN - 5))])
+        self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (1, 0))
+        self.assertIn("mtime", leg["misses"][0]["reason"])
+
+    def test_clock_slack_a_file_written_within_two_seconds_of_the_request_is_not_abandoned(self):
+        near = self.touch("a.py", self.REQ_MIN + 1 / 60)  # 1 s before the request: inside the slack
+        far = self.touch("b.py", self.REQ_MIN + 5 / 60)  # 5 s before: outside it
+        leg = self.leg([self.row(1, target=near), self.row(2, target=far)], hook_unpaired_budget=0)
+        self.assertEqual(self.miss_ids(leg), ["hook:t1"])
+        self.assertEqual(leg["detail"]["abandoned_count"], 1)
+
+    def test_missing_parent_directory_is_not_abandoned(self):
+        leg = self.leg([self.row(1, target=str(self.work / "deleted-worktree" / "src" / "a.py"))])
+        self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (1, 0))
+        self.assertIn("parent directory missing", leg["misses"][0]["reason"])
+
+    def test_unknown_path_is_not_abandoned(self):
+        leg = self.leg([self.row(1), self.row(2, target="")])
+        self.assertEqual((leg["missing"], leg["detail"]["abandoned_count"]), (2, 0))
+        self.assertEqual({m["reason"] for m in leg["misses"]}, {"path unknown"})
+
+    def test_relative_path_needs_a_cwd_and_resolves_against_it(self):
+        old = self.touch("sub/a.py", self.REQ_MIN + 60)
+        self.assertEqual(old, str(self.work / "sub/a.py"))
+        no_cwd = self.leg([self.row(1, target="sub/a.py")])
+        self.assertEqual((no_cwd["missing"], no_cwd["misses"][0]["reason"]), (1, "relative path without cwd"))
+        rel_cwd = self.leg([self.row(1, target="sub/a.py", cwd="relative/dir")])
+        self.assertEqual(rel_cwd["misses"][0]["reason"], "relative path without cwd")
+        ok = self.leg([self.row(1, target="sub/a.py", cwd=str(self.work))])
+        self.assertEqual((ok["missing"], ok["detail"]["abandoned_count"]), (0, 1))
+
+    def test_tilde_path_is_unknown(self):
+        leg = self.leg([self.row(1, target="~/x.py", cwd=str(self.work))])
+        self.assertEqual(leg["misses"][0]["reason"], "path unknown (~)")
+
+    def test_a_remote_host_is_never_abandoned(self):
+        row = self.row(1, target=str(self.work / "never.py"), host="mac-mini.local")
+        self.assertIn("remote host", self.leg([row])["misses"][0]["reason"])
+        local = self.row(1, target=str(self.work / "never.py"), host=ap.socket.gethostname())
+        self.assertEqual(self.leg([local])["detail"]["abandoned_count"], 1)
+
+    def test_a_missing_request_time_is_a_miss(self):
+        row = self.row(1, target=str(self.work / "never.py"))
+        row["time"] = None
+        self.assertEqual(self.leg([row])["misses"][0]["reason"], "request time unknown")
+
+    def test_codex_patch_every_file_must_be_abandoned(self):
+        old = self.touch("a.py", self.REQ_MIN + 60)
+        new = self.touch("b.py", self.REQ_MIN - 5)
+        gone = str(self.work / "c.py")
+        both_ok = f"*** Begin Patch\n*** Update File: {old}\n@@\n-x\n*** Add File: {gone}\n+y\n*** End Patch\n"
+        one_new = f"*** Begin Patch\n*** Update File: {old}\n@@\n-x\n*** Update File: {new}\n@@\n-x\n*** End Patch\n"
+        leg = self.leg([self.row(1, tool="apply_patch", cli="codex", patch_text=both_ok),
+                        self.row(2, tool="apply_patch", cli="codex", patch_text=one_new)])
+        self.assertEqual(self.miss_ids(leg), ["hook:t2"])
+        self.assertEqual(leg["detail"]["abandoned_count"], 1)
+
+    def test_codex_patch_relative_paths_use_the_request_cwd(self):
+        self.touch("pkg/a.py", self.REQ_MIN + 60)
+        patch = "*** Begin Patch\n*** Update File: pkg/a.py\n@@\n-x\n*** End Patch\n"
+        leg = self.leg([self.row(1, tool="apply_patch", cli="codex", patch_text=patch, cwd=str(self.work)),
+                        self.row(2, tool="apply_patch", cli="codex", patch_text=patch)])
+        self.assertEqual(self.miss_ids(leg), ["hook:t2"])
+        self.assertEqual(leg["detail"]["abandoned_count"], 1)
+
+    def test_codex_patch_move_target_and_delete_semantics(self):
+        old = self.touch("a.py", self.REQ_MIN + 60)
+        moved = f"*** Update File: {old}\n*** Move to: {self.work}/gone-dir/b.py\n@@\n*** End Patch\n"
+        delete_present = f"*** Delete File: {old}\n*** End Patch\n"
+        delete_absent = f"*** Delete File: {self.work}/never.py\n*** End Patch\n"
+        leg = self.leg([self.row(i, tool="apply_patch", cli="codex", patch_text=t)
+                        for i, t in enumerate([moved, delete_present, delete_absent], 1)])
+        # a move into a missing directory and a delete of an absent file (it may have landed) are misses
+        self.assertEqual(self.miss_ids(leg), ["hook:t1", "hook:t3"])
+        self.assertEqual(leg["detail"]["abandoned_count"], 1)
+
+    def test_paired_calls_are_never_classified(self):
+        class Spy(FakeSources):
+            probed = []
+
+            def path_probe(self, path):
+                self.probed.append(path)
+                return super().path_probe(path)
+        src = Spy(self.tmp, hook_rows=[self.row(1, done=True, target=str(self.work / "x"))])
+        leg = ap.leg_hook(src, NOW, args(self.tmp))
+        self.assertEqual((leg["expected"], leg["missing"], leg["detail"]["abandoned_count"], src.probed), (1, 0, 0, []))
+
+    def test_abandoned_sample_is_capped_but_the_count_is_exact(self):
+        rows = [self.row(i, target=str(self.work / f"n{i}.py")) for i in range(ap.ABANDONED_SAMPLE_CAP + 10)]
+        leg = self.leg(rows)
+        self.assertEqual(leg["detail"]["abandoned_count"], ap.ABANDONED_SAMPLE_CAP + 10)
+        self.assertEqual(len(leg["detail"]["abandoned"]), ap.ABANDONED_SAMPLE_CAP)
+
+    def unpaired(self, n_miss, n_done):
+        """n_miss misses (newer mtime: not provable) among n_miss + n_done requests."""
+        target = self.touch("hot.py", self.REQ_MIN - 5)
+        return ([self.row(i, target=target) for i in range(n_miss)]
+                + [self.row(1000 + i, done=True) for i in range(n_done)])
+
+    def test_budget_tolerates_misses_up_to_floor_of_rate_times_expected(self):
+        leg = self.leg(self.unpaired(3, 997))  # expected 1000, 0.002 * 1000 = 2 allowed
+        self.assertEqual((leg["expected"], leg["missing"], leg["detail"]["allowed"], leg["tolerated"]), (1000, 3, 2, False))
+        leg = self.leg(self.unpaired(2, 998))
+        self.assertEqual((leg["missing"], leg["detail"]["allowed"], leg["tolerated"]), (2, 2, True))
+        self.assertEqual(leg["detail"]["budget"], 0.002)
+        self.assertEqual(len(leg["misses"]), 2)  # tolerated misses are still listed and counted
+        self.assertTrue(ap.leg_clean(leg))
+
+    def test_zero_misses_is_clean_but_not_tolerated(self):
+        leg = self.leg(self.unpaired(0, 1000))
+        self.assertEqual((leg["missing"], leg["tolerated"]), (0, False))
+        self.assertTrue(ap.leg_clean(leg))
+
+    def test_a_small_leg_has_no_budget_and_strict_zero_disables_it(self):
+        leg = self.leg(self.unpaired(1, 9))  # floor(0.002 * 10) = 0
+        self.assertEqual((leg["detail"]["allowed"], leg["tolerated"]), (0, False))
+        self.assertFalse(ap.leg_clean(leg))
+        strict = self.leg(self.unpaired(2, 998), hook_unpaired_budget=0)
+        self.assertFalse(strict["tolerated"])
+        self.assertFalse(ap.leg_clean(strict))
+
+    def test_systemic_hook_loss_exceeds_the_budget(self):
+        leg = self.leg(self.unpaired(300, 700))
+        self.assertEqual((leg["missing"], leg["tolerated"], ap.leg_clean(leg)), (300, False, False))
+
+    def test_leg_clean_requires_an_evaluated_leg(self):
+        self.assertFalse(ap.leg_clean({"status": "error", "missing": 0}))
+        self.assertTrue(ap.leg_clean({"status": "ok", "missing": 0}))
+        self.assertFalse(ap.leg_clean({"status": "ok", "missing": 1}))
+        self.assertTrue(ap.leg_clean({"status": "ok", "missing": 1, "tolerated": True}))
+
+    def test_the_default_budget_is_a_rate_of_two_per_thousand(self):
+        self.assertEqual(args(self.tmp).hook_unpaired_budget, 0.002)
+        self.assertEqual(ap.hook_budget(0.002, 1488), 2)
+        self.assertEqual(ap.hook_budget(0.002, 1500), 3)  # float safe: 0.002 * 1500 is 3.0000000000000004
+        self.assertEqual(ap.hook_budget(0.1, 30), 3)
+        self.assertEqual(ap.hook_budget(0, 5000), 0)
+
+    def run_main(self, rows, *extra):
+        import contextlib, io
+        src = FakeSources(self.tmp, hook_rows=rows)
+        argv = ["--state-dir", str(self.tmp / "state"), "--sidecar-db", str(self.tmp / "sidecar.sqlite3"),
+                "--vault-db", str(self.tmp / "vault.sqlite3"), "--service-db", str(self.tmp / "service.sqlite3"),
+                "--cutover-file", str(write_cutover(self.tmp)), "--legs", "hook", "--no-metrics", "--no-state", *extra]
+        out = io.StringIO()
+        with mock.patch.object(ap, "now_utc", lambda: NOW), contextlib.redirect_stdout(out):
+            return ap.main(argv, src), out.getvalue()
+
+    def test_exit_code_and_ok_follow_the_budget(self):
+        code, out = self.run_main(self.unpaired(2, 998), "--json")
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertTrue(report["ok"])
+        self.assertTrue(report["legs"]["hook"]["tolerated"])
+        self.assertEqual(report["legs"]["hook"]["missing"], 2)  # raw count stays
+        code, out = self.run_main(self.unpaired(3, 997), "--json")
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(out)["ok"])
+        code, _ = self.run_main(self.unpaired(3, 997), "--soft-exit")
+        self.assertEqual(code, 0)
+        code, _ = self.run_main(self.unpaired(2, 998), "--hook-unpaired-budget", "0")
+        self.assertEqual(code, 1)
+
+    def test_human_summary_marks_a_tolerated_leg(self):
+        _, out = self.run_main(self.unpaired(2, 998))
+        self.assertIn("tolerated, budget 2", out)
+        self.assertIn("OK", out.splitlines()[0])
+
+    def test_metrics_keep_the_raw_count_and_export_the_tolerated_gauge(self):
+        tolerated = ap.build_report(FakeSources(self.tmp, hook_rows=self.unpaired(2, 998)), NOW,
+                                    args(self.tmp, legs=["hook"]))
+        text = ap.render_metrics(tolerated, NOW)
+        self.assertIn('artifact_parity_missing{leg="hook"} 2', text)
+        self.assertIn('artifact_parity_leg_tolerated{leg="hook"} 1', text)
+        over = ap.build_report(FakeSources(self.tmp, hook_rows=self.unpaired(3, 997)), NOW, args(self.tmp, legs=["hook"]))
+        self.assertIn('artifact_parity_leg_tolerated{leg="hook"} 0', ap.render_metrics(over, NOW))
+        self.assertIn("# TYPE artifact_parity_leg_tolerated gauge", text)
+
+    def test_a_tolerated_leg_never_alerts_and_an_exceeded_one_does(self):
+        sent = []
+        a = args(self.tmp, legs=["hook"], alert_min_interval_hours=12)
+        with mock.patch.object(ap, "send_ntfy", lambda title, msg: sent.append(msg) or True):
+            tol = ap.build_report(FakeSources(self.tmp, hook_rows=self.unpaired(2, 998)), NOW, a)
+            self.assertFalse(ap.apply_alert(tol, a, NOW)["sent"])
+            state = ap.load_state(a.state_dir / "state.json")
+            self.assertEqual((state["last_counts"]["hook"], state["last_tolerated"]["hook"]), (2, True))  # raw count
+            over = ap.build_report(FakeSources(self.tmp, hook_rows=self.unpaired(5, 995)), NOW, a)
+            # the very next run, inside the rate limit: tolerated -> exceeded still alerts at once
+            self.assertTrue(ap.apply_alert(over, a, NOW + dt.timedelta(hours=1))["sent"])
+        self.assertIn("hook: 5 missing", sent[0])
+
+
 class CommandSources(ap.Sources):
     """Fixture ledger sqlite + a fact-id list + a real tmp spool; Candystore is a set of ids."""
 
@@ -1253,8 +1487,10 @@ class StreakUpdate(unittest.TestCase):
         legs = {}
         for name in ap.ALL_LEGS:
             state = per_leg.get(name, "clean")
-            legs[name] = {"status": "error" if state == "error" else "ok", "missing": 3 if state == "miss" else 0,
-                          "all_miss_ids": ["x:1", "x:2", "x:3"] if state == "miss" else []}
+            legs[name] = {"status": "error" if state == "error" else "ok",
+                          "missing": 3 if state in ("miss", "tolerated") else 0,
+                          "tolerated": state == "tolerated",
+                          "all_miss_ids": ["x:1", "x:2", "x:3"] if state in ("miss", "tolerated") else []}
         return {"legs": legs}
 
     def at(self, hours):
@@ -1268,6 +1504,15 @@ class StreakUpdate(unittest.TestCase):
         self.assertTrue(all(st["legs"][n]["zero_since"] for n in ap.ALL_LEGS))
         self.assertEqual(ap.parse_ts(st["zero_since"]), self.T0)
         self.assertEqual(st["resets"], 0)
+
+    def test_a_tolerated_leg_starts_and_advances_the_streak_and_over_budget_resets_it(self):
+        st = self.step(ap.empty_streak(), 0, hook="tolerated")
+        self.assertEqual(ap.parse_ts(st["zero_since"]), self.T0)
+        st = self.step(st, 30, hook="tolerated")
+        self.assertEqual((ap.parse_ts(st["zero_since"]), st["resets"]), (self.T0, 0))
+        st = self.step(st, 40, hook="miss")  # the same raw count, now over budget
+        self.assertIsNone(st["legs"]["hook"]["zero_since"])
+        self.assertEqual((st["resets"], st["last_reset_legs"]), (1, ["hook"]))
 
     def test_it_advances_without_moving_the_start(self):
         st = self.step(ap.empty_streak(), 0)

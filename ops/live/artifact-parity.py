@@ -39,7 +39,23 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
              (older than grace) with no projection, split like `vault`; ids under
              `vault_created_facts` in parity-acknowledged.json are `acknowledged`.
   hook       write-family agent.tool.requested with no agent.tool.completed (paired by
-             tool_call_id) in the last --hook-hours (24), per actor.cli.
+             tool_call_id) in the last --hook-hours (24), per actor.cli. DW-50, two rules:
+             (A) a PROVABLY ABANDONED unpaired call is not a miss (counted in detail.abandoned_count, with a
+             capped detail.abandoned sample and a reason): the call was denied, interrupted or its agent died,
+             so no completed event exists by design. Provable means EVERY target path (claude file_path /
+             notebook_path, hermes tool_input.path, codex/hermes patch `*** Update|Add|Delete File:` and
+             `*** Move to:` lines, relative ones resolved against the request cwd) is absolute, on this host,
+             and either exists with an mtime older than the request by more than 2 s, or is absent while its
+             parent directory exists (a Write/patch that never landed; an Edit of a missing file would have
+             failed and paired). A newer mtime, a missing parent (deleted worktree), an unknown or relative
+             path without cwd, a patch `Delete File` that is absent (it may have landed) or a remote host
+             stays a miss, with a `reason`.
+             (B) the remaining ambiguous misses stay listed and counted in `missing`, but the leg is
+             TOLERATED (leg.tolerated = 0 < missing <= allowed) while they are within --hook-unpaired-budget
+             (a rate, default 0.002) of the leg's expected requests: allowed = floor(rate * expected).
+             A tolerated leg is clean for `ok`, the zero streak, the alert and the reset alert and the exit
+             code (all through leg_clean); systemic hook loss (a CLI's PostToolUse broken) is hundreds, far
+             over the budget, so it still breaks the streak and alerts. --hook-unpaired-budget 0 is strict.
   command    the artifact.create command door (artifact-service, I-16): ledger rows that are
              not terminal (`failed`, final 0), `published` rows (within --window-days) whose
              fact is not in Candystore (fact id = outbox event_id, else idempotency_key),
@@ -55,14 +71,15 @@ so a Candybar run does not fail on a legitimate backlog (the alert is the signal
 Outputs: human summary, --json (full report; the missing keys are capped at
 --max-list per leg with an explicit `truncated` count, 0 = no cap), a full uncapped
 last-report.json, and a Prometheus textfile for node-exporter's textfile collector:
-  artifact_parity_missing{leg}  artifact_parity_expected{leg}
+  artifact_parity_missing{leg}  artifact_parity_expected{leg}  (missing stays the raw count)
+  artifact_parity_leg_tolerated{leg}  (1 when the leg has misses within its budget, counted clean)
   artifact_hold_oldest_age_seconds{stage}  (plus _count, _pending, leg_up, last_run)
   artifact_parity_zero_streak_days  artifact_parity_leg_zero_streak_days{leg}
   artifact_parity_zero_streak_resets_total  (the zero streak, see below)
   artifact_parity_last_full_run_timestamp_seconds  (only once a full run has written the streak)
 
 Zero streak (<state-dir>/streak.json): updated only by a run that covers every leg and writes state.
-A leg's streak starts at its first clean run, resets on a miss, and is cleared when the leg stays
+A leg's streak starts at its first clean run (clean = leg_clean: no miss, or only a tolerated one), resets on a miss, and is cleared when the leg stays
 unreadable longer than --streak-max-gap-hours (a blind leg is not a clean leg). A gap longer than that
 between two full runs clears every leg (reset reason "gap"), and a streak file that exists but cannot be
 read restarts the streak as a reset ("state-unreadable"). The overall streak is the latest leg start when
@@ -87,10 +104,12 @@ import contextlib
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -124,6 +143,11 @@ PUBLISHED_TYPE = "bloodbank.project.artifact.published"
 CREATED_TYPE = "bloodbank.project.artifact.created"
 OUTBOX_MAX_ATTEMPTS = 20  # services/artifact-sidecar/sidecar.py OUTBOX_MAX_ATTEMPTS
 WRITE_FAMILY = ("write", "edit", "multiedit", "notebookedit", "write_file", "patch", "apply_patch")
+# apply_patch envelopes (codex, hermes V4A): the files a patch names, relative to the request cwd unless absolute.
+PATCH_FILE_RE = re.compile(r"^\*\*\* (Update|Add|Delete) File: (.+?)\s*$", re.M)
+PATCH_MOVE_RE = re.compile(r"^\*\*\* Move to: (.+?)\s*$", re.M)
+ABANDONED_SAMPLE_CAP = 25
+CLOCK_SLACK_S = 2  # a file's mtime must be older than the request by more than this to prove the write never landed
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TOKEN_RE = re.compile(r"^[0-9a-f]{16,}$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -301,6 +325,19 @@ class Sources:
             if line.startswith("{"):
                 rows.append(json.loads(line))
         return rows
+
+    def path_probe(self, path: str) -> dict:
+        """What this machine can tell about a path: whether it exists, its mtime (UTC) and whether its parent
+        directory exists. Read only (stat); a path that cannot be stat'ed counts as absent with no parent."""
+        try:
+            st = os.stat(path)
+            return {"exists": True, "mtime": dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc),
+                    "parent_exists": True}
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return {"exists": False, "mtime": None, "parent_exists": False}
+        return {"exists": False, "mtime": None, "parent_exists": os.path.isdir(os.path.dirname(path))}
 
     def sqlite_ro(self, path: Path) -> sqlite3.Connection:
         if not path.exists():
@@ -890,6 +927,73 @@ def leg_vault_created(src: Sources, now: dt.datetime, a) -> dict:
 
 # ----------------------------------------------------------------------------- leg: hook
 
+def hook_targets(row: dict) -> tuple[list[tuple[str, str]] | None, str]:
+    """The files an unpaired write call targeted, as [(absolute path, kind)] with kind write|delete, or
+    (None, reason) when any of them cannot be named. claude: file_path / notebook_path; hermes: tool_input.path;
+    codex / hermes patch: the `*** Update|Add|Delete File:` lines of the patch text."""
+    cwd = row.get("cwd") or ""
+    raw: list[tuple[str, str]] = []
+    if row.get("target"):
+        raw.append((row["target"], "write"))
+    elif row.get("patch_text"):
+        for m in PATCH_FILE_RE.finditer(row["patch_text"]):
+            raw.append((m.group(2), "delete" if m.group(1) == "Delete" else "write"))
+        raw += [(m.group(1), "write") for m in PATCH_MOVE_RE.finditer(row["patch_text"])]
+    if not raw:
+        return None, "path unknown"
+    out = []
+    for path, kind in raw:
+        if path.startswith("~"):
+            return None, "path unknown (~)"
+        if not path.startswith("/"):
+            if not cwd.startswith("/"):
+                return None, "relative path without cwd"
+            path = os.path.join(cwd, path)
+        out.append((os.path.normpath(path), kind))
+    return out, ""
+
+
+def classify_unpaired(src: "Sources", row: dict, requested: dt.datetime | None) -> tuple[bool, str]:
+    """(abandoned, reason). Abandoned only when EVERY target is provably a write that never landed on THIS
+    machine: the file exists with an mtime strictly older than the request (minus the clock slack), or it
+    does not exist while its parent directory does (a Write or patch that never created it; an Edit of a
+    missing file would have failed and paired). A patch `Delete File` that is absent may have landed, so it
+    stays a miss. Anything unverifiable (path unknown, parent gone, newer mtime, another host) is a miss."""
+    host = (row.get("host") or "").strip()
+    if host and host.split(".")[0] != socket.gethostname().split(".")[0]:
+        return False, f"remote host {host}"
+    if requested is None:
+        return False, "request time unknown"
+    targets, why = hook_targets(row)
+    if targets is None:
+        return False, why
+    horizon = requested - dt.timedelta(seconds=CLOCK_SLACK_S)
+    reasons = []
+    for path, kind in targets:
+        probe = src.path_probe(path)
+        if probe["exists"]:
+            if probe["mtime"] is None or probe["mtime"] >= horizon:
+                return False, f"mtime not older than the request: {path}"
+            reasons.append("old mtime")
+        elif kind == "delete":
+            return False, f"deleted file is absent, the delete may have landed: {path}"
+        elif probe["parent_exists"]:
+            reasons.append("absent, parent present")
+        else:
+            return False, f"parent directory missing: {path}"
+    return True, " + ".join(sorted(set(reasons)))
+
+
+def hook_budget(rate: float, expected: int) -> int:
+    """Unpaired calls the hook leg may carry and still count as clean: floor(rate * expected)."""
+    return max(0, math.floor(rate * expected + 1e-9))
+
+
+def leg_clean(leg: dict) -> bool:
+    """The single definition of a clean leg: evaluated, and no miss or only a tolerated (within budget) one."""
+    return leg.get("status") == "ok" and (not leg.get("missing") or bool(leg.get("tolerated")))
+
+
 def leg_hook(src: Sources, now: dt.datetime, a) -> dict:
     leg = new_leg("hook")
     since = now - dt.timedelta(hours=a.hook_hours)
@@ -898,31 +1002,59 @@ def leg_hook(src: Sources, now: dt.datetime, a) -> dict:
     # Set based: the completed call ids of the window are collected once and hash joined. The earlier
     # correlated `exists(... c.data @> jsonb_build_object(...))` ran a detoasting scan of every completed row
     # after each request (234 s on the 43 GB events table, past the 180 s client timeout); this form takes ~2 s.
+    # Target path columns are cheap jsonb extracts; the patch text (large) is fetched only for an unpaired
+    # call that has no direct path.
+    target = ("coalesce(r.data->'arguments'->>'file_path', r.data->'arguments'->>'notebook_path', "
+              "r.data->'arguments'->>'path', r.data->'payload'->'tool_input'->>'path')")
+    patch = ("coalesce(r.data->'arguments'->>'command', r.data->'arguments'->>'input', r.data->'arguments'->>'patch', "
+             "r.data->'payload'->'tool_input'->>'command', r.data->'payload'->'tool_input'->>'input', "
+             "r.data->'payload'->'tool_input'->>'patch')")
     sql = (
         "with req as (select r.id::text as id, r.time, r.actor->>'cli' as cli, r.data->>'tool_name' as tool, "
-        "r.data->>'tool_call_id' as call_id from events r where r.type = 'bloodbank.agent.tool.requested' "
+        f"r.data->>'tool_call_id' as call_id, {target} as target, "
+        "coalesce(r.data->>'working_directory', r.data->'payload'->>'cwd') as cwd, "
+        "coalesce(r.data->>'hostname', r.data->>'host') as host, "
+        f"case when {target} is null then {patch} end as patch_text "
+        "from events r where r.type = 'bloodbank.agent.tool.requested' "
         f"and r.time > {sql_str(since.isoformat())} and r.time < {sql_str(grace.isoformat())} "
         f"and lower(r.data->>'tool_name') in ({tools}) and coalesce(r.data->>'tool_call_id', '') <> ''), "
         "done as materialized (select distinct c.data->>'tool_call_id' as call_id from events c "
         "where c.type = 'bloodbank.agent.tool.completed' and c.time >= (select min(time) from req)) "
-        "select row_to_json(t) from (select req.id, req.time, req.cli, req.tool, req.call_id, "
+        "select row_to_json(t) from (select req.id, req.time, req.cli, req.tool, req.call_id, req.target, req.cwd, "
+        "req.host, case when done.call_id is null then req.patch_text end as patch_text, "
         "(done.call_id is not null) as done from req left join done on done.call_id = req.call_id) t")
     try:
         rows = src.psql_rows(sql)
     except SourceError as exc:
         return errored("hook", exc)
     misses, per_cli, missing_cli = [], Counter(), Counter()
+    abandoned, abandoned_cli, sample = 0, Counter(), []
     for r in rows:
-        per_cli[r.get("cli") or "unknown"] += 1
+        cli = r.get("cli") or "unknown"
+        per_cli[cli] += 1
         if r.get("done"):
             continue
-        missing_cli[r.get("cli") or "unknown"] += 1
-        misses.append({"id": f"hook:{r['call_id']}", "age_s": age_s(parse_ts(r.get("time")), now),
-                       "cli": r.get("cli"), "tool": r.get("tool")})
+        requested = parse_ts(r.get("time"))
+        gone, reason = classify_unpaired(src, r, requested)
+        if gone:
+            abandoned += 1
+            abandoned_cli[cli] += 1
+            if len(sample) < ABANDONED_SAMPLE_CAP:
+                sample.append({"id": f"hook:{r['call_id']}", "cli": r.get("cli"), "tool": r.get("tool"),
+                               "age_s": age_s(requested, now), "reason": reason})
+            continue
+        missing_cli[cli] += 1
+        misses.append({"id": f"hook:{r['call_id']}", "age_s": age_s(requested, now),
+                       "cli": r.get("cli"), "tool": r.get("tool"), "reason": reason})
     leg["expected"] = len(rows)
+    allowed = hook_budget(a.hook_unpaired_budget, len(rows))
     leg["detail"] = {"hook_hours": a.hook_hours, "requested_by_cli": dict(per_cli),
-                     "unpaired_by_cli": dict(missing_cli)}
-    return finish_leg(leg, misses, a.max_list)
+                     "unpaired_by_cli": dict(missing_cli), "abandoned_count": abandoned,
+                     "abandoned_by_cli": dict(abandoned_cli), "abandoned": sample,
+                     "budget": a.hook_unpaired_budget, "allowed": allowed}
+    finish_leg(leg, misses, a.max_list)
+    leg["tolerated"] = 0 < leg["missing"] <= allowed
+    return leg
 
 
 # ----------------------------------------------------------------------------- leg: command
@@ -1086,7 +1218,7 @@ def build_report(src: Sources, now: dt.datetime, a) -> dict:
         "generated_at": now.isoformat(timespec="seconds"),
         "grace_minutes": a.grace_minutes,
         "window_days": a.window_days,
-        "ok": all(l["status"] == "ok" and l["missing"] == 0 for l in legs.values()),
+        "ok": all(leg_clean(l) for l in legs.values()),
         "legs": legs,
     }
 
@@ -1103,6 +1235,8 @@ def render_metrics(report: dict, now: dt.datetime, streak: dict | None = None) -
     ok_legs = {n: l for n, l in legs.items() if l["status"] == "ok"}
     block("artifact_parity_missing", "Items that exist at the source but never reached the bus or the next stage, older than grace.",
           [(f'{{leg="{n}"}}', l["missing"]) for n, l in ok_legs.items()])
+    block("artifact_parity_leg_tolerated", "1 when the leg has misses but within its budget (counted clean for the streak, exit and alerts).",
+          [(f'{{leg="{n}"}}', 1 if l.get("tolerated") else 0) for n, l in ok_legs.items()])
     block("artifact_parity_expected", "Items the leg expected to find downstream (denominator).",
           [(f'{{leg="{n}"}}', l["expected"]) for n, l in ok_legs.items()])
     block("artifact_parity_pending", "Items not yet reconciled but younger than the grace window.",
@@ -1227,7 +1361,7 @@ def update_streak(streak: dict, report: dict, now: dt.datetime, max_gap_hours: f
         leg = report["legs"][name]
         if leg["status"] == "ok":
             ent["last_ok"] = stamp
-            ent["zero_since"] = None if leg["missing"] else (ent["zero_since"] if parse_ts(ent.get("zero_since")) else stamp)
+            ent["zero_since"] = None if not leg_clean(leg) else (ent["zero_since"] if parse_ts(ent.get("zero_since")) else stamp)
             continue
         last_ok = parse_ts(ent.get("last_ok"))
         if last_ok is None or (now - last_ok) > dt.timedelta(hours=max_gap_hours):
@@ -1288,20 +1422,21 @@ def plan_alert(report: dict, state: dict, now: dt.datetime, min_interval_h: floa
         seen = set(state.get("alerted", {}).get(name, []))
         ids = leg.get("all_miss_ids", [])
         total_by_leg[name] = len(ids)
-        fresh = [i for i in ids if i not in seen]
+        fresh = [] if leg_clean(leg) else [i for i in ids if i not in seen]  # a tolerated miss never alerts
         if fresh:
             new_by_leg[name] = fresh
     if not new_by_leg:
         return None
     last = parse_ts(state.get("last_alert_at"))
-    was_clean = any(state.get("last_counts", {}).get(n, 0) == 0 for n in new_by_leg)
+    was_clean = any(state.get("last_counts", {}).get(n, 0) == 0 or state.get("last_tolerated", {}).get(n)
+                    for n in new_by_leg)
     if last and (now - last).total_seconds() < min_interval_h * 3600 and not was_clean:
         return None
     lines = []
     for name, leg in report["legs"].items():
         if leg["status"] != "ok":
             lines.append(f"{name}: UNREADABLE ({leg.get('error', '')[:80]})")
-        elif leg["missing"]:
+        elif leg["missing"] and not leg_clean(leg):
             lines.append(f"{name}: {leg['missing']} missing ({len(new_by_leg.get(name, []))} new), "
                          f"oldest {fmt_age(leg['oldest_missing_age_seconds'])}")
     examples = []
@@ -1349,7 +1484,8 @@ def apply_alert(report: dict, a, now: dt.datetime) -> dict:
         if leg["status"] == "ok":
             live = set(leg.get("all_miss_ids", []))
             state.setdefault("alerted", {})[name] = sorted(set(state["alerted"].get(name, [])) & live)
-            state.setdefault("last_counts", {})[name] = leg["missing"]
+            state.setdefault("last_counts", {})[name] = leg["missing"]  # raw, tolerated or not
+            state.setdefault("last_tolerated", {})[name] = bool(leg.get("tolerated"))
     atomic_write(state_path, json.dumps(state, indent=1), 0o600)
     return result
 
@@ -1368,7 +1504,8 @@ def human(report: dict) -> str:
             lines.append(f"  {name:<10} ERROR  {leg.get('error')}")
             continue
         lines.append(f"  {name:<10} missing {leg['missing']:>5} / expected {leg['expected']:<6} "
-                     f"pending {leg['pending_in_grace']:<4} oldest {fmt_age(leg['oldest_missing_age_seconds'])}")
+                     f"pending {leg['pending_in_grace']:<4} oldest {fmt_age(leg['oldest_missing_age_seconds'])}"
+                     + (f" (tolerated, budget {leg['detail'].get('allowed')})" if leg.get("tolerated") else ""))
         if leg["detail"]:
             lines.append(f"             {json.dumps(leg['detail'], sort_keys=True)}")
         for m in leg["misses"][:3]:
@@ -1391,6 +1528,9 @@ def parse_args(argv=None):
                     help="the 5.5 lock record (field cutover_utc) the published audit measures from")
     ap.add_argument("--streak-max-gap-hours", type=float, default=6,
                     help="a leg unreadable longer than this loses its zero streak")
+    ap.add_argument("--hook-unpaired-budget", type=float, default=0.002,
+                    help="hook leg: unpaired (not provably abandoned) write calls tolerated as a rate of the leg's "
+                         "expected requests, allowed = floor(rate * expected); 0 = strict")
     ap.add_argument("--max-list", type=int, default=200, help="missing keys listed per leg; 0 = all")
     ap.add_argument("--alert", action="store_true", help="ntfy one summary on NEW misses")
     ap.add_argument("--alert-min-interval-hours", type=float, default=12)
@@ -1483,7 +1623,7 @@ def run(a, src: Sources | None = None) -> int:
     print(json.dumps(report, indent=2, default=str) if a.json else human(report))
     if any(l["status"] != "ok" for l in report["legs"].values()):
         return 2
-    if any(l["missing"] for l in report["legs"].values()):
+    if not all(leg_clean(l) for l in report["legs"].values()):
         return 0 if a.soft_exit else 1
     return 0
 
