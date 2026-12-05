@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://33god.dev/schemas/bloodbank/project/artifact.create.json",
   "title": "Project Artifact Create Command and Reply",
-  "description": "The one door for creating an artifact (I-16, AD-1): the command bloodbank.project.artifact.create asks artifact-service to store one page, file or folder under a project and answers on bloodbank.rpy.project.artifact.create. One file holds both shapes (AD-3): kind=command validates data against $defs.command_data, kind=reply against $defs.reply_data, because a reply has the same type as its command and _schema_path_for resolves by type only. Host is DERIVED, never sent (audience internal means minio-projects, external means minio-share). Files carry exactly one of inline bytes or a content-addressed ref. A serialized command is at most 524288 bytes (checked by assert_project_invariants, not by this schema). audience=private (story 5.1) and the video/gallery fields (story 3.1) are refused until their stories ship: they are simply not in the closed shapes below. Cross-field invariants (envelope id == command_id, idempotency_key recomputation per AD-5, manifest digest, ref == sha256:<sha256>, reply causationid == data.command_id, reply artifact_id/idempotency_key recomputation) are checked by services/agent-hooks/core/validate.py. Share tokens travel in exactly one field, command.data.artifact.share_token; replies and facts carry only share_token_sha256.",
+  "description": "The one door for creating an artifact (I-16, AD-1): the command bloodbank.project.artifact.create asks artifact-service to store one page, file, folder, video or gallery under a project and answers on bloodbank.rpy.project.artifact.create. One file holds both shapes (AD-3): kind=command validates data against $defs.command_data, kind=reply against $defs.reply_data, because a reply has the same type as its command and _schema_path_for resolves by type only. Host is DERIVED, never sent (audience internal means minio-projects, or r2-video for kind video/gallery; external means minio-share, and an external video or gallery is refused). Files carry exactly one of inline bytes or a content-addressed ref; the files of a video or gallery carry a ref only. A video or gallery adds artifact.video (title, token, token_source, poster, captions, ...) and, for a gallery, artifact.items[]; a reply for it may carry url_changed (story 3.1, AD-4a). A serialized command is at most 524288 bytes (checked by assert_project_invariants, not by this schema). audience=private (story 5.1) is refused until its story ships: it is simply not in the closed shapes below. Cross-field invariants (envelope id == command_id, idempotency_key recomputation per AD-5 including the video options digest, manifest digest, ref == sha256:<sha256>, video/gallery files bound to poster, captions and items, reply causationid == data.command_id, reply artifact_id recomputation) are checked by services/agent-hooks/core/validate.py. Share tokens travel in exactly one field, command.data.artifact.share_token; replies and facts carry only share_token_sha256.",
   "$comment": "Design: bloodbank/_bmad-output/planning-artifacts/architecture-artifact-service/ARCHITECTURE-SPINE.md (AD-3 to AD-8, AD-19); contract text: docs/event-naming.md section 11.4.1. The reply data has no project object (AD-7): the project slug of a reply is the ordering_key bucket project:<slug>.",
   "type": "object",
   "allOf": [
@@ -256,22 +256,25 @@
           "enum": [
             "page",
             "file",
-            "folder"
+            "folder",
+            "video",
+            "gallery"
           ],
-          "description": "video and gallery arrive with story 3.1 (their host, r2-video, needs the video token AD-4a adds)."
+          "description": "video and gallery are served from R2 behind the video token (host r2-video, internal audience only): they carry artifact.video, gallery also artifact.items, and never title, url_date or share_token."
         },
         "audience": {
           "enum": [
             "internal",
             "external"
           ],
-          "description": "internal means host minio-projects, external means minio-share. private (host minio-private) arrives with story 5.1."
+          "description": "internal means host minio-projects (r2-video for kind video/gallery), external means minio-share (page/file/folder only). private (host minio-private) arrives with story 5.1."
         },
         "title": {
           "$ref": "#/$defs/no_absolute_path",
           "type": "string",
           "minLength": 1,
-          "maxLength": 300
+          "maxLength": 300,
+          "description": "Page/file/folder title. Not sent for video/gallery: the title travels in video.title."
         },
         "entry": {
           "$ref": "#/$defs/safe_path",
@@ -280,7 +283,7 @@
         "url_date": {
           "type": "string",
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "description": "The client's local date, fixed at send. Present iff audience is internal."
+          "description": "The client's local date, fixed at send. Present iff audience is internal and kind is page/file/folder."
         },
         "share_token": {
           "type": "string",
@@ -298,6 +301,18 @@
           "items": {
             "$ref": "#/$defs/command_file"
           }
+        },
+        "video": {
+          "$ref": "#/$defs/command_video"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 26,
+          "items": {
+            "$ref": "#/$defs/gallery_item"
+          },
+          "description": "Gallery items, in page order. Their paths are exactly the files[] paths and items[0].path is the entry (checked by assert_project_invariants)."
         }
       },
       "required": [
@@ -314,10 +329,18 @@
             "properties": {
               "audience": {
                 "const": "internal"
+              },
+              "kind": {
+                "enum": [
+                  "page",
+                  "file",
+                  "folder"
+                ]
               }
             },
             "required": [
-              "audience"
+              "audience",
+              "kind"
             ]
           },
           "then": {
@@ -352,7 +375,274 @@
               ]
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "video",
+                  "gallery"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "video"
+            ],
+            "properties": {
+              "audience": {
+                "const": "internal"
+              },
+              "files": {
+                "items": {
+                  "required": [
+                    "ref"
+                  ]
+                }
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "url_date"
+                  ]
+                },
+                {
+                  "required": [
+                    "share_token"
+                  ]
+                },
+                {
+                  "required": [
+                    "title"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "video"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "items"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "gallery"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "items"
+            ],
+            "properties": {
+              "video": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "poster"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "captions"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "burn_title"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "page",
+                  "file",
+                  "folder"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "video"
+                  ]
+                },
+                {
+                  "required": [
+                    "items"
+                  ]
+                }
+              ]
+            }
+          }
         }
+      ]
+    },
+    "video_ref": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "A claim check into the staging bucket: 'sha256:' + hex. Must equal the ref of a files[] entry (checked by assert_project_invariants)."
+    },
+    "video_poster": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/video_ref"
+        },
+        "at_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 86400
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "ref"
+          ]
+        },
+        {
+          "required": [
+            "at_seconds"
+          ]
+        }
+      ],
+      "description": "The thumbnail: an image file in files[] (ref) or a frame grabbed at_seconds into the video."
+    },
+    "video_captions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/video_ref"
+        }
+      },
+      "required": [
+        "ref"
+      ]
+    },
+    "command_video": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/no_absolute_path",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "description": {
+          "$ref": "#/$defs/no_absolute_path",
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "poster": {
+          "$ref": "#/$defs/video_poster"
+        },
+        "captions": {
+          "$ref": "#/$defs/video_captions"
+        },
+        "indexable": {
+          "type": "boolean",
+          "description": "Let search engines index the page."
+        },
+        "burn_title": {
+          "type": "boolean"
+        },
+        "encode": {
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ]
+        },
+        "token": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16,64}$",
+          "description": "The video URL token the client resolved or minted: https://v.delo.sh/<token>/<name>. Part of the idempotency key."
+        },
+        "token_source": {
+          "enum": [
+            "existing",
+            "minted",
+            "explicit"
+          ],
+          "description": "Provenance of token. Not part of the idempotency key: a rerun of an unchanged source resolves existing where the first run minted."
+        }
+      },
+      "required": [
+        "title",
+        "token",
+        "token_source"
+      ]
+    },
+    "gallery_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/safe_path"
+        },
+        "label": {
+          "$ref": "#/$defs/no_absolute_path",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "notes": {
+          "$ref": "#/$defs/no_absolute_path",
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        }
+      },
+      "required": [
+        "path",
+        "label"
       ]
     },
     "options": {
@@ -468,14 +758,17 @@
         "host": {
           "enum": [
             "minio-projects",
-            "minio-share"
+            "minio-share",
+            "r2-video"
           ]
         },
         "kind": {
           "enum": [
             "page",
             "file",
-            "folder"
+            "folder",
+            "video",
+            "gallery"
           ]
         },
         "name": {
@@ -490,7 +783,7 @@
         },
         "entry_url": {
           "$ref": "#/$defs/https_url",
-          "description": "Required for minio-projects; FORBIDDEN for minio-share (a share link is a bearer secret and never travels in a reply)."
+          "description": "Required for minio-projects and r2-video (https://.../<video token>/<name>); FORBIDDEN for minio-share (a share link is a bearer secret and never travels in a reply)."
         },
         "share_token_sha256": {
           "$ref": "#/$defs/sha256",
@@ -507,7 +800,8 @@
           "maximum": 9007199254740991
         },
         "manifest_sha256": {
-          "$ref": "#/$defs/sha256"
+          "$ref": "#/$defs/sha256",
+          "description": "The REQUEST manifest (the command's artifact.manifest_sha256) for every kind. For video/gallery the fact's output manifest differs."
         }
       },
       "required": [
@@ -571,6 +865,59 @@
                   ]
                 }
               ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "host": {
+                "const": "r2-video"
+              }
+            },
+            "required": [
+              "host"
+            ]
+          },
+          "then": {
+            "required": [
+              "entry_url"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "video",
+                  "gallery"
+                ]
+              },
+              "entry_url": {
+                "pattern": "^https://[^\\s?#]+/[0-9a-f]{16,64}/[a-z0-9][a-z0-9._-]*$"
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "url_date"
+                  ]
+                },
+                {
+                  "required": [
+                    "share_token_sha256"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "page",
+                  "file",
+                  "folder"
+                ]
+              }
             }
           }
         }
@@ -658,6 +1005,10 @@
         },
         "error": {
           "$ref": "#/$defs/reply_error"
+        },
+        "url_changed": {
+          "type": "boolean",
+          "description": "True when the service kept a different video token than the command sent. Only with an r2-video artifact."
         }
       },
       "required": [
@@ -772,7 +1123,10 @@
               "artifact": {
                 "properties": {
                   "host": {
-                    "const": "minio-share"
+                    "enum": [
+                      "minio-share",
+                      "r2-video"
+                    ]
                   }
                 },
                 "required": [
@@ -789,6 +1143,30 @@
               "required": [
                 "indexes"
               ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "url_changed"
+            ]
+          },
+          "then": {
+            "required": [
+              "artifact"
+            ],
+            "properties": {
+              "artifact": {
+                "required": [
+                  "host"
+                ],
+                "properties": {
+                  "host": {
+                    "const": "r2-video"
+                  }
+                }
+              }
             }
           }
         }

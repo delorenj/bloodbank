@@ -181,3 +181,11 @@ source_spec: `spec-2-5-default-on.md`
 severity: low
 reason: Rows cover the three artifact units (core.validate and the project schemas). A unit-file metadata line (`# redeploy-watch:`) was considered and rejected: the installed unit is a copy that would have to be re-installed to change what is watched, while the map ships with the checkout the redeploy runs from. `test_every_artifact_unit_that_imports_the_validator_watches_it_and_the_schemas` pins the current rows. Other bloodbank units (`bloodbank-http`, `agent-hooks-health`) run from the repo root, so their WorkingDirectory already covers what they import.
 status: open
+
+### DW-24: The artifact-service ordering location for r2-video is the slug-scoped wire location, but the R2 URL (<token>/<name>) does not depend on the slug, so the same name published from two projects would
+origin: spec-deferred 387311efa6cb
+location: services/artifact-service/artifact_service/contract.py:254
+source_spec: `spec-3-1-video-contract.md`
+severity: medium
+reason: CommandView.from_envelope sets location = wire_location ("r2-video|<slug>||<name>") for r2-video, while minio-share deliberately drops the slug because the URL is slug-independent. video.py resolves a name's token across the whole bucket, so two projects publishing "demo" reach the same R2 prefix. Unreachable today (the pipeline rejects r2-video with kind_not_served before any lock or write); it matters once story 3.3 decides token authority and the physical ordering key (e.g. "r2-video|<name>"). (declared severity: medium (unverified))
+status: open

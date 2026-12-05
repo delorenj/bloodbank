@@ -11,6 +11,7 @@ import pytest
 from artifact_service import contract
 from artifact_service.pipeline import MAX_DELIVER, Refusal, TransientError, nak_delay
 from conftest import (
+    FIXTURES,
     PUBLIC,
     FakeStaging,
     assert_wire_valid,
@@ -779,3 +780,38 @@ def test_a_lone_surrogate_share_token_never_escapes_handle(r):
     del keyless["idempotency_key"]  # the key must be re-derived, and that cannot encode it
     outcome, delivery = r.deliver(json.dumps(keyless).encode())
     assert delivery.acked == 1 and outcome.code == "unrecoverable"
+
+
+# ---------------------------------------------------------------- video/gallery before story 3.2
+
+
+@pytest.mark.parametrize("fixture_name,kind", [("command.video", "video"), ("command.gallery", "gallery")])
+def test_a_valid_video_command_is_rejected_kind_not_served_and_stores_nothing(r, fixture_name, kind):
+    """Story 3.1 makes video/gallery valid; story 3.2 serves them. Until then the live service
+    answers once, permanently, and never lets one reach the page/file/folder write path."""
+    env = json.loads((FIXTURES / f"project.artifact.create.{fixture_name}.json").read_text())
+    view = contract.validate_command(env)
+    assert (view.host, view.kind) == ("r2-video", kind)
+    assert view.location == f"r2-video|bloodbank||{env['data']['artifact']['name']}"
+    assert view.prefix == env["data"]["artifact"]["video"]["token"] + "/"
+
+    outcome, delivery = r.deliver(env)
+    assert (outcome.disposition, outcome.state, outcome.code) == ("acked", "rejected", "kind_not_served")
+    assert delivery.acked == 1 and not delivery.naks
+    reply = last_reply(r)
+    assert reply["data"]["state"] == "rejected"
+    assert reply["data"]["error"]["code"] == "kind_not_served"
+    assert reply["data"]["error"]["retryable"] is False
+    assert reply["data"]["idempotency_key"] == env["idempotency_key"]
+    assert reply["causationid"] == env["command_id"]
+    # nothing stored, no fact, no outbox, no staging read
+    assert not r.store.objects and r.store.put_count == 0
+    assert not r.bus.facts_by_id and r.ledger.pending_outbox() == []
+    assert r.hubs.calls == 0
+    assert r.ledger.final_reply(env["command_id"]) is not None
+    assert_wire_valid(r.bus)
+    # a redelivery replays the same rejection, byte for byte, with no retry
+    r.deliver(env, n=2)
+    assert r.bus.replies[1][0] == r.bus.replies[0][0]
+    assert r.store.put_count == 0
+

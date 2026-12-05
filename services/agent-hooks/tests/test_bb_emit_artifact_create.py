@@ -109,6 +109,37 @@ class CheckDerivesTheCommand(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
                 self.assertEqual(printed(proc.stdout)["idempotency_key"], cmd["idempotency_key"])
 
+    def test_video_and_gallery_payloads_print_the_video_key(self):
+        """Story 3.1: the key covers source manifest + options (AD-5), so bb-emit must derive the
+        same one the validator demands, not the page/file formula."""
+        for name in ("command.video", "command.gallery"):
+            with self.subTest(name):
+                cmd = fixture(name)
+                proc = run("--type", TYPE, data=cmd["data"])
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                self.assertTrue(proc.stdout.startswith(f"PASS  {TYPE}"))
+                self.assertEqual(printed(proc.stdout)["idempotency_key"], cmd["idempotency_key"])
+
+    def test_video_option_changes_the_printed_key_but_token_source_does_not(self):
+        cmd = fixture("command.video")
+        retitled = json.loads(json.dumps(cmd["data"]))
+        retitled["artifact"]["video"]["title"] = "Another title"
+        proc = run("--type", TYPE, data=retitled)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotEqual(printed(proc.stdout)["idempotency_key"], cmd["idempotency_key"])
+        rerun = json.loads(json.dumps(cmd["data"]))
+        rerun["artifact"]["video"]["token_source"] = "existing"
+        proc = run("--type", TYPE, data=rerun)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(printed(proc.stdout)["idempotency_key"], cmd["idempotency_key"])
+
+    def test_an_external_video_fails_the_check(self):
+        data = fixture("command.video")["data"]
+        data["artifact"].update(audience="external", share_token="0" * 32)
+        proc = run("--type", TYPE, data=data)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("external video", proc.stderr)
+
     def test_subject_form_and_explicit_kind(self):
         cmd = fixture("command.inline")
         for extra in (("--type", "bloodbank.cmd.project.artifact.create"), ("--type", TYPE, "--kind", "command")):

@@ -25,6 +25,7 @@ from typing import Callable, Mapping, Protocol
 from . import contract
 from .contract import (
     DEFAULT_PUBLIC_BASE,
+    VIDEO_HOST,
     CommandView,
     ContractViolation,
     EnvelopeInvalid,
@@ -302,6 +303,14 @@ class Pipeline:
             delivery.progress()
             try:
                 view = contract.validate_command(envelope)
+                if view.host == VIDEO_HOST:
+                    # The contract accepts video/gallery (story 3.1) but nothing serves them until
+                    # story 3.2: a retry cannot help, so answer once, store nothing, and never let
+                    # the command reach the page/file/folder write path.
+                    return self._answer_error(
+                        delivery, rec, view, "rejected", "kind_not_served",
+                        f"kind {view.kind!r} is not served yet", retryable=False,
+                    )
                 self._prebuild(view)
             except (ContractViolation, EnvelopeInvalid) as exc:
                 message = str(exc)

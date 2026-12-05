@@ -890,12 +890,15 @@ destination only subscribes to the fact.
   `schema_version`, `project {slug, name}`, `artifact`, `options? {index,
   allow_link}`, `origin {tool, machine, agent?, requested_at}`.
   `artifact` is `{name, kind, audience, title?, entry, url_date | share_token,
-  manifest_sha256, files[1..2000]}`: `name` is `[a-z0-9][a-z0-9._-]*` (at most
-  200), `kind` is `page`, `file` or `folder`, `audience` is `internal` or
-  `external`. **The host is derived and never sent**: `internal` means
-  `minio-projects` (and then `url_date`, the client's local date fixed at send,
-  is required and `share_token` forbidden), `external` means `minio-share` (and
-  then a 16-64 hex `share_token` is required and `url_date` forbidden). Each file
+  manifest_sha256, files[1..2000], video?, items?}`: `name` is
+  `[a-z0-9][a-z0-9._-]*` (at most 200), `kind` is `page`, `file`, `folder`,
+  `video` or `gallery`, `audience` is `internal` or `external`. **The host is
+  derived and never sent**: `internal` means `minio-projects` for page, file and
+  folder (and then `url_date`, the client's local date fixed at send, is
+  required and `share_token` forbidden) and `r2-video` for video and gallery
+  (below); `external` means `minio-share` (and then a 16-64 hex `share_token` is
+  required and `url_date` forbidden). An `external` video or gallery is refused
+  by schema and validator ("external video"). Each file
   is `{path, sha256, bytes, media_type}` plus EXACTLY ONE of `inline {encoding
   utf8|base64, data}` or `ref` (`"sha256:" + sha256`, a claim check into the
   staging bucket). A path is relative: at most 512 characters, no leading slash,
@@ -907,18 +910,49 @@ destination only subscribes to the fact.
   `ensure_ascii=False`, UTF-8) is at most 524288 bytes (512 KiB, AD-8); a client
   inlines files smallest-first and stages the rest as refs. The validator does
   not re-hash inline bytes: the service does (`digest_mismatch`).
-- **Refused until their story ships.** `audience: private` (host
-  `minio-private`) is story 5.1; kinds `video` and `gallery` and the
-  `artifact.video` / `artifact.items` / reply `url_changed` fields are story 3.1
-  (their host, `r2-video`, needs the video token that story adds). They are not
-  in the closed shapes, and the validator's refusal names the story.
+- **Video and gallery (story 3.1, AD-4a).** Kind `video` or `gallery` with
+  audience `internal` has host `r2-video` (R2 behind `https://v.delo.sh/<token>/<name>`)
+  and adds `artifact.video {title (1..300), description? (0..1000), poster?
+  {ref} | {at_seconds 0..86400}, captions? {ref}, indexable?, burn_title?,
+  encode? auto|always|never, token (16-64 hex), token_source
+  existing|minted|explicit}`; a gallery also carries `artifact.items[2..26]
+  {path, label (1..120), notes? (0..1000)}`. Rules, all checked by both gates
+  unless marked stdlib-only: `url_date`, `share_token` and `artifact.title` are
+  not sent (the title travels in `video.title`); `video` and `items` exist only
+  on their kinds, and a video has no `items`; every file carries `ref`, never
+  `inline` (the service re-hashes the staged source). A video's `files[]` is
+  exactly the entry (the source) plus the files `poster.ref` / `captions.ref`
+  name, two different files and neither the entry (stdlib-only). A gallery's
+  `files[]` paths are exactly the `items[].path` set, unique, with `entry ==
+  items[0].path` (stdlib-only), and its `video` has no `poster`, `captions` or
+  `burn_title`. `token_source` is provenance: a rerun of an unchanged source
+  resolves `existing` where the first run `minted`.
+  `bb contract` and `bb emit --check` accept these; until story 3.2 the live
+  artifact-service answers a valid video or gallery command `rejected` with code
+  `kind_not_served` (permanent, nothing stored).
+- **Refused until its story ships.** `audience: private` (host `minio-private`)
+  is story 5.1. It is not in the closed shapes, and the validator's refusal
+  names the story.
 - **Identity (AD-5).** `command_id` is a uuid4 minted once, identical on every
   resend, and equals the envelope `id` (it is also the NATS `Nats-Msg-Id`).
   `idempotency_key = uuid5(6f1b0c4e-3d2a-5b8e-9c71-a0b1c2d3e4f5,
   "<host>|<slug>|<url_date or ''>|<name>[|<share_token_sha256>]|<manifest_sha256>")`,
   the same formula as the fact's `id` with the share-token refinement above. The
   validator recomputes it from the payload and `bin/bb-emit` derives it, as it
-  does for `system.multiplexer.resume`. For page, file and folder the key equals
+  does for `system.multiplexer.resume`. **Video and gallery (host `r2-video`)**
+  cover the source and the options instead: `idempotency_key = uuid5(NS,
+  "r2-video|<slug>||<name>|<manifest_sha256>|<options_sha256>")`, where
+  `options_sha256` is the sha256 of the UTF-8 canonical JSON (`sort_keys=True`,
+  separators `(",", ":")`, `ensure_ascii=False`) of `{"video": <artifact.video
+  minus token_source>}` plus `"items": <artifact.items>` for a gallery. So the
+  source manifest and every `artifact.video` / `artifact.items` field (title,
+  description, poster, captions, token, flags, labels) move the key, while
+  `token_source` does not; `data.options` and a file's `media_type` or `bytes`
+  do not. The key is NOT the fact's id there: the
+  fact's `id` is the unchanged `project_artifact_published_ids` formula over the
+  OUTPUT manifest (player page, encoded media, poster, captions), so two
+  commands with different keys that yield the same outputs announce one fact, and
+  the service's ledger maps key to fact ids. For page, file and folder the key equals
   the id of the fact the service emits (except a folder over 255 files: the
   fact's manifest stays capped at 255, so its id differs from the key). `correlationid` is the exported
   `BLOODBANK_CORRELATION_ID` or the `command_id`; `causationid` is the exported
@@ -939,12 +973,21 @@ destination only subscribes to the fact.
   `artifact? {artifact_id, host, kind, name, url_date?, entry_url?,
   share_token_sha256?, file_count, bytes_total, manifest_sha256}`,
   `event_ids?`, `indexes? {date_index_url, project_index_url}`, `error?
-  {code, message, retryable}`. A reply carries no `project` object: the
+  {code, message, retryable}`, `url_changed?`. `artifact.host` is also
+  `r2-video` and `kind` also `video`/`gallery` (host `r2-video` holds exactly
+  for those kinds). An `r2-video` artifact requires `entry_url`, an https URL
+  ending `/<token, 16-64 hex>/<name>` (the stdlib gate binds the name), and
+  forbids `url_date`, `share_token_sha256` and `indexes`. `manifest_sha256`
+  (with `file_count` and `bytes_total`) describes the REQUEST for every kind;
+  a video fact's output manifest differs. `url_changed` (boolean) appears only
+  with an `r2-video` artifact and says the service kept a different token than
+  the command sent. A reply carries no `project` object: the
   `ordering_key` bucket is the only carrier of the slug. Envelope: producer and
   service `artifact-service`; `causationid` equals `data.command_id`;
   `correlationid` and `actor` are the command's. The validator recomputes
-  `artifact_id` (the location) and `idempotency_key` (location plus manifest)
-  whenever `artifact` is present. A `minio-share` reply never carries `entry_url`
+  `artifact_id` (the location) and, except for `r2-video`, `idempotency_key`
+  (location plus manifest) whenever `artifact` is present; a video key also
+  covers options a reply does not carry, so the command binds it. A `minio-share` reply never carries `entry_url`
   or the token (only `share_token_sha256`); `indexes` accompany a
   `minio-projects` artifact only.
 - **State machine.** `state` is `accepted` | `published` | `duplicate` |
@@ -971,9 +1014,9 @@ destination only subscribes to the fact.
   content, not envelope metadata, and are not scanned). The share token appears
   in exactly one field, `command.data.artifact.share_token`; replies and facts
   carry `share_token_sha256` only, and a `share_token` key in either is refused.
-- Fixtures: `services/agent-hooks/tests/fixtures/project.artifact.create.command.{inline,ref,share}.json`,
-  `project.artifact.create.reply.{accepted,published,duplicate,superseded,rejected,failed}.json`,
-  `project.artifact.published.service.json`. Tests:
+- Fixtures: `services/agent-hooks/tests/fixtures/project.artifact.create.command.{inline,ref,share,video,gallery}.json`,
+  `project.artifact.create.reply.{accepted,published,duplicate,superseded,rejected,failed,video.published}.json`,
+  `project.artifact.published.{service,video}.json`. Tests:
   `test_project_artifact_create.py`, `test_project_artifact_published.py`,
   `test_bb_emit_artifact_create.py`, chained into `mise run smoketest:schemas` and
   `mise run smoketest:project-artifact-contracts`.
@@ -981,7 +1024,10 @@ destination only subscribes to the fact.
   prints `kind command`, subject `bloodbank.cmd.project.artifact.create`, schemaref
   `bloodbank.project.artifact.create.v1`, dataschema
   `apicurio://holyfields/bloodbank.project.artifact.create/versions/1` and the AD-5
-  `idempotency_key`. `bb-emit` infers `kind command` for a 4-token `--type` whose
+  `idempotency_key`. The video flavour is
+  `jq .data services/agent-hooks/tests/fixtures/project.artifact.create.command.video.json | bb emit --check --type bloodbank.project.artifact.create`:
+  it prints the AD-5 video key (source manifest plus options), equal to the
+  fixture's `idempotency_key`. `bb-emit` infers `kind command` for a 4-token `--type` whose
   action only a command may carry (`create`, `resume`, `invoke`, ...);
   `--kind` still overrides.
 

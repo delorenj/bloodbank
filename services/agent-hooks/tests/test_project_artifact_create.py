@@ -27,8 +27,11 @@ from core.validate import (  # noqa: E402
     assert_contract,
     project_artifact_create_idempotency_key,
     project_artifact_idempotency_key,
+    project_artifact_create_host,
     project_artifact_location,
     project_artifact_manifest_sha256,
+    project_artifact_published_ids,
+    project_artifact_video_options_sha256,
     validate_envelope,
 )
 
@@ -55,8 +58,24 @@ def share_cmd() -> dict:
     return load("command.share")
 
 
+def video_cmd() -> dict:
+    return load("command.video")
+
+
+def gallery_cmd() -> dict:
+    return load("command.gallery")
+
+
 def reply(state: str = "published") -> dict:
     return load(f"reply.{state}")
+
+
+def video_reply() -> dict:
+    return load("reply.video.published")
+
+
+def video_fact() -> dict:
+    return json.loads((FIXTURES / "project.artifact.published.video.json").read_text())
 
 
 def rebind(env: dict) -> dict:
@@ -370,12 +389,6 @@ class NegativeCommand(Gates):
         env = self.mutate(lambda e: e["data"]["artifact"].update(audience="private"))
         self.both_fail(env, "5.1")
 
-    def test_video_and_gallery_refused_until_story_3_1(self):
-        for kind in ("video", "gallery"):
-            with self.subTest(kind=kind):
-                env = self.mutate(lambda e, kind=kind: e["data"]["artifact"].update(kind=kind))
-                self.both_fail(env, "3.1")
-
     def test_external_video_and_gallery_refused(self):
         """AD-4 (story 2.3): external is page/file/folder, so the refusal is explicit, by kind."""
         for kind in ("video", "gallery"):
@@ -390,11 +403,23 @@ class NegativeCommand(Gates):
                 assert_contract(self.mutate(lambda e, kind=kind: e["data"]["artifact"].update(kind=kind),
                                             base=share_cmd))
 
-    def test_video_and_items_fields_refused_until_story_3_1(self):
-        for key, value in (("video", {"title": "t"}), ("items", [])):
-            with self.subTest(key=key):
-                env = self.mutate(lambda e, key=key, value=value: e["data"]["artifact"].update({key: value}))
-                self.both_fail(env, "3.1")
+    def test_video_and_items_fields_refused_on_page_file_folder(self):
+        video = {"title": "t", "token": "a" * 16, "token_source": "minted"}
+        item = {"path": "index.html", "label": "x"}
+        for kind in ("page", "file", "folder"):
+            for key, value in (("video", video), ("items", [item, item])):
+                with self.subTest(kind=kind, key=key):
+                    env = self.mutate(
+                        lambda e, kind=kind, key=key, value=value: e["data"]["artifact"].update({"kind": kind, key: value})
+                    )
+                    self.both_fail(env, key)
+
+    def test_a_video_kind_on_a_page_shaped_command_is_refused(self):
+        """kind video/gallery turns the page rules off: no video object, the bytes are inline."""
+        for kind in ("video", "gallery"):
+            with self.subTest(kind=kind):
+                env = self.mutate(lambda e, kind=kind: e["data"]["artifact"].update(kind=kind))
+                self.both_fail(env)
 
     def test_unknown_kind_refused(self):
         self.both_fail(self.mutate(lambda e: e["data"]["artifact"].update(kind="deck")), "kind")
@@ -678,16 +703,22 @@ class NegativeReply(Gates):
             _project_refuse_share_token_key(env["data"], "data")
         self.assertIn("share_token", str(cm.exception))
 
-    def test_url_changed_refused_until_story_3_1(self):
-        env = self.mutate(lambda e: e["data"].update(url_changed=True))
-        self.both_fail(env, "3.1")
+    def test_url_changed_only_with_an_r2_video_artifact(self):
+        for state in ("published", "accepted"):
+            with self.subTest(state=state):
+                self.both_fail(self.mutate(lambda e: e["data"].update(url_changed=True), state), "url_changed")
+        env = self.mutate(lambda e: e["data"].update(url_changed=True), "rejected")
+        self.both_fail(env, "url_changed")  # no artifact at all
+        env = share_reply()
+        env["data"]["url_changed"] = True
+        self.both_fail(env, "url_changed")
 
-    def test_reply_video_host_and_kinds_refused_until_story_3_1(self):
-        env = self.mutate(lambda e: e["data"]["artifact"].update(host="r2-video"))
-        self.both_fail(env, "3.1")
+    def test_reply_video_host_and_kinds_must_agree(self):
+        env = self.mutate(lambda e: e["data"]["artifact"].update(host="r2-video"))  # a page on r2-video
+        self.both_fail(env, "r2-video")
         for kind in ("video", "gallery"):
-            env = self.mutate(lambda e, kind=kind: e["data"]["artifact"].update(kind=kind))
-            self.both_fail(env, "3.1")
+            env = self.mutate(lambda e, kind=kind: e["data"]["artifact"].update(kind=kind))  # a video on minio
+            self.both_fail(env, "r2-video")
 
     def test_state_rules(self):
         for state in ("accepted", "superseded", "published", "duplicate"):
@@ -796,6 +827,433 @@ class NegativeReply(Gates):
             "failed",
         )
         self.both_fail(env, "absolute filesystem path")
+
+
+def video_reply_rebound(env: dict) -> dict:
+    """A video reply's artifact_id (the location; the key needs the options, so it is left alone)."""
+    art = env["data"]["artifact"]
+    art["artifact_id"] = str(
+        uuid.uuid5(
+            validate.PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
+            project_artifact_location(art["host"], "bloodbank", None, art["name"]),
+        )
+    )
+    return env
+
+
+def with_files(env: dict, files: list) -> dict:
+    env["data"]["artifact"]["files"] = files
+    return env
+
+
+def staged(path: str, tag: str, media_type: str = "video/mp4") -> dict:
+    sha = hashlib.sha256(tag.encode()).hexdigest()
+    return {"path": path, "sha256": sha, "bytes": 10, "media_type": media_type, "ref": "sha256:" + sha}
+
+
+class VideoContract(Gates):
+    """Story 3.1 (AD-4a, AD-5): kinds video and gallery on host r2-video."""
+
+    def mut(self, fn, base=video_cmd):
+        env = base()
+        fn(env)
+        return rebind(env)
+
+    # ---- positive
+
+    def test_video_and_gallery_fixtures_pass_both_gates(self):
+        for name, kind in (("command.video", "video"), ("command.gallery", "gallery")):
+            with self.subTest(name):
+                env = load(name)
+                self.assertEqual(env["data"]["artifact"]["kind"], kind)
+                self.assertEqual(env["id"], env["command_id"])
+                self.assertNotIn("url_date", env["data"]["artifact"])
+                self.assertNotIn("share_token", env["data"]["artifact"])
+                self.assertNotIn("title", env["data"]["artifact"])
+                self.ok(env)
+                for file in env["data"]["artifact"]["files"]:
+                    self.assertIn("ref", file)
+                    self.assertNotIn("inline", file)
+
+    def test_host_is_derived_r2_video_for_internal_video_and_gallery(self):
+        self.assertEqual(project_artifact_create_host(video_cmd()["data"]["artifact"]), "r2-video")
+        self.assertEqual(project_artifact_create_host(gallery_cmd()["data"]["artifact"]), "r2-video")
+        self.assertEqual(project_artifact_create_host(inline_cmd()["data"]["artifact"]), "minio-projects")
+        self.assertEqual(project_artifact_create_host(share_cmd()["data"]["artifact"]), "minio-share")
+
+    def test_key_formula_is_source_manifest_plus_options(self):
+        for env in (video_cmd(), gallery_cmd()):
+            art = env["data"]["artifact"]
+            video = {k: v for k, v in art["video"].items() if k != "token_source"}
+            options = {"video": video}
+            if art["kind"] == "gallery":
+                options["items"] = art["items"]
+            blob = json.dumps(options, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            options_sha = hashlib.sha256(blob).hexdigest()
+            self.assertEqual(project_artifact_video_options_sha256(art), options_sha)
+            expected = uuid.uuid5(
+                validate.PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
+                f"r2-video|bloodbank||{art['name']}|{art['manifest_sha256']}|{options_sha}",
+            )
+            self.assertEqual(env["idempotency_key"], str(expected))
+
+    def test_key_covers_source_and_every_option(self):
+        base = video_cmd()["idempotency_key"]
+
+        def poster_at(e):
+            e["data"]["artifact"]["video"]["poster"] = {"at_seconds": 12.5}
+            e["data"]["artifact"]["files"].pop(1)
+
+        def source_sha(e):
+            e["data"]["artifact"]["files"][0].update(sha256="d" * 64, ref="sha256:" + "d" * 64)
+
+        cases = {
+            "source sha": source_sha,
+            "title": lambda e: e["data"]["artifact"]["video"].update(title="Another title"),
+            "description": lambda e: e["data"]["artifact"]["video"].update(description="more"),
+            "poster": poster_at,
+            "token": lambda e: e["data"]["artifact"]["video"].update(token="b" * 32),
+            "indexable": lambda e: e["data"]["artifact"]["video"].update(indexable=True),
+            "burn_title": lambda e: e["data"]["artifact"]["video"].update(burn_title=True),
+            "encode": lambda e: e["data"]["artifact"]["video"].update(encode="never"),
+            "name": lambda e: e["data"]["artifact"].update(name="other-name"),
+        }
+        for label, fn in cases.items():
+            with self.subTest(label):
+                env = self.mut(fn)
+                self.assertNotEqual(env["idempotency_key"], base)
+                self.ok(env)
+
+    def test_gallery_key_covers_the_items(self):
+        base = gallery_cmd()["idempotency_key"]
+        for label, fn in (
+            ("label", lambda e: e["data"]["artifact"]["items"][1].update(label="Take C")),
+            ("notes", lambda e: e["data"]["artifact"]["items"][1].update(notes="new")),
+            ("order", lambda e: e["data"]["artifact"].update(
+                items=e["data"]["artifact"]["items"][::-1], entry="take-b.mp4")),
+        ):
+            with self.subTest(label):
+                env = self.mut(fn, gallery_cmd)
+                self.assertNotEqual(env["idempotency_key"], base)
+                self.ok(env)
+
+    def test_token_source_is_provenance_not_part_of_the_key(self):
+        base = video_cmd()
+        for source in ("existing", "minted", "explicit"):
+            with self.subTest(source):
+                env = self.mut(lambda e, source=source: e["data"]["artifact"]["video"].update(token_source=source))
+                self.assertEqual(env["idempotency_key"], base["idempotency_key"])
+                self.ok(env)
+
+    def test_optional_video_fields_may_be_omitted(self):
+        def lean(e):
+            video = e["data"]["artifact"]["video"]
+            for key in ("description", "poster", "captions", "indexable", "burn_title", "encode"):
+                video.pop(key, None)
+            e["data"]["artifact"]["files"] = e["data"]["artifact"]["files"][:1]
+
+        self.ok(self.mut(lean))
+
+    def test_poster_by_frame_time(self):
+        for at in (0, 12.5, 86400):
+            with self.subTest(at=at):
+                def fn(e, at=at):
+                    e["data"]["artifact"]["video"]["poster"] = {"at_seconds": at}
+                    e["data"]["artifact"]["files"].pop(1)
+
+                self.ok(self.mut(fn))
+
+    def test_fact_id_covers_outputs_not_the_key(self):
+        """Two video commands with different keys and the same output manifest share one fact id."""
+        a = video_cmd()
+        b = self.mut(lambda e: e["data"]["artifact"]["video"].update(title="Retitled"))
+        self.assertNotEqual(a["idempotency_key"], b["idempotency_key"])
+        fact = video_fact()
+        art = fact["data"]["artifact"]
+        self.assertEqual(art["host"], "r2-video")
+        self.assertEqual(project_artifact_published_ids(fact["data"]), (art["artifact_id"], fact["id"]))
+        self.assertEqual(fact["causationid"], a["command_id"])
+        # the id is a function of the OUTPUT manifest: it is neither command's key
+        self.assertNotIn(fact["id"], (a["idempotency_key"], b["idempotency_key"]))
+        self.assertNotEqual(art["manifest_sha256"], a["data"]["artifact"]["manifest_sha256"])
+        self.ok(fact)
+        self.assertEqual(
+            project_artifact_manifest_sha256(art["files"]), art["manifest_sha256"]
+        )
+        # same outputs, different command: same fact id
+        again = copy.deepcopy(fact)
+        again["causationid"] = b["command_id"]
+        self.assertEqual(project_artifact_published_ids(again["data"])[1], fact["id"])
+
+    def test_video_reply_passes_both_gates_and_recomputes_artifact_id(self):
+        env = video_reply()
+        art = env["data"]["artifact"]
+        self.assertTrue(env["data"]["url_changed"])
+        self.assertEqual(art["host"], "r2-video")
+        self.assertEqual(art["manifest_sha256"], video_cmd()["data"]["artifact"]["manifest_sha256"])
+        self.assertEqual(env["data"]["idempotency_key"], video_cmd()["idempotency_key"])
+        self.assertEqual(env["data"]["event_ids"], [video_fact()["id"]])
+        self.assertEqual(art["artifact_id"], video_fact()["data"]["artifact"]["artifact_id"])
+        self.ok(env)
+        env["data"]["artifact"]["artifact_id"] = str(uuid.uuid4())
+        self.contract_fails(env, "artifact_id")
+
+    def test_video_reply_states_and_url_changed_false(self):
+        for state in ("accepted", "published", "duplicate", "superseded"):
+            with self.subTest(state):
+                env = video_reply()
+                env["data"]["state"] = state
+                if state in ("accepted", "superseded"):
+                    del env["data"]["event_ids"]
+                self.ok(env)
+        env = video_reply()
+        env["data"]["url_changed"] = False
+        self.ok(env)
+        env = video_reply()
+        del env["data"]["url_changed"]
+        self.ok(env)
+
+    def test_gallery_reply(self):
+        env = video_reply()
+        env["data"]["artifact"].update(kind="gallery", name="contract-probe-gallery",
+                                       entry_url="https://v.delo.sh/" + "5d1e0b97c4a3f862" + "/contract-probe-gallery")
+        self.ok(video_reply_rebound(env))
+
+    # ---- negative: the command
+
+    def test_inline_bytes_refused(self):
+        for base in (video_cmd, gallery_cmd):
+            with self.subTest(base.__name__):
+                def fn(e):
+                    f = e["data"]["artifact"]["files"][0]
+                    f.pop("ref")
+                    f["inline"] = {"encoding": "utf8", "data": "x"}
+
+                self.both_fail(self.mut(fn, base), "ref")
+
+    def test_external_video_and_gallery_refused(self):
+        for base in (video_cmd, gallery_cmd):
+            with self.subTest(base.__name__):
+                def fn(e):
+                    art = e["data"]["artifact"]
+                    art.update(audience="external", share_token="0" * 32)
+
+                env = self.mut(fn, base)
+                self.both_fail(env, "external video")
+
+    def test_missing_or_bad_token_and_token_source(self):
+        video = lambda e: e["data"]["artifact"]["video"]  # noqa: E731
+        cases = {
+            "token missing": lambda e: video(e).pop("token"),
+            "token_source missing": lambda e: video(e).pop("token_source"),
+            "token_source random": lambda e: video(e).update(token_source="random"),
+            "token_source null": lambda e: video(e).update(token_source=None),
+            "token short": lambda e: video(e).update(token="a" * 15),
+            "token long": lambda e: video(e).update(token="a" * 65),
+            "token upper": lambda e: video(e).update(token="A" * 32),
+            "token non-hex": lambda e: video(e).update(token="g" * 32),
+            "token null": lambda e: video(e).update(token=None),
+            "title missing": lambda e: video(e).pop("title"),
+            "title empty": lambda e: video(e).update(title=""),
+            "title 301": lambda e: video(e).update(title="t" * 301),
+            "description 1001": lambda e: video(e).update(description="d" * 1001),
+            "encode unknown": lambda e: video(e).update(encode="sometimes"),
+            "indexable string": lambda e: video(e).update(indexable="yes"),
+            "burn_title string": lambda e: video(e).update(burn_title=1),
+            "video extra key": lambda e: video(e).update(surprise=1),
+            "video missing": lambda e: e["data"]["artifact"].pop("video"),
+            "video null": lambda e: e["data"]["artifact"].update(video=None),
+            "poster neither": lambda e: video(e).update(poster={}),
+            "poster both": lambda e: video(e).update(poster={"ref": video(e)["poster"]["ref"], "at_seconds": 1}),
+            "poster extra": lambda e: video(e)["poster"].update(surprise=1),
+            "poster at negative": lambda e: video(e).update(poster={"at_seconds": -1}),
+            "poster at 86401": lambda e: video(e).update(poster={"at_seconds": 86401}),
+            "poster at bool": lambda e: video(e).update(poster={"at_seconds": True}),
+            "poster at string": lambda e: video(e).update(poster={"at_seconds": "5"}),
+            "poster ref shape": lambda e: video(e).update(poster={"ref": "sha256:abc"}),
+            "captions empty": lambda e: video(e).update(captions={}),
+            "captions extra": lambda e: video(e)["captions"].update(surprise=1),
+            "captions ref shape": lambda e: video(e).update(captions={"ref": "nope"}),
+        }
+        for label, fn in cases.items():
+            with self.subTest(label):
+                self.both_fail(self.mut(fn))
+
+    def test_title_url_date_and_share_token_refused_on_video_and_gallery(self):
+        for base in (video_cmd, gallery_cmd):
+            for key, value in (("title", "t"), ("url_date", "2026-12-04"), ("share_token", "0" * 32)):
+                with self.subTest(base.__name__, key=key):
+                    self.both_fail(self.mut(lambda e, key=key, value=value: e["data"]["artifact"].update({key: value}), base), key)
+
+    def test_video_files_are_exactly_source_plus_referenced_poster_and_captions(self):
+        # a poster/captions ref that names no files[] entry
+        env = self.mut(lambda e: e["data"]["artifact"]["video"].update(poster={"ref": "sha256:" + SHA_B}))
+        self.contract_fails(env, "poster.ref")
+        env = self.mut(lambda e: e["data"]["artifact"]["video"].update(captions={"ref": "sha256:" + SHA_B}))
+        self.contract_fails(env, "captions.ref")
+        # a poster ref that names the entry itself
+        env = self.mut(lambda e: e["data"]["artifact"]["video"].update(
+            poster={"ref": e["data"]["artifact"]["files"][0]["ref"]}))
+        self.contract_fails(env, "poster.ref")
+        # one file cannot be both poster and captions
+        env = self.mut(lambda e: e["data"]["artifact"]["video"].update(
+            captions={"ref": e["data"]["artifact"]["video"]["poster"]["ref"]}))
+        self.contract_fails(env, "two different files")
+        # an unreferenced extra file
+        env = self.mut(lambda e: e["data"]["artifact"]["files"].append(staged("extra.bin", "extra", "application/octet-stream")))
+        self.contract_fails(env, "unreferenced")
+        # poster by time but a poster image still shipped
+        env = self.mut(lambda e: e["data"]["artifact"]["video"].update(poster={"at_seconds": 3}))
+        self.contract_fails(env, "unreferenced")
+        # a referenced file that was dropped
+        env = self.mut(lambda e: e["data"]["artifact"]["files"].pop(2))
+        self.contract_fails(env, "captions.ref")
+
+    def test_video_refuses_items(self):
+        env = self.mut(lambda e: e["data"]["artifact"].update(items=gallery_cmd()["data"]["artifact"]["items"]))
+        self.both_fail(env, "items")
+
+    def test_gallery_items_must_match_files_and_entry(self):
+        art = lambda e: e["data"]["artifact"]  # noqa: E731
+
+        def one_item(e):
+            art(e)["items"] = art(e)["items"][:1]
+            art(e)["files"] = art(e)["files"][:1]
+
+        def twenty_seven(e):
+            files = [staged(f"v{i}.mp4", f"v{i}") for i in range(27)]
+            art(e).update(files=files, entry="v0.mp4",
+                          items=[{"path": f["path"], "label": f"L{i}"} for i, f in enumerate(files)])
+
+        def twenty_six(e):
+            files = [staged(f"v{i}.mp4", f"v{i}") for i in range(26)]
+            art(e).update(files=files, entry="v0.mp4",
+                          items=[{"path": f["path"], "label": f"L{i}"} for i, f in enumerate(files)])
+
+        self.ok(self.mut(twenty_six, gallery_cmd))
+        self.both_fail(self.mut(one_item, gallery_cmd), "items")
+        self.both_fail(self.mut(twenty_seven, gallery_cmd), "items")
+        cases = {
+            "entry is not items[0]": (lambda e: art(e).update(entry="take-b.mp4"), "items[0]"),
+            "item path not in files": (lambda e: art(e)["items"][1].update(path="ghost.mp4"), "exactly the set"),
+            "file without an item": (lambda e: art(e)["files"].append(staged("c.mp4", "c")), "exactly the set"),
+            "duplicate item path": (lambda e: art(e)["items"][1].update(path="take-a.mp4"), "unique"),
+            "item path escape": (lambda e: art(e)["items"][1].update(path="../x.mp4"), "path"),
+        }
+        for label, (fn, needle) in cases.items():
+            with self.subTest(label):
+                env = self.mut(fn, gallery_cmd)
+                self.contract_fails(env, needle)
+        self.schema_fails(self.mut(cases["item path escape"][0], gallery_cmd))
+
+    def test_gallery_items_shape(self):
+        item = lambda e: e["data"]["artifact"]["items"][1]  # noqa: E731
+        cases = {
+            "label missing": lambda e: item(e).pop("label"),
+            "label empty": lambda e: item(e).update(label=""),
+            "label 121": lambda e: item(e).update(label="l" * 121),
+            "notes 1001": lambda e: item(e).update(notes="n" * 1001),
+            "item extra": lambda e: item(e).update(surprise=1),
+            "path missing": lambda e: item(e).pop("path"),
+            "items not list": lambda e: e["data"]["artifact"].update(items={}),
+            "items missing": lambda e: e["data"]["artifact"].pop("items"),
+        }
+        for label, fn in cases.items():
+            with self.subTest(label):
+                self.both_fail(self.mut(fn, gallery_cmd))
+        env = self.mut(lambda e: item(e).update(label="l" * 120, notes="n" * 1000), gallery_cmd)
+        self.ok(env)
+        env = self.mut(lambda e: item(e).update(notes=""), gallery_cmd)
+        self.ok(env)
+
+    def test_gallery_video_carries_no_poster_captions_or_burn_title(self):
+        for key, value in (("poster", {"at_seconds": 1}), ("captions", {"ref": "sha256:" + SHA_A}), ("burn_title", True)):
+            with self.subTest(key):
+                env = self.mut(lambda e, key=key, value=value: e["data"]["artifact"]["video"].update({key: value}), gallery_cmd)
+                self.both_fail(env, key)
+
+    def test_absolute_path_in_video_metadata_refused(self):
+        for fn in (
+            lambda e: e["data"]["artifact"]["video"].update(title="from /home/delorenj/talk"),
+            lambda e: e["data"]["artifact"]["video"].update(description="at /tmp/x/y"),
+        ):
+            self.both_fail(self.mut(fn), "absolute filesystem path")
+        env = self.mut(lambda e: e["data"]["artifact"]["items"][0].update(label="/home/x/y"), gallery_cmd)
+        self.both_fail(env, "absolute filesystem path")
+
+    def test_the_idempotency_key_must_be_the_video_formula(self):
+        env = video_cmd()
+        env["idempotency_key"] = project_artifact_idempotency_key(
+            "r2-video", "bloodbank", None, env["data"]["artifact"]["name"], env["data"]["artifact"]["manifest_sha256"]
+        )  # the page/file shortcut: no options
+        self.contract_fails(env, "idempotency_key")
+        env = video_cmd()
+        env["idempotency_key"] = str(uuid.uuid4())
+        self.contract_fails(env, "idempotency_key")
+
+    def test_stdlib_gate_refuses_unhashable_video_values(self):
+        for fn in (
+            lambda e: e["data"]["artifact"]["video"].update(token_source=[]),
+            lambda e: e["data"]["artifact"]["video"].update(encode={}),
+            lambda e: e["data"]["artifact"]["video"].update(token=[]),
+        ):
+            with self.assertRaises(ContractViolation):
+                assert_contract(self.mut(fn))
+
+    # ---- negative: the reply
+
+    def reply_mut(self, fn):
+        env = video_reply()
+        fn(env)
+        return env
+
+    def test_bad_video_replies(self):
+        art = lambda e: e["data"]["artifact"]  # noqa: E731
+        env = reply("published")  # url_changed on a minio-projects reply
+        env["data"]["url_changed"] = True
+        self.both_fail(env, "url_changed")
+        self.both_fail(self.reply_mut(lambda e: art(e).pop("entry_url")), "entry_url is required")
+        self.both_fail(self.reply_mut(lambda e: art(e).update(url_date="2026-12-04")), "url_date")
+        self.both_fail(self.reply_mut(lambda e: art(e).update(share_token_sha256=SHA_A)), "share_token_sha256")
+        self.both_fail(self.reply_mut(lambda e: e["data"].update(url_changed="yes")), "url_changed")
+        env = self.reply_mut(lambda e: e["data"].update(indexes=reply("published")["data"]["indexes"]))
+        self.both_fail(env, "indexes")
+
+    def test_video_reply_entry_url_must_end_with_token_and_name(self):
+        art = lambda e: e["data"]["artifact"]  # noqa: E731
+        good = art(video_reply())["entry_url"]
+        name = art(video_reply())["name"]
+        for bad in (
+            f"https://v.delo.sh/{name}",
+            f"https://v.delo.sh/nothex0123456789ab/{name}",
+            f"https://v.delo.sh/abc/{name}",
+            f"https://v.delo.sh/{'a' * 65}/{name}",
+            f"{good}?x=1",
+            f"{good}#frag",
+            f"{good}/index.html",
+            "http://v.delo.sh/7e2c4f9a0b1d3856/" + name,
+        ):
+            with self.subTest(url=bad):
+                self.both_fail(self.reply_mut(lambda e, bad=bad: art(e).update(entry_url=bad)))
+        # the schema cannot see the artifact name; the stdlib gate binds it
+        env = self.reply_mut(lambda e: art(e).update(entry_url="https://v.delo.sh/7e2c4f9a0b1d3856/other-name"))
+        self.contract_fails(env, "entry_url")
+
+    def test_video_reply_unknown_kind_and_host_forms(self):
+        art = lambda e: e["data"]["artifact"]  # noqa: E731
+        self.both_fail(self.reply_mut(lambda e: art(e).update(kind="page")), "r2-video")
+        self.both_fail(self.reply_mut(lambda e: art(e).update(host="minio-share", kind="video")))
+        self.both_fail(self.reply_mut(lambda e: art(e).update(extra=1)), "unknown keys")
+
+
+class VideoFixturesAgree(Gates):
+    def test_video_fact_fixture_matches_the_reply_and_command(self):
+        fact, rep, cmd = video_fact(), video_reply(), video_cmd()
+        self.assertEqual(fact["causationid"], cmd["command_id"])
+        self.assertEqual(rep["causationid"], cmd["command_id"])
+        self.assertEqual(fact["correlationid"], cmd["correlationid"])
+        self.assertEqual(fact["data"]["artifact"]["entry_url"], rep["data"]["artifact"]["entry_url"])
+        self.assertEqual(fact["data"]["origin"]["tool"], cmd["data"]["origin"]["tool"])
 
 
 class Hygiene(Gates):

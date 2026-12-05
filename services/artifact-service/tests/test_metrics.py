@@ -150,9 +150,9 @@ def test_no_label_name_beyond_state_kind_and_host_ever_appears():
                 stats.record(state, kind, host, 0.01, now=1.0)
     text = metrics.render({**SNAPSHOT, **stats.snapshot()})
     assert set(re.findall(r"[{,](\w+)=", text)) == {"state", "kind", "host"}
-    assert len(re.findall(r"^artifact_service_commands_total\{", text, re.M)) == 5 * 2 * 5
+    assert len(re.findall(r"^artifact_service_commands_total\{", text, re.M)) == len(metrics.STATES) * len(metrics.KINDS) * len(metrics.HOSTS)
     for line in sample_lines(text):
-        assert re.fullmatch(r'[a-z_]+(\{[a-z]+="[a-z-]+"(,[a-z]+="[a-z-]+")*\})? [0-9.e+]+', line), line
+        assert re.fullmatch(r'[a-z_]+(\{[a-z]+="[a-z0-9-]+"(,[a-z]+="[a-z0-9-]+")*\})? [0-9.e+]+', line), line
 
 
 def test_label_values_are_escaped():

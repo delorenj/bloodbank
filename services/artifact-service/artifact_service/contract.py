@@ -29,12 +29,13 @@ if str(_HOOKS) not in sys.path:
     sys.path.insert(0, str(_HOOKS))
 
 from core.validate import (  # noqa: E402
-    PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS,
+    PROJECT_ARTIFACT_CREATE_VIDEO_HOST,
     PROJECT_ARTIFACT_PUBLISHED_MAX_FILES,
     PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
     ContractViolation,
     EnvelopeInvalid,
     ValidationUnavailable,
+    project_artifact_create_host,
     project_artifact_create_idempotency_key,
     project_artifact_location,
     project_artifact_manifest_sha256,
@@ -42,7 +43,10 @@ from core.validate import (  # noqa: E402
     validate_envelope,
 )
 
+VIDEO_HOST = PROJECT_ARTIFACT_CREATE_VIDEO_HOST  # kind video/gallery lives on R2 (story 3.1)
+
 __all__ = [
+    "VIDEO_HOST",
     "ContractViolation",
     "EnvelopeInvalid",
     "ValidationUnavailable",
@@ -237,7 +241,7 @@ class CommandView:
         data = envelope["data"]
         artifact = data["artifact"]
         slug = data["project"]["slug"]
-        host = PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS[artifact["audience"]]
+        host = project_artifact_create_host(artifact)  # derived from audience and kind, never sent
         token = artifact.get("share_token") if host == "minio-share" else None
         token_sha = hashlib.sha256(token.encode("utf-8")).hexdigest() if token else None
         url_date = artifact.get("url_date")
@@ -248,11 +252,12 @@ class CommandView:
         # from another project is the same URL and must be ordered against the same head. The wire
         # ids (artifact_id, idempotency_key) keep the AD-5 formula, slug included.
         location = f"minio-share|{token_sha}|{artifact['name']}" if host == "minio-share" else wire_location
-        prefix = (
-            f"{slug}/{url_date}/{artifact['name']}/"
-            if host == "minio-projects"
-            else f"{token}/{artifact['name']}/"
-        )
+        if host == "minio-projects":
+            prefix = f"{slug}/{url_date}/{artifact['name']}/"
+        elif host == PROJECT_ARTIFACT_CREATE_VIDEO_HOST:
+            prefix = f"{artifact['video']['token']}/"  # R2 video/<token>/<name>; the location is the wire one
+        else:
+            prefix = f"{token}/{artifact['name']}/"
         files = []
         for item in artifact["files"]:
             inline = item.get("inline")
@@ -276,7 +281,7 @@ class CommandView:
             host=host,
             kind=artifact["kind"],
             name=artifact["name"],
-            title=artifact.get("title"),
+            title=(artifact.get("video") or {}).get("title") or artifact.get("title"),
             entry=artifact["entry"],
             url_date=url_date,
             location=location,

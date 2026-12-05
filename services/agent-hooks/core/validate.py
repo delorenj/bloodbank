@@ -919,7 +919,10 @@ def _assert_project_artifact_published_shape(
 PROJECT_ARTIFACT_CREATE_MAX_BYTES = 524288  # AD-8: a serialized command is at most 512 KiB
 PROJECT_ARTIFACT_CREATE_MAX_FILES = 2000
 PROJECT_ARTIFACT_CREATE_MAX_PATH = 512
-PROJECT_ARTIFACT_CREATE_KINDS = frozenset({"page", "file", "folder"})
+PROJECT_ARTIFACT_CREATE_KINDS = frozenset({"page", "file", "folder", "video", "gallery"})
+# video and gallery (story 3.1) are served from R2 behind the video token: host r2-video.
+PROJECT_ARTIFACT_CREATE_VIDEO_KINDS = frozenset({"video", "gallery"})
+PROJECT_ARTIFACT_CREATE_VIDEO_HOST = "r2-video"
 # Host is derived from the audience, never sent (AD-4). private (minio-private) is story 5.1.
 PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS = {"internal": "minio-projects", "external": "minio-share"}
 PROJECT_ARTIFACT_CREATE_TOOLS = frozenset({"publish.py", "video.py", "artifact-sidecar"})
@@ -930,12 +933,19 @@ _CREATE_ARTIFACT_STATES = frozenset({"accepted", "published", "duplicate", "supe
 _CREATE_EVENT_STATES = frozenset({"published", "duplicate"})
 _CREATE_ERROR_STATES = frozenset({"rejected", "failed"})
 # Fields that a later story adds additively: refused now, and the refusal names the story.
-_CREATE_DEFERRED_ARTIFACT_KEYS = {"video": "3.1", "items": "3.1"}
-_CREATE_DEFERRED_REPLY_KEYS = {"url_changed": "3.1"}
-_CREATE_DEFERRED_KINDS = {"video": "3.1", "gallery": "3.1"}
+# (Story 3.1 shipped video/gallery, so the artifact/reply/kind maps are empty; the mechanism stays.)
+_CREATE_DEFERRED_ARTIFACT_KEYS: dict = {}
+_CREATE_DEFERRED_REPLY_KEYS: dict = {}
+_CREATE_DEFERRED_KINDS: dict = {}
 _CREATE_DEFERRED_AUDIENCES = {"private": "5.1"}
-# External is page/file/folder (AD-4): a fixed set, so it outlives the 3.1 deferral above.
-_CREATE_EXTERNAL_REFUSED_KINDS = frozenset({"video", "gallery"})
+# External is page/file/folder (AD-4): a fixed set, so it holds whatever the video story adds.
+_CREATE_EXTERNAL_REFUSED_KINDS = PROJECT_ARTIFACT_CREATE_VIDEO_KINDS
+_CREATE_VIDEO_ENCODE_MODES = frozenset({"auto", "always", "never"})
+_CREATE_VIDEO_TOKEN_SOURCES = frozenset({"existing", "minted", "explicit"})
+_CREATE_VIDEO_TOKEN_RE = re.compile(r"[0-9a-f]{16,64}")
+_CREATE_VIDEO_MAX_AT_SECONDS = 86400
+_CREATE_GALLERY_MIN_ITEMS = 2
+_CREATE_GALLERY_MAX_ITEMS = 26
 _CREATE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _CREATE_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CREATE_SHARE_TOKEN_RE = re.compile(r"[0-9a-f]{16,64}")
@@ -946,15 +956,56 @@ _CREATE_URL_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _CREATE_MAX_SAFE_INT = 9007199254740991
 
 
+def project_artifact_create_host(artifact: dict) -> str:
+    """The host a command's artifact is stored under, derived and never sent (AD-4).
+
+    internal -> minio-projects (page/file/folder) or r2-video (video/gallery); external ->
+    minio-share. An external video/gallery is refused by both gates; this still answers
+    minio-share for it so a producer deriving a key reaches the real refusal.
+    """
+    host = PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS[artifact["audience"]]
+    if host == "minio-projects" and _create_member(artifact.get("kind"), PROJECT_ARTIFACT_CREATE_VIDEO_KINDS):
+        return PROJECT_ARTIFACT_CREATE_VIDEO_HOST
+    return host
+
+
+def project_artifact_video_options_sha256(artifact: dict) -> str:
+    """sha256 over the canonical JSON of the video options (AD-5, r2-video).
+
+    {"video": video minus token_source, "items": items (gallery only)}, serialized with
+    sort_keys, separators (",", ":"), ensure_ascii=False, UTF-8. token_source is provenance
+    (a rerun resolves `existing` where the first run `minted`), so it is not an option.
+    Raises KeyError/TypeError on a payload without a video object.
+    """
+    video = {key: value for key, value in artifact["video"].items() if key != "token_source"}
+    options: dict = {"video": video}
+    if artifact.get("kind") == "gallery":
+        options["items"] = artifact["items"]
+    blob = json.dumps(options, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
 def project_artifact_create_idempotency_key(data: dict) -> str:
     """The idempotency_key (and command envelope id basis) AD-5 derives from COMMAND data.
 
-    Host comes from the audience; an external artifact appends sha256(share_token).
+    Host comes from the audience and kind; an external artifact appends sha256(share_token).
+    For r2-video (video/gallery) the key covers the source manifest AND the options:
+    uuid5(NS, "r2-video|<slug>||<name>|<manifest_sha256>|<options_sha256>"); the fact id is a
+    different formula over the OUTPUT manifest (project_artifact_published_ids).
     Raises KeyError/TypeError on a payload too broken to derive it (callers then
     leave it to assert_contract to name the real problem).
     """
     artifact = data["artifact"]
-    host = PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS[artifact["audience"]]
+    host = project_artifact_create_host(artifact)
+    if host == PROJECT_ARTIFACT_CREATE_VIDEO_HOST:
+        location = project_artifact_location(host, data["project"]["slug"], None, artifact["name"])
+        options_sha = project_artifact_video_options_sha256(artifact)
+        return str(
+            uuid.uuid5(
+                PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
+                f"{location}|{artifact['manifest_sha256']}|{options_sha}",
+            )
+        )
     token_sha = None
     if host == "minio-share":
         token_sha = hashlib.sha256(artifact["share_token"].encode("utf-8")).hexdigest()
@@ -1139,13 +1190,14 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
     artifact = data["artifact"]
     if isinstance(artifact, dict) and "host" in artifact:
         raise ContractViolation(
-            "project artifact.create data.artifact.host is derived from the audience "
-            "(internal: minio-projects, external: minio-share) and is never sent"
+            "project artifact.create data.artifact.host is derived from the audience and kind "
+            "(internal: minio-projects, or r2-video for video/gallery; external: minio-share) "
+            "and is never sent"
         )
     _create_keys(
         artifact,
         {"name", "kind", "audience", "title", "entry", "url_date", "share_token",
-         "manifest_sha256", "files"},
+         "manifest_sha256", "files", "video", "items"},
         "data.artifact",
         _CREATE_DEFERRED_ARTIFACT_KEYS,
     )
@@ -1154,8 +1206,8 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
             raise ContractViolation(f"project artifact.create data.artifact.{key} is required")
     name = artifact["name"]
     _published_str(name, "data.artifact.name", lo=1, hi=200, pattern=_CREATE_NAME_RE)
-    # AD-4: external is page/file/folder. Checked by kind so it still holds once epic 3 adds the
-    # video kinds (a video file inside a shared folder is a plain file, as on the legacy --raw path).
+    # AD-4: external is page/file/folder. Checked by kind (a video file inside a shared folder is
+    # a plain file, as on the legacy --raw path).
     if artifact["audience"] == "external" and _create_member(artifact["kind"], _CREATE_EXTERNAL_REFUSED_KINDS):
         raise ContractViolation(
             f"project artifact.create refuses external video: data.artifact.kind {artifact['kind']!r} "
@@ -1177,10 +1229,24 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
             "project data.artifact.audience must be one of "
             f"{sorted(PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS)}"
         )
+    kind = artifact["kind"]
+    is_video = kind in PROJECT_ARTIFACT_CREATE_VIDEO_KINDS
+    if is_video and "title" in artifact:
+        raise ContractViolation(
+            f"project data.artifact.title is not sent for kind {kind!r}: the title travels in "
+            "data.artifact.video.title only"
+        )
     if "title" in artifact:
         _published_str(artifact["title"], "data.artifact.title", lo=1, hi=300)
     entry = _create_safe_path(artifact["entry"], "data.artifact.entry")
-    if audience == "internal":
+    if is_video:
+        for key in ("url_date", "share_token"):
+            if key in artifact:
+                raise ContractViolation(
+                    f"project data.artifact.{key} is not sent for kind {kind!r} (host r2-video: "
+                    "the location is the name and the video token)"
+                )
+    elif audience == "internal":
         if "share_token" in artifact:
             raise ContractViolation(
                 "project data.artifact.share_token is only for audience 'external' (host minio-share)"
@@ -1236,6 +1302,11 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
                 raise ContractViolation(f"project {where}.inline.data must be a string")
         elif item["ref"] != f"sha256:{item['sha256']}" or not _CREATE_REF_RE.fullmatch(item["ref"]):
             raise ContractViolation(f"project {where}.ref must equal 'sha256:' + {where}.sha256")
+        if is_video and "inline" in item:
+            raise ContractViolation(
+                f"project {where} must carry a ref, never inline bytes: a {kind} source is staged "
+                "and re-hashed by the service"
+            )
     if artifact["manifest_sha256"] != project_artifact_manifest_sha256(files):
         raise ContractViolation(
             "project data.artifact.manifest_sha256 does not recompute from files "
@@ -1245,6 +1316,14 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
         raise ContractViolation(
             f"project data.artifact.entry {entry!r} must be one of data.artifact.files[].path"
         )
+    if is_video:
+        _create_video_shape(artifact, kind, entry, files)
+    else:
+        for key in ("video", "items"):
+            if key in artifact:
+                raise ContractViolation(
+                    f"project data.artifact.{key} is only for kind 'video' or 'gallery' (got {kind!r})"
+                )
 
     if "options" in data:
         options = _create_keys(data["options"], {"index", "allow_link"}, "data.options")
@@ -1283,7 +1362,133 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
         raise ContractViolation(
             "project artifact.create envelope.idempotency_key must be "
             "uuid5(NS, 'host|project|url_date|name[|share_token_sha256]|manifest_sha256') "
+            "(video/gallery: 'r2-video|project||name|manifest_sha256|options_sha256') "
             f"= {expected_key}"
+        )
+
+
+def _create_number(value: object, where: str, *, lo: float, hi: float) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value != value  # NaN
+        or not lo <= value <= hi
+    ):
+        raise ContractViolation(f"project {where} must be a number {lo}..{hi}")
+
+
+def _create_video_shape(artifact: dict, kind: str, entry: str, files: list) -> None:
+    """The video/gallery half of a command (AD-4a): the `video` object, the gallery `items`, and how
+    both bind to files[] (every file a ref; entry plus exactly the referenced poster/captions for a
+    video; exactly the item paths for a gallery)."""
+    where = "data.artifact.video"
+    if "video" not in artifact:
+        raise ContractViolation(f"project data.artifact.video is required for kind {kind!r}")
+    video = _create_keys(
+        artifact["video"],
+        {"title", "description", "poster", "captions", "indexable", "burn_title", "encode",
+         "token", "token_source"},
+        where,
+    )
+    for key in ("title", "token", "token_source"):
+        if key not in video:
+            raise ContractViolation(f"project {where}.{key} is required")
+    _published_str(video["title"], f"{where}.title", lo=1, hi=300)
+    if "description" in video:
+        _published_str(video["description"], f"{where}.description", lo=0, hi=1000)
+    _published_str(video["token"], f"{where}.token", lo=16, hi=64, pattern=_CREATE_VIDEO_TOKEN_RE)
+    if not _create_member(video["token_source"], _CREATE_VIDEO_TOKEN_SOURCES):
+        raise ContractViolation(
+            f"project {where}.token_source must be one of {sorted(_CREATE_VIDEO_TOKEN_SOURCES)}"
+        )
+    if "encode" in video and not _create_member(video["encode"], _CREATE_VIDEO_ENCODE_MODES):
+        raise ContractViolation(f"project {where}.encode must be one of {sorted(_CREATE_VIDEO_ENCODE_MODES)}")
+    for key in ("indexable", "burn_title"):
+        if key in video and type(video[key]) is not bool:
+            raise ContractViolation(f"project {where}.{key} must be a boolean")
+
+    poster_ref = captions_ref = None
+    if "poster" in video:
+        poster = _create_keys(video["poster"], {"ref", "at_seconds"}, f"{where}.poster")
+        if ("ref" in poster) == ("at_seconds" in poster):
+            raise ContractViolation(
+                f"project {where}.poster must carry exactly one of ref or at_seconds"
+            )
+        if "ref" in poster:
+            poster_ref = poster["ref"]
+            if not isinstance(poster_ref, str) or not _CREATE_REF_RE.fullmatch(poster_ref):
+                raise ContractViolation(f"project {where}.poster.ref must be 'sha256:' + sha256 hex")
+        else:
+            _create_number(poster["at_seconds"], f"{where}.poster.at_seconds", lo=0, hi=_CREATE_VIDEO_MAX_AT_SECONDS)
+    if "captions" in video:
+        captions = _create_keys(video["captions"], {"ref"}, f"{where}.captions")
+        captions_ref = captions.get("ref")
+        if not isinstance(captions_ref, str) or not _CREATE_REF_RE.fullmatch(captions_ref):
+            raise ContractViolation(f"project {where}.captions.ref must be 'sha256:' + sha256 hex")
+
+    if kind == "video":
+        if "items" in artifact:
+            raise ContractViolation("project data.artifact.items is only for kind 'gallery'")
+        if poster_ref is not None and poster_ref == captions_ref:
+            raise ContractViolation(
+                f"project {where}.poster.ref and {where}.captions.ref must name two different files"
+            )
+        used = {entry}
+        for label, ref in (("poster", poster_ref), ("captions", captions_ref)):
+            if ref is None:
+                continue
+            paths = [f["path"] for f in files if f["ref"] == ref and f["path"] != entry]
+            if len(paths) != 1:
+                raise ContractViolation(
+                    f"project {where}.{label}.ref must equal the ref of exactly one data.artifact.files[] "
+                    "entry that is not the entry (the video source)"
+                )
+            used.add(paths[0])
+        extra = sorted(f["path"] for f in files if f["path"] not in used)
+        if extra:
+            raise ContractViolation(
+                "project data.artifact.files[] of a video holds only the source and the files its "
+                f"poster/captions refs name; unreferenced: {extra}"
+            )
+        return
+
+    # gallery
+    if any(key in video for key in ("poster", "captions", "burn_title")):
+        raise ContractViolation(
+            f"project {where} of a gallery carries no poster, captions or burn_title (each item "
+            "gets a generated poster)"
+        )
+    if "items" not in artifact:
+        raise ContractViolation("project data.artifact.items is required for kind 'gallery'")
+    items = artifact["items"]
+    if (
+        not isinstance(items, list)
+        or not _CREATE_GALLERY_MIN_ITEMS <= len(items) <= _CREATE_GALLERY_MAX_ITEMS
+    ):
+        raise ContractViolation(
+            f"project data.artifact.items must be a list of {_CREATE_GALLERY_MIN_ITEMS}.."
+            f"{_CREATE_GALLERY_MAX_ITEMS} entries"
+        )
+    item_paths = []
+    for index, item in enumerate(items):
+        item_where = f"data.artifact.items[{index}]"
+        _create_keys(item, {"path", "label", "notes"}, item_where)
+        for key in ("path", "label"):
+            if key not in item:
+                raise ContractViolation(f"project {item_where}.{key} is required")
+        item_paths.append(_create_safe_path(item["path"], f"{item_where}.path"))
+        _published_str(item["label"], f"{item_where}.label", lo=1, hi=120)
+        if "notes" in item:
+            _published_str(item["notes"], f"{item_where}.notes", lo=0, hi=1000)
+    if len(set(item_paths)) != len(item_paths):
+        raise ContractViolation("project data.artifact.items[].path must be unique")
+    if set(item_paths) != {f["path"] for f in files}:
+        raise ContractViolation(
+            "project data.artifact.items[].path must be exactly the set of data.artifact.files[].path"
+        )
+    if entry != item_paths[0]:
+        raise ContractViolation(
+            "project data.artifact.entry of a gallery must equal data.artifact.items[0].path"
         )
 
 
@@ -1300,14 +1505,19 @@ def _create_reply_artifact(artifact: object, slug: str, data: dict) -> dict:
         if key not in artifact:
             raise ContractViolation(f"project artifact.create reply {where}.{key} is required")
     host = artifact["host"]
-    if host == "r2-video":
-        raise _create_deferred(f"reply {where}.host 'r2-video'", "3.1")
-    if not _create_member(host, ("minio-projects", "minio-share")):
-        raise ContractViolation(f"project {where}.host must be 'minio-projects' or 'minio-share'")
+    if not _create_member(host, ("minio-projects", "minio-share", PROJECT_ARTIFACT_CREATE_VIDEO_HOST)):
+        raise ContractViolation(
+            f"project {where}.host must be 'minio-projects', 'minio-share' or 'r2-video'"
+        )
     if _create_member(artifact["kind"], _CREATE_DEFERRED_KINDS):
         raise _create_deferred(f"reply {where}.kind {artifact['kind']!r}", _CREATE_DEFERRED_KINDS[artifact["kind"]])
     if not _create_member(artifact["kind"], PROJECT_ARTIFACT_CREATE_KINDS):
         raise ContractViolation(f"project {where}.kind must be one of {sorted(PROJECT_ARTIFACT_CREATE_KINDS)}")
+    if (host == PROJECT_ARTIFACT_CREATE_VIDEO_HOST) != (artifact["kind"] in PROJECT_ARTIFACT_CREATE_VIDEO_KINDS):
+        raise ContractViolation(
+            f"project {where}.host 'r2-video' holds exactly for kind video or gallery "
+            f"(host {host!r}, kind {artifact['kind']!r})"
+        )
     _published_str(artifact["name"], f"{where}.name", lo=1, hi=200, pattern=_CREATE_NAME_RE)
     _create_uuid(artifact["artifact_id"], f"{where}.artifact_id")
     _create_uint(artifact["file_count"], f"{where}.file_count", lo=1, hi=PROJECT_ARTIFACT_CREATE_MAX_FILES)
@@ -1323,6 +1533,20 @@ def _create_reply_artifact(artifact: object, slug: str, data: dict) -> dict:
         if "entry_url" not in artifact:
             raise ContractViolation(f"project {where}.entry_url is required for host 'minio-projects'")
         _create_https_url(artifact["entry_url"], f"{where}.entry_url")
+    elif host == PROJECT_ARTIFACT_CREATE_VIDEO_HOST:
+        for key in ("url_date", "share_token_sha256"):
+            if key in artifact:
+                raise ContractViolation(f"project {where}.{key} is forbidden for host 'r2-video'")
+        if "entry_url" not in artifact:
+            raise ContractViolation(f"project {where}.entry_url is required for host 'r2-video'")
+        url = _create_https_url(artifact["entry_url"], f"{where}.entry_url")
+        if not re.fullmatch(
+            r"https://[^\s?#]+/[0-9a-f]{16,64}/" + re.escape(artifact["name"]), url
+        ):
+            raise ContractViolation(
+                f"project {where}.entry_url of host 'r2-video' must end with /<video token>/<name> "
+                "(a 16-64 hex token, then the artifact name), with no query or fragment"
+            )
     else:
         if "entry_url" in artifact:
             raise ContractViolation(
@@ -1344,6 +1568,9 @@ def _create_reply_artifact(artifact: object, slug: str, data: dict) -> dict:
             f"project {where}.artifact_id must be uuid5(NS, 'host|project|url_date|name"
             f"[|share_token_sha256]') = {expected_artifact_id}"
         )
+    if host == PROJECT_ARTIFACT_CREATE_VIDEO_HOST:
+        # The video key also covers the options, which a reply does not carry: the command binds it.
+        return artifact
     expected_key = project_artifact_idempotency_key(*location_args[:4], artifact["manifest_sha256"], location_args[4])
     if data.get("idempotency_key") != expected_key:
         raise ContractViolation(
@@ -1370,7 +1597,7 @@ def _assert_project_artifact_create_reply(envelope: dict, data: dict) -> None:
     _create_keys(
         data,
         {"schema_version", "command_id", "idempotency_key", "state", "artifact", "event_ids",
-         "indexes", "error"},
+         "indexes", "error", "url_changed"},
         "data",
         _CREATE_DEFERRED_REPLY_KEYS,
     )
@@ -1421,6 +1648,14 @@ def _assert_project_artifact_create_reply(envelope: dict, data: dict) -> None:
             f"project artifact.create reply state {state!r} must not carry data.error "
             "(only rejected and failed)"
         )
+
+    if "url_changed" in data:
+        if type(data["url_changed"]) is not bool:
+            raise ContractViolation("project artifact.create reply data.url_changed must be a boolean")
+        if artifact is None or artifact["host"] != PROJECT_ARTIFACT_CREATE_VIDEO_HOST:
+            raise ContractViolation(
+                "project artifact.create reply data.url_changed only accompanies an r2-video artifact"
+            )
 
     if "indexes" in data:
         if artifact is None or artifact["host"] != "minio-projects":

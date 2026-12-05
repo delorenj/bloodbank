@@ -1,0 +1,80 @@
+{
+  "specversion": "1.0",
+  "id": "bf71492a-ba45-58cb-a5a7-58a2e5f9eab5",
+  "source": "urn:33god:service:artifact-service",
+  "type": "bloodbank.project.artifact.published",
+  "subject": "bloodbank.evt.project.artifact.published",
+  "time": "2026-12-04T16:10:40Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.artifact.published/versions/1",
+  "correlationid": "2c5e8a14-7f3b-4d09-b6a2-5e81c0d9f347",
+  "causationid": "2c5e8a14-7f3b-4d09-b6a2-5e81c0d9f347",
+  "producer": "artifact-service",
+  "service": "artifact-service",
+  "domain": "project",
+  "kind": "event",
+  "schemaref": "bloodbank.project.artifact.published.v1",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.service.artifact-service",
+    "cli": null,
+    "provider": null,
+    "model": null
+  },
+  "ordering_key": "project:bloodbank",
+  "data": {
+    "schema_version": 1,
+    "project": {
+      "slug": "bloodbank",
+      "name": "bloodbank"
+    },
+    "artifact": {
+      "artifact_id": "10605598-fd4b-5e39-a446-d98d6efafae2",
+      "name": "contract-probe-video",
+      "title": "Contract probe: video",
+      "kind": "video",
+      "host": "r2-video",
+      "entry_url": "https://v.delo.sh/7e2c4f9a0b1d3856/contract-probe-video",
+      "files": [
+        {
+          "path": "captions.vtt",
+          "sha256": "41dc97ef1b1465c125caf8d9207a53ab8ab1e749c5457332fd3398c007ab43d6",
+          "bytes": 2300,
+          "media_type": "text/vtt"
+        },
+        {
+          "path": "contract-probe-video-1b03f4d686.jpg",
+          "sha256": "1b03f4d686d5e2fef3046b1ffc14ec2c899fb345a32d316e60669cd9b518bc7d",
+          "bytes": 84000,
+          "media_type": "image/jpeg"
+        },
+        {
+          "path": "contract-probe-video.mp4",
+          "sha256": "d31121f3b3ddcd6d2a12dfe5d15dc54ac7b222c54d249d87f46ef85522e42e2f",
+          "bytes": 21000000,
+          "media_type": "video/mp4"
+        },
+        {
+          "path": "index.html",
+          "sha256": "6701a1293dd16ae61d59edd8a38295b7558c8e48e847f46b2a68a0c4d43c5a8a",
+          "bytes": 5200,
+          "media_type": "text/html"
+        }
+      ],
+      "file_count": 4,
+      "bytes_total": 21091500,
+      "manifest_sha256": "06f1929e42fbc3a6a67119cece36560da964ab30041cb820d273be4c49f0eb76"
+    },
+    "origin": {
+      "basis": "artifact_service",
+      "tool": "video.py",
+      "machine": "big-chungus",
+      "agent": {
+        "cli": "claude",
+        "session_id": "00000000-0000-4000-8000-000000000000",
+        "agent_name": "contract-probe"
+      },
+      "published_at": "2026-12-04T16:10:40Z"
+    }
+  }
+}

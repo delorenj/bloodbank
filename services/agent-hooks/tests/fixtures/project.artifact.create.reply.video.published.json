@@ -1,0 +1,45 @@
+{
+  "specversion": "1.0",
+  "id": "c0000000-0000-4000-8000-000000000003",
+  "source": "urn:33god:service:artifact-service",
+  "type": "bloodbank.project.artifact.create",
+  "subject": "bloodbank.rpy.project.artifact.create",
+  "time": "2026-12-04T16:10:41Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.artifact.create/versions/1",
+  "correlationid": "2c5e8a14-7f3b-4d09-b6a2-5e81c0d9f347",
+  "causationid": "2c5e8a14-7f3b-4d09-b6a2-5e81c0d9f347",
+  "producer": "artifact-service",
+  "service": "artifact-service",
+  "domain": "project",
+  "kind": "reply",
+  "schemaref": "bloodbank.project.artifact.create.v1",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.skill.artifacts",
+    "cli": null,
+    "provider": null,
+    "model": null
+  },
+  "ordering_key": "project:bloodbank",
+  "data": {
+    "schema_version": 1,
+    "command_id": "2c5e8a14-7f3b-4d09-b6a2-5e81c0d9f347",
+    "idempotency_key": "66059787-1601-563b-a68d-24ba42f0bba4",
+    "state": "published",
+    "artifact": {
+      "artifact_id": "10605598-fd4b-5e39-a446-d98d6efafae2",
+      "host": "r2-video",
+      "kind": "video",
+      "name": "contract-probe-video",
+      "entry_url": "https://v.delo.sh/7e2c4f9a0b1d3856/contract-probe-video",
+      "file_count": 3,
+      "bytes_total": 48093400,
+      "manifest_sha256": "f0d5a139cdd5331da1e28f7591a7f4d11ac52f637d6da7683d120ad8e7a00db5"
+    },
+    "event_ids": [
+      "bf71492a-ba45-58cb-a5a7-58a2e5f9eab5"
+    ],
+    "url_changed": true
+  }
+}

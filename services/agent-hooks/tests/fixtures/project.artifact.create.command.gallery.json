@@ -1,0 +1,86 @@
+{
+  "specversion": "1.0",
+  "id": "9e41d7b3-0a5c-4c82-8f16-d3b7a2e6c150",
+  "source": "urn:33god:skill:artifacts",
+  "type": "bloodbank.project.artifact.create",
+  "subject": "bloodbank.cmd.project.artifact.create",
+  "time": "2026-12-04T16:10:00Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.artifact.create/versions/1",
+  "correlationid": "9e41d7b3-0a5c-4c82-8f16-d3b7a2e6c150",
+  "causationid": null,
+  "producer": "artifacts-skill",
+  "service": "artifacts",
+  "domain": "project",
+  "kind": "command",
+  "schemaref": "bloodbank.project.artifact.create.v1",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.skill.artifacts",
+    "cli": null,
+    "provider": null,
+    "model": null
+  },
+  "ordering_key": "project:bloodbank",
+  "command_id": "9e41d7b3-0a5c-4c82-8f16-d3b7a2e6c150",
+  "idempotency_key": "e4b8dbb6-1d6c-5748-8386-7fa2b0d95752",
+  "delivery": "single_consumer",
+  "data": {
+    "schema_version": 1,
+    "project": {
+      "slug": "bloodbank",
+      "name": "bloodbank"
+    },
+    "artifact": {
+      "name": "contract-probe-gallery",
+      "kind": "gallery",
+      "audience": "internal",
+      "entry": "take-a.mp4",
+      "manifest_sha256": "fcbc0a97a075fc198f40ac4705a36ea8936fcac38197bed72162852c31bb6023",
+      "files": [
+        {
+          "path": "take-a.mp4",
+          "sha256": "611a744d3ffac1e81cf437c1dbe2c7fcb46f4adb967711e6e124bfe1cde7ba6f",
+          "bytes": 12000000,
+          "media_type": "video/mp4",
+          "ref": "sha256:611a744d3ffac1e81cf437c1dbe2c7fcb46f4adb967711e6e124bfe1cde7ba6f"
+        },
+        {
+          "path": "take-b.mp4",
+          "sha256": "c44d94f1423779ae960719188c0cf07b92f04edc538160fc55b9e2a74474cca5",
+          "bytes": 13500000,
+          "media_type": "video/mp4",
+          "ref": "sha256:c44d94f1423779ae960719188c0cf07b92f04edc538160fc55b9e2a74474cca5"
+        }
+      ],
+      "video": {
+        "title": "Contract probe: gallery",
+        "indexable": false,
+        "encode": "auto",
+        "token": "5d1e0b97c4a3f862",
+        "token_source": "explicit"
+      },
+      "items": [
+        {
+          "path": "take-a.mp4",
+          "label": "Take A",
+          "notes": "Warmer grade."
+        },
+        {
+          "path": "take-b.mp4",
+          "label": "Take B"
+        }
+      ]
+    },
+    "origin": {
+      "tool": "video.py",
+      "machine": "big-chungus",
+      "agent": {
+        "cli": "claude",
+        "session_id": "00000000-0000-4000-8000-000000000000",
+        "agent_name": "contract-probe"
+      },
+      "requested_at": "2026-12-04T16:10:00Z"
+    }
+  }
+}

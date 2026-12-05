@@ -553,7 +553,7 @@ def main():
                 envelope["causationid"] = os.environ.get("BLOODBANK_CAUSATION_ID", "").strip() or None
             try:
                 envelope["idempotency_key"] = _ARTIFACT_CREATE_KEY(data)
-            except (KeyError, TypeError, AttributeError):
+            except (KeyError, TypeError, AttributeError, ValueError):  # ValueError: UnicodeEncodeError
                 pass
 
     if _ASSERT_CONTRACT is not None:

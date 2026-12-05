@@ -123,6 +123,15 @@ class ValidSamples(Gates):
     def test_video_host_valid(self):
         self.ok(video_sample())
 
+    def test_video_fact_fixture_from_the_service_passes(self):
+        """Story 3.1: the r2-video fact the service emits for a video command (output manifest)."""
+        env = json.loads((SAMPLE.parent / "project.artifact.published.video.json").read_text())
+        art = env["data"]["artifact"]
+        self.assertEqual((art["host"], art["kind"]), ("r2-video", "video"))
+        self.assertEqual(env["data"]["origin"]["basis"], "artifact_service")
+        self.assertEqual(project_artifact_published_ids(env["data"]), (art["artifact_id"], env["id"]))
+        self.ok(env)
+
     def test_backfill_with_etag_and_null_sha(self):
         env = sample()
         env["data"]["origin"]["basis"] = "skill_backfill"
