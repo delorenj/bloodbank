@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -201,47 +202,86 @@ class Cmd:
         self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
 
 
-class Units(unittest.TestCase):
-    """System.units() parsing, with systemctl and git replaced by canned output."""
+def show_block(name, workdir="", active="active", entered="@1796435781", dropins="", execs=(), type_="simple",
+               reload="no"):
+    lines = [f"Id={name}", f"Type={type_}", f"WorkingDirectory={workdir}", f"ActiveState={active}",
+             f"ActiveEnterTimestamp={entered}", f"DropInPaths={dropins}", f"NeedDaemonReload={reload}"]
+    lines += ["ExecStart={ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; "
+              "code=(null) ; status=0/0 }" % (argv.split()[0], argv) for argv in execs]
+    return "\n".join(lines) + "\n"
 
-    def system(self, handler):
-        sysm = rl.System(SHARED, CLONE)
+
+class Units(unittest.TestCase):
+    """System.units(): every --user service whose code is in the shared checkout or the clone, from one
+    list-unit-files and one batched `systemctl show`, with systemctl and git replaced by canned output."""
+
+    def system(self, handler, shared=SHARED, clone=CLONE):
+        sysm = rl.System(shared, clone)
         sysm._run = lambda cmd, cwd=None: handler(cmd)
         sysm.newest_tracked = lambda workdir, name='': 123.0
         sysm.dirty = lambda workdir, name='': None
         return sysm
 
-    def test_parses_listing_and_show(self):
-        shows = {
-            "bloodbank-a.service": "WorkingDirectory=/h/code/33GOD/bloodbank/services/a\nActiveState=active\n"
-                                   "ActiveEnterTimestamp=@1796435781\nDropInPaths=/d/env.conf /d/loop-clone.conf\n",
-            "bloodbank-b.service": "WorkingDirectory=!/h/code/33GOD/bloodbank/services/b\nActiveState=failed\n"
-                                   "ActiveEnterTimestamp=\nDropInPaths=\n",
-        }
-
-        def handler(cmd):
-            if "list-unit-files" in cmd:
-                return Cmd("bloodbank-b.service   enabled enabled\nbloodbank-a.service   enabled enabled\n")
-            return Cmd(shows[cmd[3]])
-
-        got = self.system(handler).units()
-        self.assertEqual([u["name"] for u in got], ["bloodbank-a.service", "bloodbank-b.service"])
-        a, b = got
-        self.assertEqual((a["active"], a["entered"], a["dropins"], a["newest"], a["dirty"]),
-                         (True, 1796435781.0, ["/d/env.conf", "/d/loop-clone.conf"], 123.0, None))
-        self.assertEqual(a["workdir"], str(Path("/h/code/33GOD/bloodbank/services/a").resolve()))
-        self.assertEqual((b["active"], b["entered"], b["dropins"]), (False, None, []))
-        self.assertEqual(b["workdir"], str(Path("/h/code/33GOD/bloodbank/services/b").resolve()))  # "!" stripped
-
-    def test_show_is_asked_for_unix_timestamps(self):
+    def listing_and_show(self, blocks, names=None):
+        names = names or [b.split("\n", 1)[0][3:] for b in blocks]
         seen = []
 
         def handler(cmd):
             seen.append(cmd)
-            return Cmd("bloodbank-a.service enabled enabled\n" if "list-unit-files" in cmd else "ActiveState=active\n")
+            if "list-unit-files" in cmd:
+                return Cmd("".join(f"{n}   enabled enabled\n" for n in names))
+            return Cmd("\n".join(blocks))
+        return handler, seen
 
-        self.system(handler).units()
-        self.assertIn("--timestamp=unix", seen[1])
+    def test_parses_listing_and_show(self):
+        handler, _ = self.listing_and_show([
+            show_block("bloodbank-a.service", "/h/code/33GOD/bloodbank/services/a",
+                       dropins="/d/env.conf /d/loop-clone.conf"),
+            show_block("bloodbank-b.service", "!/h/code/33GOD/bloodbank/services/b", active="failed", entered=""),
+        ], names=["bloodbank-b.service", "bloodbank-a.service"])
+        got = self.system(handler).units()
+        self.assertEqual([u["name"] for u in got], ["bloodbank-a.service", "bloodbank-b.service"])
+        a, b = got
+        self.assertEqual((a["active"], a["entered"], a["dropins"], a["newest"], a["dirty"], a["source"]),
+                         (True, 1796435781.0, ["/d/env.conf", "/d/loop-clone.conf"], 123.0, None, "WorkingDirectory"))
+        self.assertEqual(a["workdir"], str(Path("/h/code/33GOD/bloodbank/services/a").resolve()))
+        self.assertEqual((b["active"], b["entered"], b["dropins"]), (False, None, []))
+        self.assertEqual(b["workdir"], str(Path("/h/code/33GOD/bloodbank/services/b").resolve()))  # "!" stripped
+
+    def test_every_user_unit_is_considered_in_one_show_call_not_only_bloodbank_ones(self):
+        handler, seen = self.listing_and_show([
+            show_block("hook-hub.service", "!/h", execs=["/usr/bin/python3 " + SHARED + "/services/hook-hub/hub.py"]),
+            show_block("pipewire.service", "!/h", execs=["/usr/bin/pipewire"]),
+            show_block("bloodbank-x.service", SHARED + "/services/x"),
+        ], names=["hook-hub.service", "pipewire.service", "bloodbank-x.service", "getty@.service"])
+        got = self.system(handler).units()
+        self.assertEqual(sorted(u["name"] for u in got), ["bloodbank-x.service", "hook-hub.service"])
+        listing, show = seen
+        self.assertIn("--type=service", listing)
+        self.assertNotIn("bloodbank-*.service", listing)
+        self.assertIn("--timestamp=unix", show)
+        self.assertIn("pipewire.service", show)
+        self.assertNotIn("getty@.service", show)  # a template has no state of its own
+        hub = next(u for u in got if u["name"] == "hook-hub.service")
+        self.assertEqual((hub["workdir"], hub["source"]),
+                         (str(Path(SHARED + "/services/hook-hub").resolve()), "ExecStart"))
+
+    def test_a_unit_running_clone_code_without_a_working_directory_is_found(self):
+        handler, _ = self.listing_and_show([
+            show_block("hook-hub.service", "!/h", dropins="/d/hook-hub.service.d/loop-clone.conf",
+                       execs=["/usr/bin/python3 " + CLONE + "/services/hook-hub/hub.py"])])
+        (u,) = self.system(handler).units()
+        self.assertEqual(u["workdir"], str(Path(CLONE + "/services/hook-hub").resolve()))
+
+    def test_a_foreign_unit_with_a_bridge_drop_in_is_still_reported(self):
+        handler, _ = self.listing_and_show([show_block("odd.service", "/elsewhere", dropins="/d/loop-clone.conf")])
+        (u,) = self.system(handler).units()
+        self.assertEqual(rl.plan([u], {"shared": SHARED, "clone": CLONE, "landed": {}})[0]["action"], "keep-bridge")
+
+    def test_type_and_pending_daemon_reload_are_read(self):
+        handler, _ = self.listing_and_show([show_block("s.service", SHARED + "/x", type_="oneshot", reload="yes")])
+        (u,) = self.system(handler).units()
+        self.assertEqual((u["type"], u["need_reload"]), ("oneshot", True))
 
     def test_no_matching_units_is_an_empty_list(self):
         self.assertEqual(self.system(lambda cmd: Cmd("", returncode=1)).units(), [])
@@ -251,6 +291,12 @@ class Units(unittest.TestCase):
         with self.assertRaises(rl.SystemdError) as cm:
             sysm.units()
         self.assertIn("user scope bus", str(cm.exception))
+
+    def test_a_failing_show_is_an_error(self):
+        def handler(cmd):
+            return Cmd("a.service enabled enabled\n") if "list-unit-files" in cmd else Cmd("", 1, "no bus")
+        with self.assertRaises(rl.SystemdError):
+            self.system(handler).units()
 
     def test_main_exits_2_and_prints_stderr_when_systemd_is_unreachable(self):
         import contextlib
@@ -269,15 +315,119 @@ class Units(unittest.TestCase):
             (real / "services" / "a").mkdir(parents=True)
             link = Path(tmp) / "link"
             link.symlink_to(real)
-            sysm = rl.System(str(real), None)
-            sysm._run = lambda cmd, cwd=None: (Cmd("bloodbank-a.service x x\n") if "list-unit-files" in cmd else
-                                              Cmd(f"WorkingDirectory={link}/services/a\nActiveState=active\n"))
-            sysm.newest_tracked = lambda w, name="": None
-            sysm.dirty = lambda w, name="": None
+            handler, _ = self.listing_and_show([show_block("bloodbank-a.service", f"{link}/services/a")])
+            sysm = self.system(handler, shared=str(real), clone=None)
             got = sysm.units()
             self.assertEqual(got[0]["workdir"], str(real / "services" / "a"))
             step = rl.plan(got, {"shared": str(real), "clone": None, "landed": {}})[0]
             self.assertNotEqual(step["action"], "skip-foreign")
+
+
+class CodeTree(unittest.TestCase):
+    """code_tree(): the WorkingDirectory when it is in a checkout, else the ExecStart script's directory."""
+
+    ROOTS = (SHARED, CLONE)
+
+    def test_working_directory_in_the_checkout_wins(self):
+        self.assertEqual(rl.code_tree(SHARED + "/services/a", ["/usr/bin/python3", SHARED + "/services/b/x.py"],
+                                      self.ROOTS), (SHARED + "/services/a", "WorkingDirectory"))
+
+    def test_no_working_directory_uses_the_script_directory(self):
+        # hook-hub.service: ExecStart=/usr/bin/python3 %h/.../services/hook-hub/hub.py, no WorkingDirectory
+        for workdir in ("", "/h", "/"):
+            self.assertEqual(rl.code_tree(workdir, ["/usr/bin/python3", SHARED + "/services/hook-hub/hub.py"],
+                                          self.ROOTS), (SHARED + "/services/hook-hub", "ExecStart"))
+
+    def test_the_clone_counts_for_a_bridged_unit(self):
+        self.assertEqual(rl.code_tree("/h", ["/usr/bin/python3", CLONE + "/services/hook-hub/hub.py"], self.ROOTS)[0],
+                         CLONE + "/services/hook-hub")
+
+    def test_a_directory_argument_is_its_own_tree(self):
+        tree = rl.code_tree("/h", ["/x/uv", "run", SHARED + "/services/s"], self.ROOTS,
+                            is_dir=lambda p: p == SHARED + "/services/s")
+        self.assertEqual(tree, (SHARED + "/services/s", "ExecStart"))
+
+    def test_nothing_in_a_checkout_is_no_tree(self):
+        self.assertEqual(rl.code_tree("/h", ["/usr/bin/pipewire", "--env-file=" + SHARED + "/x.env"], self.ROOTS),
+                         (None, "none"))
+        self.assertEqual(rl.code_tree("", [], self.ROOTS), (None, "none"))
+        self.assertEqual(rl.code_tree(SHARED + "-old/x", [SHARED + "-old/x/a.py"], self.ROOTS), (None, "none"))
+
+    def test_exec_argv_reads_every_exec_start_line(self):
+        values = [show_block("u", execs=["/usr/bin/python3 /a/session_capture.py sweep"]).splitlines()[-1][10:],
+                  show_block("u", execs=["/usr/bin/python3 /a/jot_flush.py sweep"]).splitlines()[-1][10:]]
+        self.assertEqual(rl.exec_argv(values), ["/usr/bin/python3", "/a/session_capture.py", "sweep",
+                                                "/usr/bin/python3", "/a/jot_flush.py", "sweep"])
+        self.assertEqual(rl.exec_argv([]), [])
+
+    def test_parse_show_splits_units_and_keeps_repeated_exec_start(self):
+        text = show_block("a.service", execs=["/bin/a 1", "/bin/a 2"]) + "\n" + show_block("b.service")
+        a, b = rl.parse_show(text)
+        self.assertEqual((a["Id"], len(a["ExecStart"]), b["Id"], b.get("ExecStart", [])),
+                         ("a.service", 2, "b.service", []))
+
+
+class NewPlanRows(unittest.TestCase):
+    def test_a_oneshot_unit_is_never_restarted(self):
+        s = run_plan(unit(newest=5000.0) | {"type": "oneshot"})
+        self.assertEqual(s["action"], "skip-oneshot")
+
+    def test_a_pending_daemon_reload_rides_on_the_restart(self):
+        s = run_plan(unit(newest=5000.0) | {"need_reload": True})
+        self.assertEqual((s["action"], s["reload"]), ("restart", True))
+        self.assertFalse(run_plan(unit(newest=5000.0))["reload"])
+
+    def test_apply_reloads_once_before_the_first_restart_that_needs_it(self):
+        units = [unit("a.service", newest=5000.0) | {"need_reload": True},
+                 unit("b.service", newest=5000.0) | {"need_reload": True}, unit("c.service", newest=5000.0)]
+        fake = FakeSystem()
+        rl.apply(rl.plan(units, {"shared": SHARED, "clone": CLONE, "landed": {}}), fake)
+        self.assertEqual(fake.calls, [("reload",), ("restart", "a.service"), ("restart", "b.service"),
+                                      ("restart", "c.service")])
+
+    def test_a_failed_reload_fails_the_restart_it_was_for(self):
+        fake = FakeSystem(reload_ok=False)
+        results = rl.apply(rl.plan([unit("a.service", newest=5000.0) | {"need_reload": True}],
+                                   {"shared": SHARED, "clone": CLONE, "landed": {}}), fake)
+        self.assertEqual((fake.calls, results[0][3]), ([("reload",)], False))
+
+    def test_a_self_reloading_daemon_is_current_although_systemd_saw_no_restart(self):
+        s = run_plan(unit(newest=5000.0) | {"self_reloads": True})
+        self.assertEqual(s["action"], "current")
+        self.assertIn("hotreload", s["reason"])
+        self.assertTrue({"asm-orcapaint.service", "asm-tabpaint.service"} <= rl.SELF_RELOADING)
+
+    def test_skip_foreign_names_where_the_code_tree_came_from(self):
+        s = run_plan(unit(workdir="/h/elsewhere") | {"source": "ExecStart"})
+        self.assertIn("ExecStart", s["reason"])
+
+
+class HookHubWatch(unittest.TestCase):
+    """hook-hub runs services/hook-hub/hub.py with no WorkingDirectory and imports from services/agent-hooks."""
+
+    def test_every_module_the_hub_imports_from_outside_its_tree_is_watched(self):
+        repo = HERE.parents[1]
+        hub_dir = repo / "services" / "hook-hub"
+        probe = (
+            "import json, sys\n"
+            f"sys.path.insert(0, {str(hub_dir)!r})\n"
+            "import hub, orca_retirement\n"  # orca_retirement: imported by dispatch on first use
+            f"sys.path.insert(0, {str(repo / 'services' / 'agent-hooks')!r})\n"
+            # imported inside functions the hub calls: direct_owner_present -> codex_native,
+            # the installed-inventory collector -> cli_paths (sync.py is reloaded per collection)
+            "import codex_native, cli_paths\n"
+            "print(json.dumps([getattr(m, '__file__', None) for m in list(sys.modules.values())]))\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "HOOK_HUB_LOG": f"{tmp}/hub.log", "XDG_STATE_HOME": tmp}
+            out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, check=True,
+                                 stdin=subprocess.DEVNULL, timeout=60)
+        import json as _json
+        loaded = {str(Path(f).resolve()) for f in _json.loads(out.stdout) if f}
+        outside = sorted(f for f in loaded if rl._under(f, str(repo)) and not rl._under(f, str(hub_dir)))
+        self.assertTrue(outside, "the probe should load agent-hooks modules")
+        rows = [str(repo / rel) for rel in rl.WATCH["hook-hub.service"]]
+        unwatched = [f for f in outside if not any(f == r or rl._under(f, r) for r in rows)]
+        self.assertEqual(unwatched, [], "hook-hub imports these once and would keep running stale copies")
 
 
 class Restart(unittest.TestCase):
@@ -467,6 +617,26 @@ class Landing(unittest.TestCase):
         git(self.clone, "pull", "-q")
         (self.shared / "services" / "dep" / "dep.py").write_text("edited\n")
         self.assertIn("services/dep", self.sys.dirty(str(self.clone / "services" / "svc"), self.NAME))
+
+    def test_a_watched_file_counts_like_a_watched_tree(self):
+        (self.shared / "services" / "dep").mkdir(parents=True)
+        (self.shared / "services" / "dep" / "one.py").write_text("1\n")
+        (self.shared / "services" / "dep" / "other.py").write_text("1\n")
+        git(self.shared, "add", "-A")
+        git(self.shared, "commit", "-qm", "dep files")
+        patcher = unittest.mock.patch.dict(rl.WATCH, {self.NAME: ("services/dep/one.py",)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        wd = str(self.shared / "services" / "svc")
+        own = os.stat(Path(wd) / "a.py").st_mtime
+        os.utime(self.shared / "services" / "dep" / "one.py", (own - 5, own - 5))
+        os.utime(self.shared / "services" / "dep" / "other.py", (own + 700, own + 700))  # not watched
+        self.assertEqual(self.sys.newest_tracked(wd, self.NAME), own)
+        os.utime(self.shared / "services" / "dep" / "one.py", (own + 900, own + 900))
+        self.assertEqual(self.sys.newest_tracked(wd, self.NAME), own + 900)
+        self.assertIsNone(self.sys.dirty(wd, self.NAME))
+        (self.shared / "services" / "dep" / "one.py").write_text("edited\n")
+        self.assertIn("services/dep/one.py", self.sys.dirty(wd, self.NAME))
 
     def test_every_artifact_unit_that_imports_the_validator_watches_it_and_the_schemas(self):
         for name in ("bloodbank-artifact-service.service", "bloodbank-artifact-sidecar.service",
