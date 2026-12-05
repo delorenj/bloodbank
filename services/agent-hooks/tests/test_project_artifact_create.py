@@ -58,6 +58,14 @@ def share_cmd() -> dict:
     return load("command.share")
 
 
+def private_cmd() -> dict:
+    return load("command.private")
+
+
+def private_reply() -> dict:
+    return load("reply.private.published")
+
+
 def video_cmd() -> dict:
     return load("command.video")
 
@@ -214,6 +222,48 @@ class PositiveFixtures(Gates):
         rebind(b)
         self.assertNotEqual(a["idempotency_key"], b["idempotency_key"])
         self.ok(b)
+
+    def test_private_command_is_valid_and_derives_a_dateless_tokenless_key(self):
+        env = private_cmd()
+        art = env["data"]["artifact"]
+        self.assertEqual(art["audience"], "private")
+        self.assertNotIn("url_date", art)
+        self.assertNotIn("share_token", art)
+        self.assertEqual(project_artifact_create_host(art), "minio-private")
+        self.assertEqual(
+            project_artifact_location("minio-private", "bloodbank", None, art["name"]),
+            f"minio-private|bloodbank||{art['name']}",
+        )
+        expected = uuid.uuid5(
+            validate.PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
+            f"minio-private|bloodbank||{art['name']}|{art['manifest_sha256']}",
+        )
+        self.assertEqual(env["idempotency_key"], str(expected))
+        self.ok(env)
+
+    def test_private_page_file_and_folder_are_accepted(self):
+        for kind in ("page", "file", "folder"):
+            with self.subTest(kind=kind):
+                env = private_cmd()
+                env["data"]["artifact"]["kind"] = kind
+                self.ok(rebind(env))
+
+    def test_private_key_is_not_per_day_and_not_per_token(self):
+        a = private_cmd()
+        b = private_cmd()
+        self.assertEqual(rebind(b)["idempotency_key"], a["idempotency_key"])
+        b["data"]["artifact"]["name"] = "another-private-name"
+        self.assertNotEqual(rebind(b)["idempotency_key"], a["idempotency_key"])
+
+    def test_private_reply_valid_without_any_url_field(self):
+        env = private_reply()
+        art = env["data"]["artifact"]
+        self.assertEqual(art["host"], "minio-private")
+        for key in ("entry_url", "url_date", "share_token_sha256"):
+            self.assertNotIn(key, art)
+        self.assertNotIn("indexes", env["data"])
+        self.assertEqual(env["data"]["idempotency_key"], private_cmd()["idempotency_key"])
+        self.ok(env)
 
     def test_every_reply_state_passes_both_gates(self):
         for state in STATES:
@@ -379,15 +429,39 @@ class NegativeCommand(Gates):
         env = self.mutate(lambda e: e["data"]["artifact"].pop("share_token"), share_cmd)
         self.both_fail(env, "share_token")
 
+    def test_private_host_is_never_sent(self):
+        env = self.mutate(lambda e: e["data"]["artifact"].update(host="minio-private"), private_cmd)
+        self.both_fail(env, "host")
+
     def test_share_token_shape(self):
         for bad in ("abc", "g" * 32, "A" * 32, "a" * 65, "a" * 15):
             with self.subTest(token=bad):
                 env = self.mutate(lambda e, bad=bad: e["data"]["artifact"].update(share_token=bad), share_cmd)
                 self.both_fail(env, "share_token")
 
-    def test_private_audience_refused_until_story_5_1(self):
+    def test_private_with_url_date_refused(self):
+        env = self.mutate(lambda e: e["data"]["artifact"].update(url_date="2026-12-04"), private_cmd)
+        self.both_fail(env, "url_date")
+
+    def test_private_with_share_token_refused(self):
+        env = self.mutate(lambda e: e["data"]["artifact"].update(share_token="0" * 32), private_cmd)
+        self.both_fail(env, "share_token")
+
+    def test_internal_turned_private_with_url_date_refused(self):
         env = self.mutate(lambda e: e["data"]["artifact"].update(audience="private"))
-        self.both_fail(env, "5.1")
+        self.both_fail(env, "url_date")
+
+    def test_private_video_and_gallery_refused(self):
+        for kind in ("video", "gallery"):
+            with self.subTest(kind=kind):
+                env = self.mutate(lambda e, kind=kind: e["data"]["artifact"].update(kind=kind), base=private_cmd)
+                self.contract_fails(env, "private video")
+                self.schema_fails(env)
+        for base in (video_cmd, gallery_cmd):
+            with self.subTest(base=base.__name__):
+                env = self.mutate(lambda e: e["data"]["artifact"].update(audience="private"), base=base)
+                self.contract_fails(env, "private video")
+                self.schema_fails(env)
 
     def test_external_video_and_gallery_refused(self):
         """AD-4 (story 2.3): external is page/file/folder, so the refusal is explicit, by kind."""
@@ -660,6 +734,32 @@ class NegativeReply(Gates):
         env = share_reply()
         del env["data"]["artifact"]["share_token_sha256"]
         self.both_fail(env, "share_token_sha256")
+
+    def test_reply_private_host_refuses_every_url_field(self):
+        for key, value in (
+            ("entry_url", "https://s3.delo.sh/artifact-private/bloodbank/x/index.html"),
+            ("url_date", "2026-12-04"),
+            ("share_token_sha256", SHA_A),
+        ):
+            with self.subTest(key=key):
+                env = private_reply()
+                env["data"]["artifact"][key] = value
+                self.both_fail(env, key)
+
+    def test_reply_private_host_refuses_indexes(self):
+        env = private_reply()
+        env["data"]["indexes"] = {
+            "date_index_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/index-0a1b2c3d4e5f6a7b.html",
+            "project_index_url": "https://s3.delo.sh/projects/bloodbank/index-0a1b2c3d4e5f6a7b.html",
+        }
+        self.both_fail(env, "indexes")
+
+    def test_reply_private_host_refuses_video_kinds(self):
+        for kind in ("video", "gallery"):
+            with self.subTest(kind=kind):
+                env = private_reply()
+                env["data"]["artifact"]["kind"] = kind
+                self.both_fail(env)
 
     def test_reply_projects_host_rules(self):
         self.both_fail(self.mutate(lambda e: e["data"]["artifact"].pop("entry_url")), "entry_url is required")

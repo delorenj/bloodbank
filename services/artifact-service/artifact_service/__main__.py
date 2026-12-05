@@ -156,7 +156,10 @@ def _run(settings: Settings) -> int:
 
         store = s3_store.S3Store(client)
         staging = s3_store.S3Staging(client)
-        verifier = HttpsVerifier(settings.public_base)
+        # minio-private has no anonymous read: it is verified by the service's own credential.
+        verifier = s3_store.RoutingVerifier(
+            HttpsVerifier(settings.public_base), s3_store.S3Verifier(client)
+        )
     hubs = hubs_mod.StoreHubs(store, hub_token, settings.public_base) if hub_token else None
     ledger = ledger_mod.Ledger(settings.resolved_state_path())
     logging.getLogger("artifact_service").info(

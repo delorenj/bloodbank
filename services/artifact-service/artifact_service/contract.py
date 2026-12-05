@@ -156,8 +156,8 @@ def entry_url(
     public_base: str, view: "CommandView", video_base: str = DEFAULT_VIDEO_BASE
 ) -> str | None:
     """Deterministic public URL of a minio-projects entry file, or of an r2-video page
-    (``<video_base>/<token>/<name>``); ``None`` for minio-share: a share link is a bearer secret
-    and never travels."""
+    (``<video_base>/<token>/<name>``); ``None`` for minio-share (a share link is a bearer secret
+    and never travels) and for minio-private (no URL at all)."""
     if view.host == VIDEO_HOST:
         return f"{video_base.rstrip('/')}/{view.prefix}{urllib.parse.quote(view.name)}"
     if view.host != "minio-projects":
@@ -246,7 +246,7 @@ class CommandView:
     actor: dict
     audience: str
     share_token_sha256: str | None
-    prefix: str  # storage key prefix, trailing "/" (minio-share: starts with the token)
+    prefix: str  # storage key prefix, trailing "/" (minio-share: starts with the token; minio-private: <slug>/<name>/)
     share_token: str | None = field(default=None, repr=False)
     video: dict | None = field(default=None, repr=False)  # artifact.video options (r2-video only)
     items: tuple[dict, ...] | None = field(default=None, repr=False)  # artifact.items (kind gallery only)
@@ -278,6 +278,8 @@ class CommandView:
             prefix = f"{slug}/{url_date}/{artifact['name']}/"
         elif host == PROJECT_ARTIFACT_CREATE_VIDEO_HOST:
             prefix = f"{artifact['video']['token']}/"  # R2 video/<token>/<name>
+        elif host == "minio-private":
+            prefix = f"{slug}/{artifact['name']}/"  # artifact-private/<slug>/<name>/ (no date)
         else:
             prefix = f"{token}/{artifact['name']}/"
         files = []
@@ -454,7 +456,7 @@ def _reply_artifact(view: CommandView, public_base: str, video_base: str = DEFAU
         artifact["entry_url"] = entry_url(public_base, view)
     elif view.host == VIDEO_HOST:
         artifact["entry_url"] = entry_url(public_base, view, video_base)
-    else:
+    elif view.host == "minio-share":
         artifact["share_token_sha256"] = view.share_token_sha256
     return artifact
 
@@ -587,7 +589,7 @@ def _fact_data(
         artifact["entry_url"] = entry_url(public_base, view)
     elif view.host == VIDEO_HOST:
         artifact["entry_url"] = entry_url(public_base, view, video_base)
-    else:
+    elif view.host == "minio-share":
         artifact["share_token_sha256"] = view.share_token_sha256
     artifact["files"] = files
     artifact["file_count"] = len(files)

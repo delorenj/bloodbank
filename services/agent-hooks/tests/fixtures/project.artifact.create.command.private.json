@@ -1,0 +1,69 @@
+{
+  "specversion": "1.0",
+  "id": "7d2c5e91-4b3a-4f60-a8d1-93e0b6c4f2a7",
+  "source": "urn:33god:skill:artifacts",
+  "type": "bloodbank.project.artifact.create",
+  "subject": "bloodbank.cmd.project.artifact.create",
+  "time": "2026-12-04T16:00:00Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.artifact.create/versions/1",
+  "correlationid": "7d2c5e91-4b3a-4f60-a8d1-93e0b6c4f2a7",
+  "causationid": null,
+  "producer": "artifacts-skill",
+  "service": "artifacts",
+  "domain": "project",
+  "kind": "command",
+  "schemaref": "bloodbank.project.artifact.create.v1",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.skill.artifacts",
+    "cli": null,
+    "provider": null,
+    "model": null
+  },
+  "ordering_key": "project:bloodbank",
+  "command_id": "7d2c5e91-4b3a-4f60-a8d1-93e0b6c4f2a7",
+  "idempotency_key": "2e83b1a1-60fb-5e8e-9f2a-1bc60ed35fa9",
+  "delivery": "single_consumer",
+  "data": {
+    "schema_version": 1,
+    "project": {
+      "slug": "bloodbank",
+      "name": "bloodbank"
+    },
+    "artifact": {
+      "name": "contract-probe-artifact-create-private",
+      "kind": "page",
+      "audience": "private",
+      "title": "Contract probe: artifact create (private)",
+      "entry": "index.html",
+      "manifest_sha256": "0c047c63dd8ea5fd6b8d4d91e2f760745a8d30705609d118376e03a7d11dfc9a",
+      "files": [
+        {
+          "path": "index.html",
+          "sha256": "e153c47b8d63849a51274daf755b3d75637ed96cd1e3efe72a441e15fd9e731a",
+          "bytes": 58,
+          "media_type": "text/html",
+          "inline": {
+            "encoding": "utf8",
+            "data": "<!doctype html><title>Contract probe</title><p>create</p>\n"
+          }
+        }
+      ]
+    },
+    "options": {
+      "index": true,
+      "allow_link": []
+    },
+    "origin": {
+      "tool": "publish.py",
+      "machine": "big-chungus",
+      "agent": {
+        "cli": "claude",
+        "session_id": "00000000-0000-4000-8000-000000000000",
+        "agent_name": "contract-probe"
+      },
+      "requested_at": "2026-12-04T16:00:00Z"
+    }
+  }
+}

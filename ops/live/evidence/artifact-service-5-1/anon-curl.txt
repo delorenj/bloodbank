@@ -1,0 +1,2 @@
+403 artifact-private/bloodbank/private-20261205050806-page/index.html
+403 artifact-private/bloodbank/private-20261205050806-page/assets/style.css

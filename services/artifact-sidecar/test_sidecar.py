@@ -942,6 +942,18 @@ class RendererTests(unittest.TestCase):
         self.assertNotIn("/usr/bin/python3", proc.stdout)
         self.assertNotIn("%h/code/33GOD/bloodbank", proc.stdout)
 
+    def test_wrapped_exec_start_keeps_the_op_run_wrapper(self):
+        # Story 5.1: the projector unit is `op run --env-file=... -- python main.py`.
+        python_resolved = str(Path(sys.executable).resolve())
+        proc = self._run("--dry-run", "--repo", str(REPO), "--python", sys.executable)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = [l for l in proc.stdout.splitlines() if l.startswith("ExecStart=") and " -- " in l]
+        self.assertEqual(len(lines), 1, lines)
+        head, _, tail = lines[0].partition(" -- ")
+        self.assertIn("/.local/bin/op run --no-masking", head)
+        self.assertIn(f"--env-file={REPO}/ops/systemd/artifact-vault-projector/artifact-vault-projector.env.op", head)
+        self.assertEqual(tail, f"{python_resolved} {REPO}/services/artifact-vault-projector/main.py")
+
     def test_dry_run_writes_nothing(self):
         before = sorted(p.name for p in (REPO / "ops" / "systemd").rglob("*.service"))
         proc = self._run("--dry-run")

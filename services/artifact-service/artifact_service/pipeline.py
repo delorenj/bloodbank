@@ -140,7 +140,8 @@ class Store(Protocol):
 
 
 class Verifier(Protocol):
-    """Reads an object back the way a consumer would (anonymous https in 1.4)."""
+    """Reads an object back the way a consumer would: anonymous https for a public host, an
+    authenticated read for ``minio-private`` (no consumer reads it anonymously)."""
 
     def sha256(self, host: str, key: str) -> str | None: ...
 

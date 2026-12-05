@@ -305,6 +305,16 @@ def test_a_share_artifact_gets_no_hub(r):
     assert all("index-" not in k for k in r.store.keys("minio-share")) and r.store.keys() == []
 
 
+def test_a_private_artifact_gets_no_hub(r):
+    with_real_hubs(r)
+    outcome, _ = r.deliver(make_command(name="captured", private=True, index=True))
+    assert outcome.state == "published"
+    (reply,) = r.bus.reply_docs()
+    assert "indexes" not in reply["data"]
+    assert all("index-" not in k for k in r.store.keys("minio-private")) and r.store.keys() == []
+    assert r.store.keys("minio-share") == []
+
+
 def test_a_duplicate_does_not_rewrite_the_hubs(r):
     with_real_hubs(r)
     r.deliver(make_command(name="dup"))

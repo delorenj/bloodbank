@@ -52,7 +52,8 @@ WATCH = {
     "bloodbank-artifact-service.service": _CONTRACT + ("ops/systemd/artifact-service",),
     # main.py / sidecar.py and the projector import core.validate and core.envelope the same way.
     "bloodbank-artifact-sidecar.service": _CONTRACT,
-    "bloodbank-artifact-vault-projector.service": _CONTRACT,
+    # the env file with the private-host credential refs is read by ExecStart through `op run` (story 5.1).
+    "bloodbank-artifact-vault-projector.service": _CONTRACT + ("ops/systemd/artifact-vault-projector",),
 }
 
 

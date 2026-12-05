@@ -6,11 +6,16 @@ the materialized bytes verbatim with ``Content-Type`` and ``Cache-Control``; it 
 the sent one). A host with no bucket entry is a permanent ``Refusal`` (``host_unavailable``):
 retrying a write the credential can never make would burn every delivery.
 
+A ``minio-private`` object (bucket ``artifact-private``, story 5.1) has no anonymous read, so it
+is verified with ``S3Verifier``: an authenticated ``get_object`` by the service's own credential.
+``RoutingVerifier`` sends each host to the verifier that can read it.
+
 Credentials come from the environment (resolved by ``op run`` from ``op://`` refs) and live only
 in the boto3 client; they are never put in ``Settings``, logs or errors.
 """
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -25,8 +30,12 @@ __all__ = [
     "ENDPOINT_ENV",
     "SECRET_KEY_ENV",
     "STAGING_BUCKET",
+    "PRIVATE_HOST",
+    "PUBLIC_HOSTS",
+    "RoutingVerifier",
     "S3Staging",
     "S3Store",
+    "S3Verifier",
     "StorageConfigError",
     "make_client",
     "staging_key",
@@ -41,9 +50,17 @@ DEFAULT_ENDPOINT = "https://s3.delo.sh"
 CACHE_CONTROL = "no-cache, no-transform"
 
 # Host -> bucket. A host is served only when its bucket is here AND the credential is granted on it
-# (``artifact-service-projects-rw``, ``artifact-service-share-rw``; the ``share`` bucket stays anonymous
-# GetObject-only, no list). A missing share key is an anonymous 404, so HttpsVerifier reuses this map.
-BUCKETS: dict[str, str] = {"minio-projects": "projects", "minio-share": "share"}
+# (``artifact-service-projects-rw``, ``artifact-service-share-rw``, ``artifact-service-private-rw``; the
+# ``share`` bucket stays anonymous GetObject-only, no list, and ``artifact-private`` has NO anonymous
+# grant at all). A missing share key is an anonymous 404, so HttpsVerifier reuses the public part.
+BUCKETS: dict[str, str] = {
+    "minio-projects": "projects",
+    "minio-share": "share",
+    "minio-private": "artifact-private",
+}
+PRIVATE_HOST = "minio-private"
+# The hosts a consumer can read anonymously: the only ones HttpsVerifier serves.
+PUBLIC_HOSTS = frozenset({"minio-projects", "minio-share"})
 
 # The private claim-check bucket (story 2.1): producers stage a blob at ``sha256/<hex>`` and send
 # a ``ref``. Unversioned, ILM expiry 10 days; the service only reads it and never deletes.
@@ -104,6 +121,55 @@ class S3Store:
 
     def delete(self, host: str, key: str) -> None:
         self._client.delete_object(Bucket=self._bucket(host), Key=key)
+
+
+class S3Verifier:
+    """Authenticated read-back for a host with no anonymous access (``minio-private``).
+
+    Streams ``get_object`` through sha256 and closes the body. A missing key returns ``None``
+    (the pipeline then writes, or answers not-duplicate); any other error (AccessDenied, a
+    connection reset, a 5xx) propagates and the pipeline treats it as transient.
+    """
+
+    def __init__(self, client: Any, buckets: Mapping[str, str] | None = None) -> None:
+        self._client = client
+        self._buckets = dict(BUCKETS if buckets is None else buckets)
+
+    def sha256(self, host: str, key: str) -> str | None:
+        try:
+            bucket = self._buckets[host]
+        except KeyError:
+            raise Refusal("host_unavailable", f"storage for host {host!r} is not available") from None
+        try:
+            response = self._client.get_object(Bucket=bucket, Key=key)
+        except Exception as exc:
+            if _error_code(exc) in _MISSING_CODES:
+                return None
+            raise
+        body = response["Body"]
+        digest = hashlib.sha256()
+        try:
+            while chunk := body.read(1 << 20):
+                digest.update(chunk)
+        finally:
+            close = getattr(body, "close", None)
+            if close is not None:
+                close()
+        return digest.hexdigest()
+
+
+class RoutingVerifier:
+    """One ``Verifier`` over two: a host a consumer can read anonymously goes to the https
+    verifier (it proves the public URL serves the bytes); every other host (``minio-private``)
+    goes to the authenticated one. The anonymous verifier is never asked about a private host."""
+
+    def __init__(self, public: Any, private: Any, public_hosts: Any = PUBLIC_HOSTS) -> None:
+        self._public = public
+        self._private = private
+        self._public_hosts = frozenset(public_hosts)
+
+    def sha256(self, host: str, key: str) -> str | None:
+        return (self._public if host in self._public_hosts else self._private).sha256(host, key)
 
 
 def staging_key(sha256: str) -> str:

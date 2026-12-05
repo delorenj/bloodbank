@@ -109,6 +109,13 @@ Environment:
   ARTIFACT_VAULT_PUBLISHED_DURABLE  default bloodbank-artifact-vault-published
   ARTIFACT_VAULT_PROJECTS_BASE_URL  default https://s3.delo.sh/projects
   ARTIFACT_VAULT_FETCH_TIMEOUT_S    default 30
+  ARTIFACT_VAULT_PRIVATE_S3_ACCESS_KEY / _SECRET_KEY / _ENDPOINT
+                              the projector's OWN read-only credential for the
+                              private host (minio-private, bucket artifact-private,
+                              policy artifact-vault-projector-private-ro; endpoint
+                              default https://s3.delo.sh). Resolved by `op run` from
+                              op://DeLoSecrets refs. Without it a private fact is
+                              retried (transient), never written and never held.
   ARTIFACT_VAULT_FACTS_PSQL         --backfill only: psql command prefix reading
                                     Candystore (default: docker exec -i
                                     candystore-postgres psql -U candystore -d candystore)
@@ -135,7 +142,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Mapping, Protocol
 from zoneinfo import ZoneInfo
 
 _HERE = Path(__file__).resolve().parent
@@ -183,9 +190,18 @@ MAX_DELIVER = 10  # consumer max_deliver for both durables; the last published d
 # Above this a fact is a pointer note only (story 4.2), never fetched.
 MAX_FETCH_BYTES_TOTAL = 64 * 1024 * 1024
 # Hosts whose entry_url is a public link a note may carry. Anything else (the
-# share bucket, a future private bucket) gets a note with no link: an unknown
+# share bucket, the private bucket) gets a note with no link: an unknown
 # host defaults to no URL.
 PUBLIC_HOSTS = ("minio-projects", "r2-video")
+# The private host (story 5.1): bucket artifact-private has no anonymous grant, so its files are
+# read with the projector's own read-only credential through a locator, never a URL.
+PRIVATE_HOST = "minio-private"
+PRIVATE_BUCKET = "artifact-private"
+PRIVATE_SCHEME = "s3://"
+PRIVATE_ACCESS_KEY_ENV = "ARTIFACT_VAULT_PRIVATE_S3_ACCESS_KEY"
+PRIVATE_SECRET_KEY_ENV = "ARTIFACT_VAULT_PRIVATE_S3_SECRET_KEY"
+PRIVATE_ENDPOINT_ENV = "ARTIFACT_VAULT_PRIVATE_S3_ENDPOINT"
+DEFAULT_PRIVATE_ENDPOINT = "https://s3.delo.sh"
 _MAX_SEGMENT_BYTES = 200  # UTF-8 bytes: room for a -<sha8> sibling inside a 255-BYTE filesystem name limit
 
 _SCHEMA = """
@@ -358,6 +374,115 @@ class UrllibFetcher:
             raise FetchError(f"GET failed: {type(exc).__name__}", permanent=False) from exc
 
 
+def private_locator(slug: str, name: str, path: str) -> str:
+    """Locator of one minio-private object: s3://artifact-private/<slug>/<name>/<path>. The raw
+    key, not percent-encoded, and not a URL anyone can GET (the bucket has no anonymous grant)."""
+    return f"{PRIVATE_SCHEME}{PRIVATE_BUCKET}/{slug}/{name}/{path}"
+
+
+def _s3_error_code(exc: BaseException) -> str:
+    response = getattr(exc, "response", None)
+    error = response.get("Error") if isinstance(response, dict) else None
+    return str((error or {}).get("Code") or "") if isinstance(error, dict) else ""
+
+
+class S3PrivateFetcher:
+    """Bounded authenticated GET of an artifact-private object with the projector's OWN read-only
+    credential (never the artifact-service one). boto3 is imported lazily, and a client is built
+    on first use from ARTIFACT_VAULT_PRIVATE_S3_* (path-style, s3v4, like artifact-service).
+
+    Errors: NoSuchKey / NotFound / 404 is permanent (the object will never match). Everything
+    else is transient: a missing credential, AccessDenied (a mis-scoped credential must not
+    become a permanent hold, unlike an anonymous 403), a connection error or a 5xx. Messages
+    carry the error code only, never a credential, endpoint or key.
+    """
+
+    _GONE = frozenset({"NoSuchKey", "NotFound", "404"})
+
+    def __init__(self, env: Mapping[str, str] | None = None, client: Any = None):
+        self._env = os.environ if env is None else env
+        self._client = client
+
+    def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        access = (self._env.get(PRIVATE_ACCESS_KEY_ENV) or "").strip()
+        secret = (self._env.get(PRIVATE_SECRET_KEY_ENV) or "").strip()
+        if not access or not secret:
+            raise FetchError(
+                f"private host credential is not configured ({PRIVATE_ACCESS_KEY_ENV} / {PRIVATE_SECRET_KEY_ENV})",
+                permanent=False,
+            )
+        try:
+            import boto3  # noqa: PLC0415  (lazy: only a private fact needs it)
+            from botocore.config import Config  # noqa: PLC0415
+        except ImportError as exc:
+            raise FetchError(f"boto3 is not installed ({exc.name})", permanent=False) from None
+        endpoint = (self._env.get(PRIVATE_ENDPOINT_ENV) or "").strip() or DEFAULT_PRIVATE_ENDPOINT
+        self._client = boto3.client(
+            "s3",
+            endpoint_url=endpoint,
+            aws_access_key_id=access,
+            aws_secret_access_key=secret,
+            region_name="us-east-1",
+            config=Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+                retries={"max_attempts": 3, "mode": "standard"},
+                connect_timeout=5,
+                read_timeout=30,
+            ),
+        )
+        return self._client
+
+    def fetch(self, url: str, max_bytes: int) -> bytes:
+        if not url.startswith(PRIVATE_SCHEME):
+            raise FetchError("not a private object locator", permanent=True)
+        bucket, _, key = url[len(PRIVATE_SCHEME):].partition("/")
+        if bucket != PRIVATE_BUCKET or not key:
+            raise FetchError("private locator names another bucket", permanent=True)
+        client = self._get_client()
+        try:
+            response = client.get_object(Bucket=bucket, Key=key)
+        except FetchError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - botocore ClientError, connection, timeout: by code
+            code = _s3_error_code(exc)
+            if code in self._GONE:
+                raise FetchError(f"private GET answered {code}", permanent=True) from None
+            raise FetchError(f"private GET failed: {code or type(exc).__name__}", permanent=False) from None
+        body = response["Body"]
+        try:
+            chunks: list[bytes] = []
+            total = 0
+            while total < max_bytes:
+                chunk = body.read(min(1 << 20, max_bytes - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            return b"".join(chunks)
+        except Exception as exc:  # noqa: BLE001 - a broken stream is transient
+            raise FetchError(f"private GET failed: {type(exc).__name__}", permanent=False) from None
+        finally:
+            close = getattr(body, "close", None)
+            if close is not None:
+                close()
+
+
+class HostDispatchFetcher:
+    """One Fetcher over two: an `s3://artifact-private/...` locator goes to the private fetcher
+    (the projector's own credential), everything else to the anonymous https fetcher. A locator
+    can never reach the anonymous one, and a URL can never reach the credential."""
+
+    def __init__(self, public: Fetcher, private: Fetcher):
+        self.public = public
+        self.private = private
+
+    def fetch(self, url: str, max_bytes: int) -> bytes:
+        return (self.private if url.startswith(PRIVATE_SCHEME) else self.public).fetch(url, max_bytes)
+
+
 def object_url(base: str, slug: str, url_date: str, name: str, path: str) -> str:
     """Public URL of one minio-projects object: <base>/<slug>/<url_date>/<name>/<path>,
     each segment percent-encoded (the same shape as artifact-service's entry_url)."""
@@ -381,7 +506,7 @@ def pointer_reason_for(artifact: dict[str, Any]) -> str | None:
     """Why a fact is pointer-only (host, then size, then a null sha256), or None
     when its files are fetchable."""
     host = artifact.get("host")
-    if host != "minio-projects":
+    if host not in ("minio-projects", PRIVATE_HOST):
         return f"host {host} is pointer-only"
     if int(artifact.get("bytes_total") or 0) > MAX_FETCH_BYTES_TOTAL:
         return "over 64 MiB"
@@ -424,6 +549,8 @@ def pointer_note(plan: "PublishedPlan", vault_folder: str | None) -> bytes:
         link_line = f"- Link: <{link}>" if not re.search(r"[\s<>]", link) else f"- Link: {_TITLE_COLLAPSE_RE.sub(' ', link)}"
     elif plan.host == "minio-share":
         link_line = "- Link: not recorded (share links are bearer secrets)"
+    elif plan.host == PRIVATE_HOST:
+        link_line = "- Link: not recorded (private host, no link)"
     else:
         link_line = "- Link: not recorded (this host has no public link)"
     if vault_folder is not None:
@@ -1219,8 +1346,9 @@ class Projector:
         self.store_root = store_root
         self.tz = tz
         self.mapping_path = mapping_path
-        self.fetcher: Fetcher = fetcher if fetcher is not None else UrllibFetcher(
-            float(_env("ARTIFACT_VAULT_FETCH_TIMEOUT_S", str(DEFAULT_FETCH_TIMEOUT_S)))
+        self.fetcher: Fetcher = fetcher if fetcher is not None else HostDispatchFetcher(
+            UrllibFetcher(float(_env("ARTIFACT_VAULT_FETCH_TIMEOUT_S", str(DEFAULT_FETCH_TIMEOUT_S)))),
+            S3PrivateFetcher(),
         )
         self.projects_base_url = (
             projects_base_url
@@ -1479,7 +1607,11 @@ class Projector:
                     path=str(item["path"]),
                     sha256=str(item["sha256"]),
                     bytes=int(item["bytes"]),
-                    url=object_url(self.projects_base_url, slug, str(url_date or date_folder), name, str(item["path"])),
+                    url=(
+                        private_locator(slug, name, str(item["path"]))
+                        if artifact.get("host") == PRIVATE_HOST
+                        else object_url(self.projects_base_url, slug, str(url_date or date_folder), name, str(item["path"]))
+                    ),
                 )
                 for item in files
                 if str(item["path"]) not in skipped

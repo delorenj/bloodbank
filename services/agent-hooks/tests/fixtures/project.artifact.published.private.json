@@ -1,0 +1,61 @@
+{
+  "specversion": "1.0",
+  "id": "2e83b1a1-60fb-5e8e-9f2a-1bc60ed35fa9",
+  "source": "urn:33god:service:artifact-service",
+  "type": "bloodbank.project.artifact.published",
+  "subject": "bloodbank.evt.project.artifact.published",
+  "time": "2026-12-04T16:00:02Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.artifact.published/versions/1",
+  "correlationid": "7d2c5e91-4b3a-4f60-a8d1-93e0b6c4f2a7",
+  "causationid": "7d2c5e91-4b3a-4f60-a8d1-93e0b6c4f2a7",
+  "producer": "artifact-service",
+  "service": "artifact-service",
+  "domain": "project",
+  "kind": "event",
+  "schemaref": "bloodbank.project.artifact.published.v1",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.service.artifact-service",
+    "cli": null,
+    "provider": null,
+    "model": null
+  },
+  "ordering_key": "project:bloodbank",
+  "data": {
+    "schema_version": 1,
+    "project": {
+      "slug": "bloodbank",
+      "name": "bloodbank"
+    },
+    "artifact": {
+      "artifact_id": "a9ae78b9-339a-552c-a968-3f548fd948f0",
+      "name": "contract-probe-artifact-create-private",
+      "title": "Contract probe: artifact create (private)",
+      "kind": "page",
+      "host": "minio-private",
+      "files": [
+        {
+          "path": "index.html",
+          "sha256": "e153c47b8d63849a51274daf755b3d75637ed96cd1e3efe72a441e15fd9e731a",
+          "bytes": 58,
+          "media_type": "text/html"
+        }
+      ],
+      "file_count": 1,
+      "bytes_total": 58,
+      "manifest_sha256": "0c047c63dd8ea5fd6b8d4d91e2f760745a8d30705609d118376e03a7d11dfc9a"
+    },
+    "origin": {
+      "basis": "artifact_service",
+      "tool": "publish.py",
+      "machine": "big-chungus",
+      "agent": {
+        "cli": "claude",
+        "session_id": "00000000-0000-4000-8000-000000000000",
+        "agent_name": "contract-probe"
+      },
+      "published_at": "2026-12-04T16:00:02Z"
+    }
+  }
+}

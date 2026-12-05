@@ -1,0 +1,38 @@
+{
+ "isGroup": false,
+ "policy": "artifact-service-private-rw",
+ "policyInfo": {
+  "CreateDate": "2026-12-05T10:04:58.07Z",
+  "Policy": {
+   "Statement": [
+    {
+     "Action": [
+      "s3:GetBucketLocation",
+      "s3:ListBucket"
+     ],
+     "Effect": "Allow",
+     "Resource": [
+      "arn:aws:s3:::artifact-private"
+     ],
+     "Sid": "ArtifactServiceListPrivate"
+    },
+    {
+     "Action": [
+      "s3:DeleteObject",
+      "s3:GetObject",
+      "s3:PutObject"
+     ],
+     "Effect": "Allow",
+     "Resource": [
+      "arn:aws:s3:::artifact-private/*"
+     ],
+     "Sid": "ArtifactServiceWritePrivate"
+    }
+   ],
+   "Version": "2012-10-17"
+  },
+  "PolicyName": "artifact-service-private-rw",
+  "UpdateDate": "2026-12-05T10:04:58.07Z"
+ },
+ "status": "success"
+}

@@ -1,0 +1,112 @@
+private proof tag=private-20261205050806 project=bloodbank
+A: a private page through the one door
+ok   A: command accepted by bb-emit on the command subject
+  A: command_id=41d0cfcd-7686-4f95-ad68-b7283a42f16f reply_state=published key=2b3196c5-893a-5b7e-969b-3322816182b5
+ok   A: a terminal reply arrived
+ok   A: state published
+ok   A: exactly 1 reply and 1 fact for the command_id
+ok   A: reply host is minio-private
+ok   A: reply has no entry_url
+ok   A: reply has no url_date
+ok   A: reply has no share_token_sha256
+ok   A: reply has no indexes
+ok   A: fact host is minio-private
+ok   A: fact has no entry_url
+ok   A: fact has no url_date
+ok   A: fact has no share_token_sha256
+ok   A: no URL, locator or bucket name anywhere on the wire
+B: storage under artifact-private, authenticated read, anonymous 403
+ok   B index.html: authenticated GET equals the source sha256 (bf991719661b)
+ok   B index.html: anonymous GET is 403
+ok   B assets/style.css: authenticated GET equals the source sha256 (ba789a2cc83d)
+ok   B assets/style.css: anonymous GET is 403
+ok   B: the prefix holds exactly the files
+ok   B: anonymous bucket list is 403
+ok   B: anonymous PUT is 403
+ok   B: mc anonymous get says private
+ok   B: nothing of this artifact under projects or share
+C: no hub
+ok   C: the projects hub index objects of the slug are unchanged
+ok   C: artifact-private holds no index-* object
+V: the vault copy and the URL-less pointer note
+ok   V: the project has a vault mapping
+ok   V: a pointer note <name>.md appeared next to the artifact folder
+  note Projects/Bloodbank/2026-12-05/private-20261205050806-page.md
+ok   V: note host is minio-private
+ok   V: note says the link is not recorded
+ok   V: note carries no URL, locator, bucket name or entry_url
+ok   V: note points at the vault copy
+ok   V: the vault folder exists
+ok   V: at least index.html landed in the vault
+ok   V: every vault file equals a published version's sha256
+D: republish: same bytes is duplicate, other bytes supersede one location
+ok   D1: command accepted by bb-emit on the command subject
+  D1: command_id=68fca4e8-d334-4351-b43f-c2b7a8d47212 reply_state=duplicate key=2b3196c5-893a-5b7e-969b-3322816182b5
+ok   D1: a terminal reply arrived
+ok   D1: state duplicate
+ok   D1: same idempotency key
+ok   D1: names the first fact
+ok   D1: no second fact
+ok   D1: reply host is minio-private
+ok   D1: reply has no entry_url
+ok   D1: reply has no url_date
+ok   D1: reply has no share_token_sha256
+ok   D1: reply has no indexes
+ok   D1: no URL, locator or bucket name anywhere on the wire
+ok   D2: command accepted by bb-emit on the command subject
+  D2: command_id=a2b07a65-b5c4-422b-98cd-6c730b9ae9a1 reply_state=published key=fe83e019-b0d3-55cd-991c-96129b313f82
+ok   D2: a terminal reply arrived
+ok   D2: state published
+ok   D2: same artifact_id (one location)
+ok   D2: a new idempotency key
+ok   D2: reply host is minio-private
+ok   D2: reply has no entry_url
+ok   D2: reply has no url_date
+ok   D2: reply has no share_token_sha256
+ok   D2: reply has no indexes
+ok   D2: fact host is minio-private
+ok   D2: fact has no entry_url
+ok   D2: fact has no url_date
+ok   D2: fact has no share_token_sha256
+ok   D2: no URL, locator or bucket name anywhere on the wire
+ok   D2: the stale object was pruned, only index.html remains
+S: credentials and policies
+ok   S service: put to artifact-private is allowed
+ok   S service: list in artifact-private is allowed
+ok   S service: authenticated get is allowed
+ok   S service: the probe is not anonymously readable
+ok   S projector: get from artifact-private is allowed
+ok   S projector: list in artifact-private is allowed
+ok   S projector: a missing key is NoSuchKey (permanent), not AccessDenied
+ok   S projector: put to artifact-private is denied
+ok   S projector: delete in artifact-private is denied
+ok   S projector: list of projects is denied
+ok   S projector: put to projects is denied
+ok   S projector: list of share is denied
+ok   S projector: put to share is denied
+ok   S projector: list of artifact-staging is denied
+ok   S projector: put to artifact-staging is denied
+ok   S service: delete in artifact-private is allowed
+  artifact-service policies: ['artifact-service-private-rw', 'artifact-service-projects-rw', 'artifact-service-share-rw', 'artifact-service-staging-ro']
+ok   S: artifact-service has exactly its committed policies
+  artifact-vault-projector policies: ['artifact-vault-projector-private-ro']
+ok   S: artifact-vault-projector has exactly its committed policies
+ok   S: policy artifact-service-private-rw equals the committed file (action order aside)
+ok   S: policy artifact-vault-projector-private-ro equals the committed file (action order aside)
+ok   S: artifact-private has no anonymous policy at all
+L: no secret on any surface
+ok   L: the unit journals since the start have lines
+ok   L secret#0: not on the wire
+ok   L secret#0: not in either unit journal
+ok   L secret#0: not in any Candystore row
+ok   L secret#1: not on the wire
+ok   L secret#1: not in either unit journal
+ok   L secret#1: not in any Candystore row
+ok   L secret#2: not on the wire
+ok   L secret#2: not in either unit journal
+ok   L secret#2: not in any Candystore row
+ok   L secret#3: not on the wire
+ok   L secret#3: not in either unit journal
+ok   L secret#3: not in any Candystore row
+
+96/96 checks ok

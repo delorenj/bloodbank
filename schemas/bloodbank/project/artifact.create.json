@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://33god.dev/schemas/bloodbank/project/artifact.create.json",
   "title": "Project Artifact Create Command and Reply",
-  "description": "The one door for creating an artifact (I-16, AD-1): the command bloodbank.project.artifact.create asks artifact-service to store one page, file, folder, video or gallery under a project and answers on bloodbank.rpy.project.artifact.create. One file holds both shapes (AD-3): kind=command validates data against $defs.command_data, kind=reply against $defs.reply_data, because a reply has the same type as its command and _schema_path_for resolves by type only. Host is DERIVED, never sent (audience internal means minio-projects, or r2-video for kind video/gallery; external means minio-share, and an external video or gallery is refused). Files carry exactly one of inline bytes or a content-addressed ref; the files of a video or gallery carry a ref only. A video or gallery adds artifact.video (title, token, token_source, poster, captions, ...) and, for a gallery, artifact.items[]; a reply for it may carry url_changed (story 3.1, AD-4a). A serialized command is at most 524288 bytes (checked by assert_project_invariants, not by this schema). audience=private (story 5.1) is refused until its story ships: it is simply not in the closed shapes below. Cross-field invariants (envelope id == command_id, idempotency_key recomputation per AD-5 including the video options digest, manifest digest, ref == sha256:<sha256>, video/gallery files bound to poster, captions and items, reply causationid == data.command_id, reply artifact_id recomputation) are checked by services/agent-hooks/core/validate.py. Share tokens travel in exactly one field, command.data.artifact.share_token; replies and facts carry only share_token_sha256.",
+  "description": "The one door for creating an artifact (I-16, AD-1): the command bloodbank.project.artifact.create asks artifact-service to store one page, file, folder, video or gallery under a project and answers on bloodbank.rpy.project.artifact.create. One file holds both shapes (AD-3): kind=command validates data against $defs.command_data, kind=reply against $defs.reply_data, because a reply has the same type as its command and _schema_path_for resolves by type only. Host is DERIVED, never sent (audience internal means minio-projects, or r2-video for kind video/gallery; external means minio-share, and an external video or gallery is refused; private means minio-private, page/file/folder only, no URL, and a private video or gallery is refused). Files carry exactly one of inline bytes or a content-addressed ref; the files of a video or gallery carry a ref only. A video or gallery adds artifact.video (title, token, token_source, poster, captions, ...) and, for a gallery, artifact.items[]; a reply for it may carry url_changed (story 3.1, AD-4a). A serialized command is at most 524288 bytes (checked by assert_project_invariants, not by this schema). audience=private (story 5.1, host minio-private, bucket artifact-private) carries neither url_date nor share_token, and its reply and fact carry no entry_url, url_date or share_token_sha256. Cross-field invariants (envelope id == command_id, idempotency_key recomputation per AD-5 including the video options digest, manifest digest, ref == sha256:<sha256>, video/gallery files bound to poster, captions and items, reply causationid == data.command_id, reply artifact_id recomputation) are checked by services/agent-hooks/core/validate.py. Share tokens travel in exactly one field, command.data.artifact.share_token; replies and facts carry only share_token_sha256.",
   "$comment": "Design: bloodbank/_bmad-output/planning-artifacts/architecture-artifact-service/ARCHITECTURE-SPINE.md (AD-3 to AD-8, AD-19); contract text: docs/event-naming.md section 11.4.1. The reply data has no project object (AD-7): the project slug of a reply is the ordering_key bucket project:<slug>.",
   "type": "object",
   "allOf": [
@@ -265,9 +265,10 @@
         "audience": {
           "enum": [
             "internal",
-            "external"
+            "external",
+            "private"
           ],
-          "description": "internal means host minio-projects (r2-video for kind video/gallery), external means minio-share (page/file/folder only). private (host minio-private) arrives with story 5.1."
+          "description": "internal means host minio-projects (r2-video for kind video/gallery), external means minio-share (page/file/folder only), private means minio-private (page/file/folder only; no URL, no hubs, no anonymous access)."
         },
         "title": {
           "$ref": "#/$defs/no_absolute_path",
@@ -372,6 +373,34 @@
             "not": {
               "required": [
                 "url_date"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "audience": {
+                "const": "private"
+              }
+            },
+            "required": [
+              "audience"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "url_date"
+                  ]
+                },
+                {
+                  "required": [
+                    "share_token"
+                  ]
+                }
               ]
             }
           }
@@ -759,6 +788,7 @@
           "enum": [
             "minio-projects",
             "minio-share",
+            "minio-private",
             "r2-video"
           ]
         },
@@ -783,11 +813,11 @@
         },
         "entry_url": {
           "$ref": "#/$defs/https_url",
-          "description": "Required for minio-projects and r2-video (https://.../<video token>/<name>); FORBIDDEN for minio-share (a share link is a bearer secret and never travels in a reply)."
+          "description": "Required for minio-projects and r2-video (https://.../<video token>/<name>); FORBIDDEN for minio-share (a share link is a bearer secret and never travels in a reply) and for minio-private (a private artifact has no URL)."
         },
         "share_token_sha256": {
           "$ref": "#/$defs/sha256",
-          "description": "sha256 hex of the share token. Required for minio-share, forbidden for minio-projects."
+          "description": "sha256 hex of the share token. Required for minio-share, forbidden for every other host."
         },
         "file_count": {
           "type": "integer",
@@ -862,6 +892,39 @@
                 {
                   "required": [
                     "url_date"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "host": {
+                "const": "minio-private"
+              }
+            },
+            "required": [
+              "host"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "entry_url"
+                  ]
+                },
+                {
+                  "required": [
+                    "url_date"
+                  ]
+                },
+                {
+                  "required": [
+                    "share_token_sha256"
                   ]
                 }
               ]
@@ -1125,6 +1188,7 @@
                   "host": {
                     "enum": [
                       "minio-share",
+                      "minio-private",
                       "r2-video"
                     ]
                   }

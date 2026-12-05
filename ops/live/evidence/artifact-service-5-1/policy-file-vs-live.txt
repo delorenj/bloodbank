@@ -1,0 +1,2 @@
+artifact-service-private-rw: equal
+artifact-vault-projector-private-ro: equal

@@ -1,0 +1,2 @@
+mc: <ERROR> Unable to list folder. Bucket `artifact-private` does not exist.
+mc: <ERROR> Unable to stat `delo/artifact-private`. Object does not exist.

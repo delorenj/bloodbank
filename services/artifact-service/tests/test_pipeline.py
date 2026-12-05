@@ -506,6 +506,77 @@ def test_share_publish_never_carries_the_token(r):
     assert_wire_valid(r.bus)
 
 
+# ---------------------------------------------------------------- private (story 5.1)
+
+
+def test_private_publish_stores_under_slug_and_name_and_carries_no_url(r):
+    env = make_command(private=True, name="captured-doc")
+    outcome, _ = r.deliver(env)
+    assert outcome.state == "published"
+    assert r.store.keys("minio-private") == [
+        "bloodbank/captured-doc/assets/style.css",
+        "bloodbank/captured-doc/index.html",
+    ]
+    assert not r.store.keys("minio-projects") and not r.store.keys("minio-share")
+    view = view_of(env)
+    assert (view.host, view.prefix, view.url_date) == ("minio-private", "bloodbank/captured-doc/", None)
+    assert view.location == "minio-private|bloodbank||captured-doc"
+    reply = last_reply(r)
+    artifact = reply["data"]["artifact"]
+    assert artifact["host"] == "minio-private"
+    for key in ("entry_url", "url_date", "share_token_sha256"):
+        assert key not in artifact
+    assert "indexes" not in reply["data"] and r.hubs.calls == 0
+    fact_art = r.bus.fact_docs()[0]["data"]["artifact"]
+    assert fact_art["host"] == "minio-private"
+    for key in ("entry_url", "url_date", "share_token_sha256"):
+        assert key not in fact_art
+    assert reply["data"]["event_ids"] == [env["idempotency_key"]]
+    assert_wire_valid(r.bus)
+
+
+def test_private_is_verified_by_the_verifier_for_that_host_and_writes_no_hub(r):
+    env = make_command(private=True, name="captured-doc", index=True)
+    r.deliver(env)
+    assert r.hubs.calls == 0
+    assert not [k for k in r.store.keys("minio-private") if "index-" in k]
+
+
+def test_private_republish_same_bytes_is_duplicate_and_other_bytes_supersede_one_location(r):
+    first = make_command(private=True, name="captured-doc", files=A)
+    assert r.deliver(first)[0].state == "published"
+    puts = r.store.put_count
+    # the same bytes a day later are still the same location: duplicate, not a per-day copy
+    again = make_command(private=True, name="captured-doc", files=A, requested_at=NEWER)
+    assert r.deliver(again)[0].state == "duplicate" and r.store.put_count == puts
+    assert last_reply(r)["data"]["event_ids"] == [first["idempotency_key"]]
+    second = make_command(private=True, name="captured-doc", files=B, requested_at=NEWER)
+    assert r.deliver(second)[0].state == "published"
+    assert r.store.keys("minio-private") == ["bloodbank/captured-doc/index.html"]
+    assert r.store.objects[("minio-private", "bloodbank/captured-doc/index.html")][0] == b"<p>B</p>\n"
+    assert_wire_valid(r.bus)
+
+
+def test_private_prune_removes_stale_objects_only_under_slug_and_name(r):
+    r.store.seed("minio-private", "bloodbank/captured-doc/stale.txt")
+    r.store.seed("minio-private", "bloodbank/captured-doc-2/keep.txt")
+    r.store.seed("minio-private", "other/captured-doc/keep.txt")
+    env = make_command(private=True, name="captured-doc", files={"index.html": "<p>v2</p>\n"})
+    assert r.deliver(env)[0].state == "published"
+    assert r.store.keys("minio-private") == sorted(
+        manifest_keys(env) + ["bloodbank/captured-doc-2/keep.txt", "other/captured-doc/keep.txt"]
+    )
+
+
+def test_a_head_with_the_object_gone_is_republished_for_private_too(r):
+    env = make_command(private=True, name="captured-doc")
+    r.deliver(env)
+    for key in r.store.keys("minio-private"):
+        r.store.delete("minio-private", key)
+    assert r.deliver(make_command(private=True, name="captured-doc"))[0].state == "published"
+    assert r.store.keys("minio-private") == manifest_keys(env)
+
+
 def test_prune_removes_stale_objects_only_under_the_prefix(r):
     prefix = "bloodbank/2026-12-04/contract-probe-artifact-create/"
     r.store.seed("minio-projects", prefix + "stale.txt")

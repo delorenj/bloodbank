@@ -42,6 +42,12 @@ def service_sample() -> dict:
     return json.loads(SERVICE.read_text())
 
 
+def project_artifact_location_of(art: dict) -> str:
+    return validate.project_artifact_location(
+        art["host"], "bloodbank", art.get("url_date"), art["name"], art.get("share_token_sha256")
+    )
+
+
 def rebind(env: dict) -> dict:
     """Recompute everything derived (manifest, counts, ids) after a mutation."""
     art = env["data"]["artifact"]
@@ -62,6 +68,10 @@ def share_sample() -> dict:
     art["host"] = "minio-share"
     art["share_token_sha256"] = SHA_A
     return rebind(env)
+
+
+def private_sample() -> dict:
+    return json.loads((SAMPLE.parent / "project.artifact.published.private.json").read_text())
 
 
 def video_sample() -> dict:
@@ -119,6 +129,26 @@ class ValidSamples(Gates):
         env = share_sample()
         self.assertNotIn("entry_url", env["data"]["artifact"])
         self.ok(env)
+
+    def test_private_host_valid_without_any_url_field(self):
+        env = private_sample()
+        art = env["data"]["artifact"]
+        self.assertEqual(art["host"], "minio-private")
+        for key in ("entry_url", "url_date", "share_token_sha256"):
+            self.assertNotIn(key, art)
+        self.assertEqual(project_artifact_published_ids(env["data"]), (art["artifact_id"], env["id"]))
+        self.assertEqual(
+            project_artifact_location_of(art), f"minio-private|bloodbank||{art['name']}"
+        )
+        self.ok(env)
+
+    def test_private_fact_matches_the_private_command_and_reply(self):
+        create = SAMPLE.parent / "project.artifact.create.command.private.json"
+        cmd = json.loads(create.read_text())
+        env = private_sample()
+        self.assertEqual(env["id"], cmd["idempotency_key"])
+        self.assertEqual(env["causationid"], cmd["command_id"])
+        self.assertEqual(env["data"]["artifact"]["manifest_sha256"], cmd["data"]["artifact"]["manifest_sha256"])
 
     def test_video_host_valid(self):
         self.ok(video_sample())
@@ -266,6 +296,24 @@ class NegativeContract(Gates):
         env = self.mutate(lambda e: e["data"]["artifact"].pop("share_token_sha256"), share_sample)
         self.contract_fails(env, "share_token_sha256")
         self.schema_fails(env)
+
+    def test_private_with_any_url_field_refused(self):
+        for key, value, needle in (
+            ("entry_url", "https://s3.delo.sh/artifact-private/bloodbank/x/index.html", "entry_url is forbidden"),
+            ("url_date", "2026-12-05", "url_date"),
+            ("share_token_sha256", SHA_A, "only for host 'minio-share'"),
+        ):
+            with self.subTest(key=key):
+                env = self.mutate(lambda e, key=key, value=value: e["data"]["artifact"].update({key: value}), private_sample)
+                self.contract_fails(env, needle)
+                self.schema_fails(env)
+
+    def test_private_video_and_gallery_kinds_refused(self):
+        for kind in ("video", "gallery"):
+            with self.subTest(kind=kind):
+                env = self.mutate(lambda e, kind=kind: e["data"]["artifact"].update(kind=kind), private_sample)
+                self.contract_fails(env, "minio-private")
+                self.schema_fails(env)
 
     def test_token_hash_on_other_host_refused(self):
         env = self.mutate(lambda e: e["data"]["artifact"].update(share_token_sha256=SHA_A))

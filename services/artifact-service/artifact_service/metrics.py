@@ -27,7 +27,7 @@ __all__ = [
 UNKNOWN = "unknown"
 STATES = frozenset({"published", "duplicate", "superseded", "rejected", "failed"})
 KINDS = frozenset({"page", "file", "folder", "video", "gallery"})
-HOSTS = frozenset({"minio-projects", "minio-share", "r2-video"})
+HOSTS = frozenset({"minio-projects", "minio-share", "minio-private", "r2-video"})
 SUCCESS_STATES = frozenset({"published", "duplicate"})
 
 _GAUGES = (

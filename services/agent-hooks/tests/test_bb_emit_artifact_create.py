@@ -158,10 +158,16 @@ class CheckDerivesTheCommand(unittest.TestCase):
 
     def test_a_refused_payload_fails_the_check(self):
         data = fixture("command.inline")["data"]
-        data["artifact"]["audience"] = "private"
+        data["artifact"]["audience"] = "secret"
         proc = run("--type", TYPE, data=data)
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("5.1", proc.stderr)
+        self.assertIn("audience", proc.stderr)
+
+    def test_a_private_command_checks_clean_and_derives_the_dateless_key(self):
+        cmd = fixture("command.private")
+        proc = run("--type", TYPE, data=cmd["data"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(printed(proc.stdout)["idempotency_key"], cmd["idempotency_key"])
 
     def test_a_path_escape_fails_the_check(self):
         data = fixture("command.inline")["data"]

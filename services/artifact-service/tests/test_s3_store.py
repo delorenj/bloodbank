@@ -22,8 +22,10 @@ from artifact_service.adapters.s3_store import (
     BUCKETS,
     CACHE_CONTROL,
     STAGING_BUCKET,
+    RoutingVerifier,
     S3Staging,
     S3Store,
+    S3Verifier,
     StorageConfigError,
     make_client,
     staging_key,
@@ -154,7 +156,7 @@ class S3Rig:
         self.opener = Opener(self.s3)
         self.store = S3Store(self.s3)
         self.staging = S3Staging(self.s3)
-        self.verifier = HttpsVerifier(PUBLIC, opener=self.opener)
+        self.verifier = RoutingVerifier(HttpsVerifier(PUBLIC, opener=self.opener), S3Verifier(self.s3))
         self.bus = FakeBus()
         self.ledger = Ledger(tmp_path / "state" / "state.sqlite3")
         ports = Ports(
@@ -286,7 +288,7 @@ def test_unknown_host_is_a_refusal_and_touches_nothing(op):
 
 
 def test_share_is_served_as_one_map_entry():
-    assert BUCKETS == {"minio-projects": "projects", "minio-share": "share"}
+    assert BUCKETS == {"minio-projects": "projects", "minio-share": "share", "minio-private": "artifact-private"}
     s3 = FakeS3()
     store = S3Store(s3)
     store.put("minio-share", "t/n/i.html", b"x", "text/html")
@@ -444,7 +446,7 @@ def test_republish_with_fewer_files_deletes_the_stale_key_after_verify(s3rig):
     order = []
     real_get, real_delete = s3rig.opener.__call__, s3rig.s3.delete_object
     s3rig.opener.raises = None
-    s3rig.verifier._opener = lambda req, timeout=None: (order.append("verify"), real_get(req, timeout))[1]
+    s3rig.verifier._public._opener = lambda req, timeout=None: (order.append("verify"), real_get(req, timeout))[1]
     s3rig.s3.delete_object = lambda **kw: (order.append("delete"), real_delete(**kw))[1]
     outcome, _ = s3rig.deliver(second)
     assert outcome.state == "published"
@@ -720,3 +722,115 @@ def test_an_access_denied_read_naks_with_backoff(s3rig):
     outcome, delivery = s3rig.deliver(env)
     assert outcome.disposition == "nak" and delivery.naks == [1.0] and not delivery.acked
     assert s3rig.keys() == []
+
+
+# ---------------------------------------------------------------- private (story 5.1)
+
+PRIVATE_FILES = {"index.html": "<!doctype html><title>Captured</title><p>naïve</p>\n", "assets/a.css": "p{}\n"}
+
+
+def private_keys(rig):
+    return sorted(k for (b, k) in rig.s3.objects if b == "artifact-private")
+
+
+def test_private_is_written_to_artifact_private_and_verified_with_an_authenticated_get(s3rig):
+    env = make_command(files=PRIVATE_FILES, private=True, name="captured")
+    outcome, delivery = s3rig.deliver(env)
+    assert outcome.state == "published" and delivery.acked == 1
+    assert private_keys(s3rig) == ["bloodbank/captured/assets/a.css", "bloodbank/captured/index.html"]
+    assert s3rig.keys() == [] and share_keys(s3rig) == []  # nothing under projects (no hubs) or share
+    assert s3rig.opener.requests == []  # the anonymous verifier was never asked
+    assert s3rig.s3.calls.count("get") >= 2  # the authenticated read-back, once per file
+    reply = s3rig.bus.reply_docs()[-1]
+    assert reply["data"]["artifact"]["host"] == "minio-private"
+    wire = json.dumps(s3rig.bus.reply_docs()) + json.dumps(s3rig.bus.fact_docs())
+    assert "entry_url" not in wire and "share_token_sha256" not in wire and "url_date" not in wire
+    assert "artifact-private" not in wire and "s3.delo.sh" not in wire.replace(PUBLIC, "")
+    # the same bytes again: duplicate, the head re-verified by an authenticated GET, nothing rewritten
+    before, gets = dict(s3rig.s3.objects), s3rig.s3.calls.count("get")
+    again, _ = s3rig.deliver(make_command(files=PRIVATE_FILES, private=True, name="captured"))
+    assert again.state == "duplicate" and s3rig.s3.objects == before
+    assert s3rig.s3.calls.count("get") > gets and s3rig.opener.requests == []
+    assert_wire_valid(s3rig.bus)
+
+
+def test_private_republish_with_other_bytes_supersedes_and_prunes_stale_objects(s3rig):
+    s3rig.deliver(make_command(files=PRIVATE_FILES, private=True, name="captured"))
+    s3rig.s3.objects[("artifact-private", "bloodbank/captured/old.txt")] = {"Body": b"x"}
+    s3rig.s3.objects[("artifact-private", "bloodbank/captured-2/keep.txt")] = {"Body": b"x"}
+    nxt = make_command(files={"index.html": "<p>v2</p>\n"}, private=True, name="captured", requested_at="2026-12-04T17:00:00Z")
+    assert s3rig.deliver(nxt)[0].state == "published"
+    assert private_keys(s3rig) == ["bloodbank/captured-2/keep.txt", "bloodbank/captured/index.html"]
+
+
+def test_s3_verifier_hashes_the_body_and_closes_it():
+    s3 = FakeS3()
+    S3Store(s3).put("minio-private", "bloodbank/n/a.html", b"hello", "text/html")
+    bodies = []
+    real = s3.get_object
+
+    def spy(**kw):
+        out = real(**kw)
+        bodies.append(out["Body"])
+        return out
+
+    s3.get_object = spy
+    verifier = S3Verifier(s3)
+    assert verifier.sha256("minio-private", "bloodbank/n/a.html") == hashlib.sha256(b"hello").hexdigest()
+    assert bodies[0].closed
+    assert s3.calls[-1] == "get"
+
+
+@pytest.mark.parametrize("code", ["NoSuchKey", "NotFound", "404"])
+def test_s3_verifier_missing_key_is_none(code):
+    s3 = FakeS3()
+    s3.fail_get = FakeClientError(code)
+    assert S3Verifier(s3).sha256("minio-private", "bloodbank/n/a.html") is None
+
+
+@pytest.mark.parametrize("code", ["AccessDenied", "InternalError", "SlowDown"])
+def test_s3_verifier_other_errors_raise_for_a_transient_retry(code):
+    s3 = FakeS3()
+    s3.fail_get = FakeClientError(code)
+    with pytest.raises(FakeClientError):
+        S3Verifier(s3).sha256("minio-private", "bloodbank/n/a.html")
+    s3.fail_get = ConnectionError("reset")
+    with pytest.raises(ConnectionError):
+        S3Verifier(s3).sha256("minio-private", "bloodbank/n/a.html")
+
+
+def test_s3_verifier_refuses_a_host_with_no_bucket_and_asks_nothing():
+    s3 = FakeS3()
+    with pytest.raises(Refusal) as info:
+        S3Verifier(s3).sha256("r2-video", "tok/n/a.html")
+    assert info.value.code == "host_unavailable" and s3.calls == []
+
+
+def test_the_anonymous_verifier_is_never_asked_about_the_private_host():
+    rec = []
+
+    def opener(request, timeout=None):
+        rec.append(request)
+        raise AssertionError("an anonymous GET went out for a private host")
+
+    with pytest.raises(Refusal) as info:
+        HttpsVerifier(PUBLIC, opener=opener).sha256("minio-private", "bloodbank/n/a.html")
+    assert info.value.code == "host_unavailable" and rec == []
+    assert "minio-private" not in HttpsVerifier(PUBLIC, opener=opener)._buckets
+
+
+def test_the_router_sends_each_host_to_the_verifier_that_can_read_it():
+    calls = []
+
+    class Fake:
+        def __init__(self, name):
+            self.name = name
+
+        def sha256(self, host, key):
+            calls.append((self.name, host))
+            return None
+
+    router = RoutingVerifier(Fake("https"), Fake("s3"))
+    for host in ("minio-projects", "minio-share", "minio-private"):
+        router.sha256(host, "k")
+    assert calls == [("https", "minio-projects"), ("https", "minio-share"), ("s3", "minio-private")]

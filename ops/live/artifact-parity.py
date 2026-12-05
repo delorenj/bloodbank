@@ -401,6 +401,8 @@ def leg_published(src: Sources, now: dt.datetime, a) -> dict:
             note(seen_share, (ev.get("name"), ev.get("share_sha")), ev)
         elif host == "r2-video":
             note(seen_r2, ev.get("name"), ev)
+        elif host == "minio-private":
+            continue  # story 5.1: no storage listing here sees artifact-private; story 5.6 audits it on commands
         else:
             note(seen_projects, (ev.get("project"), ev.get("url_date") or "", ev.get("name")), ev)
     slack = dt.timedelta(minutes=a.republish_slack_minutes)

@@ -1,0 +1,36 @@
+{
+ "isGroup": false,
+ "policy": "artifact-vault-projector-private-ro",
+ "policyInfo": {
+  "CreateDate": "2026-12-05T10:04:58.095Z",
+  "Policy": {
+   "Statement": [
+    {
+     "Action": [
+      "s3:GetBucketLocation",
+      "s3:ListBucket"
+     ],
+     "Effect": "Allow",
+     "Resource": [
+      "arn:aws:s3:::artifact-private"
+     ],
+     "Sid": "VaultProjectorListPrivate"
+    },
+    {
+     "Action": [
+      "s3:GetObject"
+     ],
+     "Effect": "Allow",
+     "Resource": [
+      "arn:aws:s3:::artifact-private/*"
+     ],
+     "Sid": "VaultProjectorReadPrivate"
+    }
+   ],
+   "Version": "2012-10-17"
+  },
+  "PolicyName": "artifact-vault-projector-private-ro",
+  "UpdateDate": "2026-12-05T10:04:58.095Z"
+ },
+ "status": "success"
+}

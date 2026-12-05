@@ -86,6 +86,14 @@ def sample_lines(text):
     return [l for l in text.splitlines() if l and not l.startswith("#")]
 
 
+def test_the_private_host_is_a_label_of_its_own_not_unknown():
+    stats = CommandStats()
+    stats.record("published", "page", "minio-private", 0.5, now=1000.0)
+    text = metrics.render({**SNAPSHOT, **stats.snapshot()})
+    assert 'artifact_service_commands_total{state="published",kind="page",host="minio-private"} 1' in text
+    assert 'host="unknown"' not in text
+
+
 def test_stats_render_the_counter_summary_and_last_success():
     stats = CommandStats()
     stats.record("published", "page", "minio-projects", 0.25, now=1000.0)
@@ -93,6 +101,7 @@ def test_stats_render_the_counter_summary_and_last_success():
     stats.record("rejected", "file", "minio-projects", 0.5, now=1020.0)
     stats.record("duplicate", "folder", "minio-share", 0.0, now=1030.0)
     text = metrics.render({**SNAPSHOT, **stats.snapshot()})
+
     assert 'artifact_service_commands_total{state="published",kind="page",host="minio-projects"} 2' in text
     assert 'artifact_service_commands_total{state="rejected",kind="file",host="minio-projects"} 1' in text
     assert 'artifact_service_commands_total{state="duplicate",kind="folder",host="minio-share"} 1' in text

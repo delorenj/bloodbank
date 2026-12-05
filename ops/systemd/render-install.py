@@ -121,6 +121,22 @@ def render_unit(
     out = _DOC_RE.sub(lambda m: "Documentation=" + rewrite_path(m.group(1)), out)
 
     def _exec(m: re.Match[str]) -> str:
+        whole = (m.group(1) + m.group(2)).strip()
+        if " -- " in whole:
+            # Wrapped form (story 5.1): `<wrapper> <opts> -- <python> <script>`,
+            # e.g. `op run --env-file=... -- python main.py`. Keep the wrapper
+            # and its options (rewriting checkout paths inside them), swap the
+            # interpreter after `--` for the operator's, rewrite the script.
+            head, _, tail = whole.partition(" -- ")
+            tail_tokens = tail.split()
+            script = rewrite_path(" ".join(tail_tokens[1:]))
+            head_tokens = []
+            for tok in head.split():
+                if "=" in tok:
+                    key, _, val = tok.partition("=")
+                    tok = f"{key}={rewrite_path(val)}"
+                head_tokens.append(tok)
+            return f"ExecStart={' '.join(head_tokens)} -- {python_bin} {script}"
         script_arg = m.group(2).strip()
         script_arg = rewrite_path(script_arg)
         return f"ExecStart={python_bin} {script_arg}"

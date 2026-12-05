@@ -1375,6 +1375,231 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class FakeS3Client:
+    """The one boto3 call S3PrivateFetcher makes: get_object, shaped like botocore's."""
+
+    class Error(Exception):
+        def __init__(self, code: str):
+            super().__init__(code)
+            self.response = {"Error": {"Code": code, "Message": "x"}}
+
+    class Body:
+        def __init__(self, data: bytes):
+            self._data = data
+            self.closed = False
+
+        def read(self, n: int = -1) -> bytes:
+            out, self._data = (self._data[:n], self._data[n:]) if n >= 0 else (self._data, b"")
+            return out
+
+        def close(self) -> None:
+            self.closed = True
+
+    def __init__(self, objects: dict[str, bytes | str] | None = None):
+        self.objects = dict(objects or {})
+        self.calls: list[dict] = []
+        self.bodies: list = []
+
+    def get_object(self, **kw):
+        self.calls.append(kw)
+        value = self.objects.get(kw["Bucket"] + "/" + kw["Key"])
+        if value is None:
+            raise self.Error("NoSuchKey")
+        if isinstance(value, str):
+            raise self.Error(value)  # an error code, e.g. AccessDenied
+        body = self.Body(value)
+        self.bodies.append(body)
+        return {"Body": body}
+
+
+def private_objects(fact: dict, blobs: dict[str, bytes]) -> dict[str, bytes]:
+    art = fact["data"]["artifact"]
+    slug = fact["data"]["project"]["slug"]
+    return {
+        f"artifact-private/{slug}/{art['name']}/{path}": blob for path, blob in blobs.items()
+    }
+
+
+class PrivateHostTests(PublishedBase):
+    """Story 5.1: minio-private is fetched with the projector's OWN credential, and noted with no URL."""
+
+    CRED = {
+        "ARTIFACT_VAULT_PRIVATE_S3_ACCESS_KEY": "ak-test-only",
+        "ARTIFACT_VAULT_PRIVATE_S3_SECRET_KEY": "sk-test-only",
+    }
+
+    def private_projector(self, client, env=None):
+        fetcher = pm.HostDispatchFetcher(
+            pm.UrllibFetcher(1), pm.S3PrivateFetcher(self.CRED if env is None else env, client=client)
+        )
+        return self.projector(fetcher)
+
+    def private_fact(self, files=None, **kw):
+        return make_fact(files or PAGE, host="minio-private", name="captured", **kw)
+
+    @property
+    def pfolder(self) -> Path:
+        return self.vault / "Projects" / "Bloodbank" / "2026-12-04" / "captured"
+
+    def test_private_fact_is_fetchable_not_pointer_only(self):
+        fact = self.private_fact()
+        self.assertIsNone(pm.pointer_reason_for(fact["data"]["artifact"]))
+        self.assertEqual(pm.pointer_reason_for({"host": "minio-share", "files": []}), "host minio-share is pointer-only")
+
+    def test_locator_is_the_raw_key_and_never_a_url(self):
+        self.assertEqual(
+            pm.private_locator("bloodbank", "captured", "dir one/a (1).md"),
+            "s3://artifact-private/bloodbank/captured/dir one/a (1).md",
+        )
+        fact = self.private_fact()
+        proj = self.projector(FakeFetcher())
+        result, plan = proj.prepare_published(fact)
+        self.assertIsNone(result)
+        self.assertEqual(
+            sorted(f.url for f in plan.files),
+            ["s3://artifact-private/bloodbank/captured/assets/style.css", "s3://artifact-private/bloodbank/captured/index.html"],
+        )
+        self.assertTrue(all(not f.url.startswith("http") for f in plan.files))
+
+    def test_files_land_in_the_vault_with_a_url_less_note(self):
+        fact = self.private_fact()
+        client = FakeS3Client(private_objects(fact, PAGE))
+        proj = self.private_projector(client)
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "projected", result)
+        self.assertEqual((self.pfolder / "index.html").read_bytes(), PAGE["index.html"])
+        self.assertEqual((self.pfolder / "assets" / "style.css").read_bytes(), PAGE["assets/style.css"])
+        note = (self.pfolder.parent / "captured.md").read_text()
+        self.assertIn('host: "minio-private"', note)
+        self.assertIn("- Link: not recorded (private host, no link)", note)
+        self.assertIn("vault_folder:", note)
+        for needle in ("entry_url", "http://", "https://", "s3://", "artifact-private", "s3.delo.sh", "Link: <"):
+            self.assertNotIn(needle, note)
+        self.assertEqual(len(self.rows(proj)), 1)
+        # every GET went to the private bucket, bounded to declared bytes + 1, bodies closed
+        self.assertEqual({c["Bucket"] for c in client.calls}, {"artifact-private"})
+        self.assertEqual(sorted(c["Key"] for c in client.calls), [
+            "bloodbank/captured/assets/style.css", "bloodbank/captured/index.html",
+        ])
+        self.assertTrue(all(b.closed for b in client.bodies))
+
+    def test_a_private_location_republished_on_a_later_day_lands_in_its_own_dated_folder(self):
+        # no url_date for private: the dated folder follows the publish day, one per day, earlier ones kept
+        day1 = self.private_fact(published_at="2026-12-04T16:00:02Z")
+        v2 = {**PAGE, "index.html": b"<h1>v2</h1>"}
+        day2 = self.private_fact(v2, published_at="2026-12-05T09:00:00Z")
+        # the same keys hold different bytes on each day (the service superseded the location)
+        proj = self.private_projector(FakeS3Client(private_objects(day1, PAGE)))
+        self.assertEqual(proj.handle(day1)["kind"], "projected")
+        project = self.vault / "Projects" / "Bloodbank"
+        before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+        proj.fetcher.private = pm.S3PrivateFetcher(self.CRED, client=FakeS3Client(private_objects(day2, v2)))
+        self.assertEqual(proj.handle(day2)["kind"], "projected")
+        folder2 = project / "2026-12-05" / "captured"
+        self.assertEqual((folder2 / "index.html").read_bytes(), b"<h1>v2</h1>")
+        self.assertTrue((folder2.parent / "captured.md").is_file())
+        self.assertEqual((self.pfolder / "index.html").read_bytes(), PAGE["index.html"])
+        for path, blob in before.items():  # day 1 is untouched: the vault sink never deletes or rewrites
+            self.assertEqual(path.read_bytes(), blob, path)
+
+    def test_the_read_is_bounded(self):
+        client = FakeS3Client({"artifact-private/bloodbank/captured/a.txt": b"x" * 100})
+        fetcher = pm.S3PrivateFetcher(self.CRED, client=client)
+        self.assertEqual(len(fetcher.fetch("s3://artifact-private/bloodbank/captured/a.txt", 11)), 11)
+
+    def test_a_missing_object_is_a_permanent_fetch_mismatch_hold(self):
+        fact = self.private_fact()
+        client = FakeS3Client({k: v for k, v in private_objects(fact, PAGE).items() if k.endswith("index.html")})
+        proj = self.private_projector(client)
+        self._assert_mismatch_hold(proj, fact, proj.handle(fact))
+
+    def _assert_mismatch_hold(self, proj, fact, result):
+        self.assertEqual(result["kind"], "held", result)
+        self.assertEqual(result["hold_kind"], "fetch-mismatch")
+        self.assertEqual(self.tree(), [])
+        self.assertEqual([h["kind"] for h in proj.state.holds()], ["fetch-mismatch"])
+
+    def test_access_denied_is_transient_never_a_hold(self):
+        fact = self.private_fact()
+        client = FakeS3Client({k: "AccessDenied" for k in private_objects(fact, PAGE)})
+        proj = self.private_projector(client)
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "error", result)
+        self.assertEqual(self.tree(), [])
+        self.assertEqual(self.rows(proj), [])
+        self.assertEqual(proj.state.holds(), [])
+
+    def test_a_missing_credential_writes_nothing_and_is_retried(self):
+        fact = self.private_fact()
+        proj = self.private_projector(FakeS3Client(private_objects(fact, PAGE)), env={})
+        # no client injected: the fetcher must build one from the (empty) env and refuse
+        proj.fetcher.private = pm.S3PrivateFetcher({})
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "error", result)
+        self.assertIn("not configured", result["detail"])
+        self.assertNotIn("ak-test-only", result["detail"])
+        self.assertEqual(self.tree(), [])
+        self.assertEqual(self.rows(proj), [])
+        self.assertEqual(proj.state.holds(), [])
+
+    def test_without_the_credential_the_last_delivery_records_a_retry_exhausted_hold(self):
+        fact = self.private_fact()
+        proj = self.private_projector(None, env={})
+        proj.fetcher.private = pm.S3PrivateFetcher({})
+        msg = RuntimeRoutingTests._send(self, proj, pm.PUBLISHED_SUBJECT, fact, pm.MAX_DELIVER)
+        self.assertTrue(msg.acked)
+        self.assertEqual([h["kind"] for h in proj.state.holds()], ["retry-exhausted"])
+        self.assertEqual(self.tree(), [])
+
+    def test_a_connection_error_is_transient(self):
+        class Boom:
+            def get_object(self, **kw):
+                raise ConnectionResetError("reset")
+
+        with self.assertRaises(pm.FetchError) as ctx:
+            pm.S3PrivateFetcher(self.CRED, client=Boom()).fetch("s3://artifact-private/a/b/c", 10)
+        self.assertFalse(ctx.exception.permanent)
+        self.assertNotIn("sk-test-only", str(ctx.exception))
+
+    def test_a_wrong_sha_is_a_permanent_hold_like_any_host(self):
+        fact = self.private_fact()
+        client = FakeS3Client(private_objects(fact, {**PAGE, "index.html": b"tampered!!!"}))
+        proj = self.private_projector(client)
+        self.assertEqual(proj.handle(fact)["hold_kind"], "fetch-mismatch")
+
+    def test_the_dispatcher_never_sends_a_locator_to_the_anonymous_fetcher_nor_a_url_to_the_credential(self):
+        public, private = FakeFetcher(), FakeFetcher()
+        private.objects["s3://artifact-private/a/b/c"] = b"p"
+        public.objects["https://s3.delo.sh/projects/a/b/c"] = b"u"
+        disp = pm.HostDispatchFetcher(public, private)
+        self.assertEqual(disp.fetch("s3://artifact-private/a/b/c", 5), b"p")
+        self.assertEqual(disp.fetch("https://s3.delo.sh/projects/a/b/c", 5), b"u")
+        self.assertEqual([u for u, _ in public.calls], ["https://s3.delo.sh/projects/a/b/c"])
+        self.assertEqual([u for u, _ in private.calls], ["s3://artifact-private/a/b/c"])
+        # and the stdlib fetcher alone refuses a locator, so a missing dispatcher can never leak a GET
+        with self.assertRaises(pm.FetchError) as ctx:
+            pm.UrllibFetcher(1).fetch("s3://artifact-private/a/b/c", 5)
+        self.assertTrue(ctx.exception.permanent)
+
+    def test_the_private_fetcher_refuses_another_bucket_and_a_plain_url(self):
+        fetcher = pm.S3PrivateFetcher(self.CRED, client=FakeS3Client())
+        for url in ("s3://projects/a/b/c", "s3://artifact-private", "https://s3.delo.sh/artifact-private/a/b/c"):
+            with self.subTest(url=url), self.assertRaises(pm.FetchError) as ctx:
+                fetcher.fetch(url, 5)
+            self.assertTrue(ctx.exception.permanent)
+
+    def test_the_public_hosts_list_is_unchanged(self):
+        self.assertEqual(pm.PUBLIC_HOSTS, ("minio-projects", "r2-video"))
+
+    def test_the_credential_is_only_read_by_the_private_fetcher(self):
+        """The anonymous fetcher is built from no credential, and the default Projector wiring holds
+        one dispatcher with both."""
+        proj = self.projector(None)
+        self.assertIsInstance(proj.fetcher, pm.HostDispatchFetcher)
+        self.assertIsInstance(proj.fetcher.public, pm.UrllibFetcher)
+        self.assertIsInstance(proj.fetcher.private, pm.S3PrivateFetcher)
+
+
 class UrllibFetcherTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

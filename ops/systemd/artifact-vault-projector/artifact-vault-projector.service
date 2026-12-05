@@ -1,7 +1,7 @@
 # artifact-vault-projector systemd --user unit TEMPLATE.
 #
-# NOT INSTALLED by the repo. The parent operator reviews, then:
-#   cp artifact-vault-projector.service ~/.config/systemd/user/bloodbank-artifact-vault-projector.service
+# INSTALLED as of story 5.1 (the repo does not install it itself; the operator reviews, then):
+#   cp artifact-vault-projector.service ~/.config/systemd/user/bloodbank-artifact-vault-projector.service  # INSTALLED (story 5.1)
 #   cp vault-mapping.json ~/.config/bloodbank/artifact-vault-mapping.json   # EDIT FIRST
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now bloodbank-artifact-vault-projector
@@ -12,7 +12,28 @@
 # shadow directories. The canonical root is the DeLoDocs vault; the ~/d
 # symlink may be used only after the parent canonicalizes it.
 #
-# Interpreter deps: python3.11+ and nats-py (same as the sidecar unit).
+# Interpreter deps: the mise python 3.14 below (nats-py, boto3 for the private host, jsonschema).
+#
+# PRIVATE HOST (story 5.1): a published fact with host minio-private (bucket artifact-private, no anonymous
+# access) is fetched with this unit's OWN read-only credential, the two ARTIFACT_VAULT_PRIVATE_S3_* refs in
+# artifact-vault-projector.env.op, resolved by `op run` (op is op-router, never /usr/bin/op). The note it writes
+# carries no URL. Without the credential a private fact is retried, never written and never held.
+#
+# While a story is only in the loop clone (not yet in the shared checkout) the unit runs that code through a
+# `loop-clone.conf` drop-in (the "bridge"); ops/systemd/redeploy-landed.py removes it at landing and restarts
+# the unit. The recipe (same pattern as bloodbank-artifact-service.service):
+#   d=~/.config/systemd/user/bloodbank-artifact-vault-projector.service.d; mkdir -p $d
+#   cat > $d/loop-clone.conf <<'CONF'
+#   [Unit]
+#   ConditionPathExists=
+#   [Service]
+#   WorkingDirectory=
+#   WorkingDirectory=%h/code/bloodbank-loop/services/artifact-vault-projector
+#   ExecStart=
+#   ExecStart=%h/.local/bin/op run --no-masking --env-file=%h/code/bloodbank-loop/ops/systemd/artifact-vault-projector/artifact-vault-projector.env.op -- %h/.local/share/mise/installs/python/3.14.4/bin/python3.14 %h/code/bloodbank-loop/services/artifact-vault-projector/main.py
+#   CONF
+#   systemctl --user daemon-reload && systemctl --user restart bloodbank-artifact-vault-projector
+# Remove the bridge: rm -r $d; systemctl --user daemon-reload; systemctl --user restart bloodbank-artifact-vault-projector
 #
 # DELIVERY POLICY: a NEW durable is created with DeliverPolicy.NEW. Enable
 # this unit BEFORE the sidecar starts publishing artifact events, or accept
@@ -47,7 +68,8 @@ Environment=ARTIFACT_VAULT_STORE=%h/.local/state/artifact-sidecar/store
 Environment=ARTIFACT_VAULT_TZ=America/New_York
 # Environment=ARTIFACT_VAULT_BACKFILL=1
 Environment=LOG_LEVEL=INFO
-ExecStart=/usr/bin/python3 %h/code/33GOD/bloodbank/services/artifact-vault-projector/main.py
+# --no-masking: the access key id is the credential's readable name; the projector never logs env or secrets.
+ExecStart=%h/.local/bin/op run --no-masking --env-file=%h/code/33GOD/bloodbank/ops/systemd/artifact-vault-projector/artifact-vault-projector.env.op -- %h/.local/share/mise/installs/python/3.14.4/bin/python3.14 %h/code/33GOD/bloodbank/services/artifact-vault-projector/main.py
 Restart=on-failure
 RestartSec=5
 

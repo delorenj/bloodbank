@@ -824,13 +824,16 @@ see 11.4.1), `kind` `event`, schema
 `schemas/bloodbank/project/artifact.published.json`. Besides the bucket rule
 and the path hygiene, `assert_project_invariants` enforces:
 
-- `data.artifact.host` is `minio-projects`, `minio-share` or `r2-video`;
-  `url_date` (YYYY-MM-DD) exists iff the host is `minio-projects`.
+- `data.artifact.host` is `minio-projects`, `minio-share`, `minio-private` or
+  `r2-video`; `url_date` (YYYY-MM-DD) exists iff the host is `minio-projects`.
 - `entry_url` is an https URL and is required for `minio-projects` and
   `r2-video`. It is FORBIDDEN for `minio-share`: share links are bearer
   secrets, so a share carries `share_token_sha256` (sha256 hex of the token)
   instead, and no string anywhere in `data` may contain an
   `s3.delo.sh/share/` URL. `share_token_sha256` is refused on other hosts.
+  `minio-private` (story 5.1, bucket `artifact-private`, no anonymous access)
+  has no address a reader could fetch: it carries no `entry_url`, no `url_date`
+  and no `share_token_sha256`, and its kind is page, file or folder.
 - `files` holds 1 to 255 entries, `path` relative (no leading slash, no `..`,
   unique), `sha256` hex (null only with an `etag`, for a backfill that did not
   re-read bytes), `bytes`, `media_type`.
@@ -844,6 +847,8 @@ and the path hygiene, `assert_project_invariants` enforces:
   `minio-share` location appends `|<share_token_sha256>` to that string, in the
   `artifact_id` and in the `id` alike (the same bytes shared under a new token
   must not dedupe onto the old token's id); every other host's ids are unchanged.
+  A `minio-private` location is `minio-private|<slug>||<name>`: no date and no
+  token, so one capture path re-published supersedes itself.
   Identical bytes at the same location are the same event (JetStream
   `Nats-Msg-Id` and Candystore `ON CONFLICT` collapse it); changed bytes are a
   new event with the same `artifact_id`. `correlationid` is the event id unless
@@ -892,13 +897,15 @@ destination only subscribes to the fact.
   `artifact` is `{name, kind, audience, title?, entry, url_date | share_token,
   manifest_sha256, files[1..2000], video?, items?}`: `name` is
   `[a-z0-9][a-z0-9._-]*` (at most 200), `kind` is `page`, `file`, `folder`,
-  `video` or `gallery`, `audience` is `internal` or `external`. **The host is
+  `video` or `gallery`, `audience` is `internal`, `external` or `private`. **The host is
   derived and never sent**: `internal` means `minio-projects` for page, file and
   folder (and then `url_date`, the client's local date fixed at send, is
   required and `share_token` forbidden) and `r2-video` for video and gallery
   (below); `external` means `minio-share` (and then a 16-64 hex `share_token` is
-  required and `url_date` forbidden). An `external` video or gallery is refused
-  by schema and validator ("external video"). Each file
+  required and `url_date` forbidden); `private` means `minio-private` (and then
+  neither `url_date` nor `share_token` is sent). An `external` video or gallery
+  is refused by schema and validator ("external video"), and so is a `private`
+  one ("private video"). Each file
   is `{path, sha256, bytes, media_type}` plus EXACTLY ONE of `inline {encoding
   utf8|base64, data}` or `ref` (`"sha256:" + sha256`, a claim check into the
   staging bucket). A path is relative: at most 512 characters, no leading slash,
@@ -933,9 +940,15 @@ destination only subscribes to the fact.
   `https://v.delo.sh/<token>/<name>`. Only a unit started without the R2 and
   Cloudflare settings answers a valid video or gallery command `rejected` with
   code `kind_not_served` (permanent, nothing stored).
-- **Refused until its story ships.** `audience: private` (host `minio-private`)
-  is story 5.1. It is not in the closed shapes, and the validator's refusal
-  names the story.
+- **Private (story 5.1).** `audience: private` (page, file or folder) stores
+  under host `minio-private`, bucket `artifact-private` (no anonymous grant: an
+  anonymous GET answers 403), at `<slug>/<name>/`. The service verifies with an
+  authenticated GET, writes no hubs, and answers and emits with no URL at all.
+  The vault sink fetches it with its own read-only credential and writes a note
+  with no link. `options.index` is accepted and ignored. The same slug and name
+  re-published supersede one location rather than multiplying per day. Vault
+  copies of a private artifact are dated by publish day (one dated folder per
+  publish day; earlier ones are kept, since the vault sink never deletes).
 - **Identity (AD-5).** `command_id` is a uuid4 minted once, identical on every
   resend, and equals the envelope `id` (it is also the NATS `Nats-Msg-Id`).
   `idempotency_key = uuid5(6f1b0c4e-3d2a-5b8e-9c71-a0b1c2d3e4f5,
@@ -981,7 +994,8 @@ destination only subscribes to the fact.
   `head_fact_id`, the fact the head answers a duplicate with.
 - **Reply data.** `schema_version`, `command_id`, `idempotency_key`, `state`,
   `artifact? {artifact_id, host, kind, name, url_date?, entry_url?,
-  share_token_sha256?, file_count, bytes_total, manifest_sha256}`,
+  share_token_sha256?, file_count, bytes_total, manifest_sha256}` (host
+  `minio-private` carries none of `url_date`, `entry_url`, `share_token_sha256`),
   `event_ids?`, `indexes? {date_index_url, project_index_url}`, `error?
   {code, message, retryable}`, `url_changed?`. `artifact.host` is also
   `r2-video` and `kind` also `video`/`gallery` (host `r2-video` holds exactly
@@ -998,8 +1012,8 @@ destination only subscribes to the fact.
   `artifact_id` (the location) and, except for `r2-video`, `idempotency_key`
   (location plus manifest) whenever `artifact` is present; a video key also
   covers options a reply does not carry, so the command binds it. A `minio-share` reply never carries `entry_url`
-  or the token (only `share_token_sha256`); `indexes` accompany a
-  `minio-projects` artifact only.
+  or the token (only `share_token_sha256`); a `minio-private` reply carries no
+  URL field at all; `indexes` accompany a `minio-projects` artifact only.
 - **State machine.** `state` is `accepted` | `published` | `duplicate` |
   `superseded` | `rejected` | `failed`. Every state except `accepted` (an interim
   answer for the heavy lane only) is terminal. `accepted`, `published`,

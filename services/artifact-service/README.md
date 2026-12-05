@@ -143,6 +143,21 @@ token lives in exactly one envelope field, `command.data.artifact.share_token`; 
 the location row, dead-letter rows, metrics and the journal hold `share_token_sha256` or nothing. Same token and
 bytes is `duplicate`; the same bytes under a new token is a new artifact. A share has no hub pages.
 
+## Private (story 5.1)
+
+`audience: private` (page, file or folder; never video or gallery) maps to host `minio-private` and bucket
+`artifact-private`: objects land at `artifact-private/<slug>/<name>/<path>`, with no date and no token, so one
+slug and name re-published is one location that supersedes itself. The bucket has **no anonymous grant** (an
+anonymous GET answers 403), so the service verifies it with `S3Verifier`, an authenticated `get_object` by its own
+credential (the `artifact-service-private-rw` policy joins the user's other policies); `RoutingVerifier` sends
+`minio-projects` and `minio-share` to the anonymous https verifier and everything else to `S3Verifier`, and
+`HttpsVerifier` refuses `minio-private` on its own. A missing key verifies as absent, any other error is transient.
+A private artifact has no hub pages (`options.index` is accepted and ignored), and the reply and the fact carry no
+`entry_url`, `url_date`, `share_token_sha256` or `indexes`. The vault sink reads it with its own read-only
+credential (`artifact-vault-projector-private-ro`, see `services/artifact-vault-projector/main.py`) and writes a
+pointer note with no link. Live proof: `ops/live/artifact-service-private-proof.py` (evidence
+`ops/live/evidence/artifact-service-5-1/`).
+
 The content policy gains the `internal_link` rule: a shared (`minio-share`) text file (`.html .htm .js .mjs .css
 .json .md .txt .svg`, at most 5,000,000 bytes) that links into a private surface (`*.delo.sh` services, the
 `projects` bucket, 192.168.x.x and 10.x.x.x addresses, `*.ts.net` hosts, `op://`, localhost) is `rejected` with code `internal_link` and

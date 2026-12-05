@@ -474,6 +474,7 @@ class Landing(unittest.TestCase):
             rows = rl.WATCH[name]
             self.assertIn("services/agent-hooks/core", rows, name)
             self.assertIn("schemas/bloodbank/project", rows, name)
+        self.assertIn("ops/systemd/artifact-vault-projector", rl.WATCH["bloodbank-artifact-vault-projector.service"])
         for name, rows in rl.WATCH.items():
             for rel in rows:  # every row exists in this checkout, so a typo cannot silently watch nothing
                 self.assertTrue((HERE.parents[1] / rel).exists(), f"{name}: {rel}")

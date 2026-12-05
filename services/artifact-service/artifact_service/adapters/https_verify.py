@@ -13,7 +13,7 @@ import urllib.request
 from typing import Any, Callable, Mapping
 
 from ..pipeline import Refusal
-from .s3_store import BUCKETS
+from .s3_store import BUCKETS, PUBLIC_HOSTS
 
 __all__ = ["HttpsVerifier", "HttpsVideoCheck", "VideoCheckError"]
 
@@ -29,7 +29,13 @@ class HttpsVerifier:
         timeout: float = 30,
     ) -> None:
         self._base = public_base.rstrip("/")
-        self._buckets = dict(BUCKETS if buckets is None else buckets)
+        # Only hosts a consumer can read anonymously: minio-private has no anonymous grant, so a
+        # direct ask about it is refused here instead of sending a GET that can only answer 403.
+        self._buckets = (
+            {host: bucket for host, bucket in BUCKETS.items() if host in PUBLIC_HOSTS}
+            if buckets is None
+            else dict(buckets)
+        )
         self._opener = opener
         self._timeout = timeout
 

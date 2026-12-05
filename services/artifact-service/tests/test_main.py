@@ -16,7 +16,7 @@ from artifact_service.runtime import Settings
 from artifact_service.pipeline import MAX_DELIVER
 from artifact_service.adapters import r2_store, s3_store
 from artifact_service.adapters.https_verify import HttpsVerifier
-from artifact_service.adapters.s3_store import S3Staging, S3Store
+from artifact_service.adapters.s3_store import RoutingVerifier, S3Staging, S3Store, S3Verifier
 from artifact_service.fake_storage import MemoryStore, MemoryVerifier
 from artifact_service.hubs import HUB_TOKEN_ENV, StoreHubs
 from artifact_service.policy import ContentPolicy
@@ -223,8 +223,12 @@ def test_run_with_credentials_wires_s3_store_and_https_verifier(wired, monkeypat
     assert call["env"]["ARTIFACT_SERVICE_S3_ACCESS_KEY"] == "ak"
     runtime = wired["runtime"]
     assert isinstance(runtime.store, S3Store) and runtime.store._client is wired["client"]
-    assert isinstance(runtime.verifier, HttpsVerifier)
-    assert runtime.verifier._base == "https://public.example"
+    assert isinstance(runtime.verifier, RoutingVerifier)
+    assert isinstance(runtime.verifier._public, HttpsVerifier)
+    assert runtime.verifier._public._base == "https://public.example"
+    # minio-private has no anonymous read: its verifier is the authenticated one, on the same client
+    assert isinstance(runtime.verifier._private, S3Verifier)
+    assert runtime.verifier._private._client is wired["client"]
     assert isinstance(runtime.policy, ContentPolicy)
     assert isinstance(runtime.staging, S3Staging) and runtime.staging._client is wired["client"]
     assert runtime.staging.bucket == "artifact-staging"

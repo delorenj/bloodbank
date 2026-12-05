@@ -511,6 +511,7 @@ def make_command(
     entry: str | None = None,
     index: bool = True,
     share: bool = False,
+    private: bool = False,
     token: str = "0123456789abcdef0123456789abcdef",
     refs: set | frozenset = frozenset(),
     media_types: dict | None = None,
@@ -537,6 +538,9 @@ def make_command(
         art["audience"] = "external"
         art.pop("url_date", None)
         art["share_token"] = token
+    elif private:
+        art["audience"] = "private"
+        art.pop("url_date", None)
     else:
         art["url_date"] = url_date
     entries = []

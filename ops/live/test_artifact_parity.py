@@ -153,6 +153,14 @@ class PublishedLeg(unittest.TestCase):
                           events=[{"host": "minio-share", "name": "n", "share_sha": hashlib.sha256(tok.encode()).hexdigest()}])
         self.assertEqual(ap.leg_published(src, NOW, args(self.tmp))["missing"], 0)
 
+    def test_a_private_fact_is_skipped_not_filed_under_projects(self):
+        """Story 5.1: a minio-private fact has no url_date and no storage listing here; it must not
+        become a key in seen_projects (where a same-named projects page of the same slug would match it)."""
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/shared-name/index.html", minutes_ago=60)],
+                          events=[{"host": "minio-private", "project": "p", "url_date": None, "name": "shared-name"}])
+        leg = ap.leg_published(src, NOW, args(self.tmp))
+        self.assertEqual([m["id"] for m in leg["misses"]], ["minio-projects:p/2026-12-04/shared-name"])
+
     def test_cap_reports_truncated_not_silent(self):
         src = FakeSources(self.tmp, mc=[self.row(f"p/2026-12-04/n{i}/index.html") for i in range(7)])
         leg = ap.leg_published(src, NOW, args(self.tmp, max_list=3))

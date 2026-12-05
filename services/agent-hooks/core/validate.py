@@ -390,7 +390,7 @@ PROJECT_ARTIFACT_PUBLISHED_TOOLS = frozenset({"publish.py", "video.py", "artifac
 PROJECT_ARTIFACT_SERVICE = "artifact-service"
 PROJECT_ARTIFACT_PUBLISHED_PRODUCERS = {"artifacts-skill": "artifacts", PROJECT_ARTIFACT_SERVICE: PROJECT_ARTIFACT_SERVICE}
 PROJECT_ARTIFACT_PUBLISHED_KINDS = frozenset({"page", "file", "folder", "video", "gallery"})
-PROJECT_ARTIFACT_PUBLISHED_HOSTS = frozenset({"minio-projects", "minio-share", "r2-video"})
+PROJECT_ARTIFACT_PUBLISHED_HOSTS = frozenset({"minio-projects", "minio-share", "minio-private", "r2-video"})
 PROJECT_ARTIFACT_PUBLISHED_MAX_FILES = 255
 PROJECT_ARTIFACT_BASES = frozenset(
     {
@@ -687,7 +687,22 @@ def _assert_project_artifact_published(envelope: dict, data: dict, slug: str) ->
             raise ContractViolation(
                 "project data.artifact.url_date must be a YYYY-MM-DD date"
             ) from None
-    if host == "minio-share":
+    if host == "minio-private":
+        # A private artifact has no address a reader could fetch: no entry_url, no share hash.
+        if "entry_url" in artifact:
+            raise ContractViolation(
+                "project data.artifact.entry_url is forbidden for host 'minio-private' "
+                "(a private artifact has no URL)"
+            )
+        if "share_token_sha256" in artifact:
+            raise ContractViolation(
+                "project data.artifact.share_token_sha256 is only for host 'minio-share'"
+            )
+        if artifact.get("kind") in ("video", "gallery"):
+            raise ContractViolation(
+                "project data.artifact.kind must be page, file or folder for host 'minio-private'"
+            )
+    elif host == "minio-share":
         if "entry_url" in artifact:
             raise ContractViolation(
                 "project data.artifact.entry_url is forbidden for host 'minio-share' "
@@ -923,8 +938,13 @@ PROJECT_ARTIFACT_CREATE_KINDS = frozenset({"page", "file", "folder", "video", "g
 # video and gallery (story 3.1) are served from R2 behind the video token: host r2-video.
 PROJECT_ARTIFACT_CREATE_VIDEO_KINDS = frozenset({"video", "gallery"})
 PROJECT_ARTIFACT_CREATE_VIDEO_HOST = "r2-video"
-# Host is derived from the audience, never sent (AD-4). private (minio-private) is story 5.1.
-PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS = {"internal": "minio-projects", "external": "minio-share"}
+# Host is derived from the audience, never sent (AD-4). private -> minio-private (story 5.1):
+# bucket artifact-private, no anonymous access, no URL, no hubs.
+PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS = {
+    "internal": "minio-projects",
+    "external": "minio-share",
+    "private": "minio-private",
+}
 PROJECT_ARTIFACT_CREATE_TOOLS = frozenset({"publish.py", "video.py", "artifact-sidecar"})
 PROJECT_ARTIFACT_CREATE_STATES = frozenset(
     {"accepted", "published", "duplicate", "superseded", "rejected", "failed"}
@@ -937,8 +957,8 @@ _CREATE_ERROR_STATES = frozenset({"rejected", "failed"})
 _CREATE_DEFERRED_ARTIFACT_KEYS: dict = {}
 _CREATE_DEFERRED_REPLY_KEYS: dict = {}
 _CREATE_DEFERRED_KINDS: dict = {}
-_CREATE_DEFERRED_AUDIENCES = {"private": "5.1"}
-# External is page/file/folder (AD-4): a fixed set, so it holds whatever the video story adds.
+_CREATE_DEFERRED_AUDIENCES: dict = {}
+# External and private are page/file/folder (AD-4): a fixed set, so it holds whatever the video story adds.
 _CREATE_EXTERNAL_REFUSED_KINDS = PROJECT_ARTIFACT_CREATE_VIDEO_KINDS
 _CREATE_VIDEO_ENCODE_MODES = frozenset({"auto", "always", "never"})
 _CREATE_VIDEO_TOKEN_SOURCES = frozenset({"existing", "minted", "explicit"})
@@ -960,8 +980,9 @@ def project_artifact_create_host(artifact: dict) -> str:
     """The host a command's artifact is stored under, derived and never sent (AD-4).
 
     internal -> minio-projects (page/file/folder) or r2-video (video/gallery); external ->
-    minio-share. An external video/gallery is refused by both gates; this still answers
-    minio-share for it so a producer deriving a key reaches the real refusal.
+    minio-share; private -> minio-private. An external or private video/gallery is refused by
+    both gates; this still answers minio-share / minio-private for it so a producer deriving
+    a key reaches the real refusal.
     """
     host = PROJECT_ARTIFACT_CREATE_AUDIENCE_HOSTS[artifact["audience"]]
     if host == "minio-projects" and _create_member(artifact.get("kind"), PROJECT_ARTIFACT_CREATE_VIDEO_KINDS):
@@ -989,6 +1010,8 @@ def project_artifact_create_idempotency_key(data: dict) -> str:
     """The idempotency_key (and command envelope id basis) AD-5 derives from COMMAND data.
 
     Host comes from the audience and kind; an external artifact appends sha256(share_token).
+    A private artifact has neither url_date nor share_token: its location is
+    'minio-private|<slug>||<name>'.
     For r2-video (video/gallery) the key covers the source manifest AND the options:
     uuid5(NS, "r2-video|<slug>||<name>|<manifest_sha256>|<options_sha256>"); the fact id is a
     different formula over the OUTPUT manifest (project_artifact_published_ids).
@@ -1027,8 +1050,7 @@ def _create_member(value: object, allowed: object) -> bool:
 def _create_deferred(what: str, story: str) -> ContractViolation:
     return ContractViolation(
         f"project artifact.create {what} is refused until story {story} ships "
-        "(epic 1 accepts kinds page/file/folder, audience internal/external, "
-        "inline or ref bytes)"
+        "(the contract accepts what its schema and `bb contract` list today)"
     )
 
 
@@ -1191,8 +1213,8 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
     if isinstance(artifact, dict) and "host" in artifact:
         raise ContractViolation(
             "project artifact.create data.artifact.host is derived from the audience and kind "
-            "(internal: minio-projects, or r2-video for video/gallery; external: minio-share) "
-            "and is never sent"
+            "(internal: minio-projects, or r2-video for video/gallery; external: minio-share; "
+            "private: minio-private) and is never sent"
         )
     _create_keys(
         artifact,
@@ -1212,6 +1234,11 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
         raise ContractViolation(
             f"project artifact.create refuses external video: data.artifact.kind {artifact['kind']!r} "
             "cannot have audience 'external' (an external artifact is a page, file or folder)"
+        )
+    if artifact["audience"] == "private" and _create_member(artifact["kind"], _CREATE_EXTERNAL_REFUSED_KINDS):
+        raise ContractViolation(
+            f"project artifact.create refuses private video: data.artifact.kind {artifact['kind']!r} "
+            "cannot have audience 'private' (a private artifact is a page, file or folder)"
         )
     if _create_member(artifact["kind"], _CREATE_DEFERRED_KINDS):
         raise _create_deferred(
@@ -1256,6 +1283,13 @@ def _assert_project_artifact_create_command(envelope: dict, data: dict) -> None:
                 "project data.artifact.url_date is required for audience 'internal' (host minio-projects)"
             )
         _create_date(artifact["url_date"], "data.artifact.url_date")
+    elif audience == "private":
+        for key in ("url_date", "share_token"):
+            if key in artifact:
+                raise ContractViolation(
+                    f"project data.artifact.{key} is not sent for audience 'private' (host "
+                    "minio-private: the location is the name; there is no URL and no share link)"
+                )
     else:
         if "url_date" in artifact:
             raise ContractViolation(
@@ -1505,9 +1539,9 @@ def _create_reply_artifact(artifact: object, slug: str, data: dict) -> dict:
         if key not in artifact:
             raise ContractViolation(f"project artifact.create reply {where}.{key} is required")
     host = artifact["host"]
-    if not _create_member(host, ("minio-projects", "minio-share", PROJECT_ARTIFACT_CREATE_VIDEO_HOST)):
+    if not _create_member(host, ("minio-projects", "minio-share", "minio-private", PROJECT_ARTIFACT_CREATE_VIDEO_HOST)):
         raise ContractViolation(
-            f"project {where}.host must be 'minio-projects', 'minio-share' or 'r2-video'"
+            f"project {where}.host must be 'minio-projects', 'minio-share', 'minio-private' or 'r2-video'"
         )
     if _create_member(artifact["kind"], _CREATE_DEFERRED_KINDS):
         raise _create_deferred(f"reply {where}.kind {artifact['kind']!r}", _CREATE_DEFERRED_KINDS[artifact["kind"]])
@@ -1517,6 +1551,11 @@ def _create_reply_artifact(artifact: object, slug: str, data: dict) -> dict:
         raise ContractViolation(
             f"project {where}.host 'r2-video' holds exactly for kind video or gallery "
             f"(host {host!r}, kind {artifact['kind']!r})"
+        )
+    if host == "minio-private" and artifact["kind"] in PROJECT_ARTIFACT_CREATE_VIDEO_KINDS:
+        raise ContractViolation(
+            f"project {where}.kind must be page, file or folder for host 'minio-private' "
+            f"(got {artifact['kind']!r})"
         )
     _published_str(artifact["name"], f"{where}.name", lo=1, hi=200, pattern=_CREATE_NAME_RE)
     _create_uuid(artifact["artifact_id"], f"{where}.artifact_id")
@@ -1547,6 +1586,13 @@ def _create_reply_artifact(artifact: object, slug: str, data: dict) -> dict:
                 f"project {where}.entry_url of host 'r2-video' must end with /<video token>/<name> "
                 "(a 16-64 hex token, then the artifact name), with no query or fragment"
             )
+    elif host == "minio-private":
+        for key in ("entry_url", "url_date", "share_token_sha256"):
+            if key in artifact:
+                raise ContractViolation(
+                    f"project {where}.{key} is forbidden for host 'minio-private' "
+                    "(a private artifact has no URL, no date folder and no share link)"
+                )
     else:
         if "entry_url" in artifact:
             raise ContractViolation(
