@@ -269,6 +269,6 @@ _Appended by the bmad-loop orchestrator (`bmad-loop confirm`, #335): a human con
 ## Epic 4 gate amendments (2026-12-05)
 
 - The 7 hidden-path acknowledgments in `ops/live/parity-acknowledged.json` are removed: those facts now project (`--hold-retry`).
-- The parity `vault` leg measures the published input only; the new `vault_created` leg keeps the CREATED input measured until story 5.2 (68 misses at the gate: 63 phonograph holds, now landed, and 5 no_trace conversation_reply_delivered events).
+- The parity `vault` leg measures the published input only; the new `vault_created` leg keeps the CREATED input measured until story 5.2 (68 misses at the gate: 63 phonograph holds, projected after the resolver fix, and 5 no_trace conversation_reply_delivered facts of one reply whose copy is already in the vault, acknowledged under `vault_created_facts`).
 - `ops/live/evidence/artifact-service-4-3/07-live-publish.txt` had an unredacted hub token; redacted, with a leak test. Rotation is DW-36.
 - The shared checkout was 2 commits behind at the gate; `ops/bmad-loop-landed.sh` must run after operator commits (`bmad-loop confirm`) too, not only after an epic lands.
