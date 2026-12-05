@@ -2,8 +2,8 @@
 title: 'Story 3.3: R2 publish and token authority'
 type: 'feature'
 created: '2026-12-04'
-status: 'in-progress'
-baseline_revision: '1083ba9f3a24ee03333cc9cccf5fc42f422030be'
+status: 'in-review'
+baseline_revision: '214341856c6704647fbcaab09923defc26108c41'
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
