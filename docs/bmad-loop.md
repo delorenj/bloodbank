@@ -22,7 +22,9 @@ bmad-loop run --project . --epic <N>     # sprint mode; gates pause at each epic
 git pull --rebase origin main && git push origin HEAD:main   # land what the loop committed
 ```
 
-Push after every story or gate; the loop commits locally and never pushes. A story the
+Push after every story or gate; the loop commits locally and never pushes. Loop sessions must
+never pull/rebase/push bloodbank themselves (a mid-run rebase breaks the recorded baseline and
+false-pauses the run; see CLAUDE.md "Inside a bmad-loop session"). A story the
 loop commits that sits unpushed is queued for loss.
 
 ## Verify gate
