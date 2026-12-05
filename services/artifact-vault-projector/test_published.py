@@ -1,0 +1,678 @@
+"""Tests for the published input of artifact-vault-projector (story 4.1).
+
+Stdlib + pytest/unittest, no NATS and no network: a fake fetcher is injected
+(the one real-fetcher test talks to a loopback http.server). Run:
+
+    cd services/artifact-vault-projector && python3 -m pytest -q -p no:cacheprovider .
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import copy
+import hashlib
+import http.server
+import json
+import os
+import shutil
+import tempfile
+import threading
+import unittest
+import unittest.mock
+from pathlib import Path
+
+import main as pm  # noqa: E402  (main.py puts agent-hooks on sys.path)
+from core.validate import (  # type: ignore[import-not-found]  # noqa: E402
+    project_artifact_manifest_sha256,
+    project_artifact_published_ids,
+    validate_envelope,
+)
+
+FIXTURES = Path(__file__).resolve().parents[1] / "agent-hooks" / "tests" / "fixtures"
+BASE = "https://s3.delo.sh/projects"
+
+
+def _load(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text())
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def make_fact(
+    files: dict[str, bytes] | None = None,
+    *,
+    slug: str = "bloodbank",
+    name: str = "probe-page",
+    url_date: str = "2026-12-04",
+    published_at: str = "2026-12-04T16:00:02Z",
+    host: str = "minio-projects",
+    base: str = "service.json",
+    null_sha: tuple[str, ...] = (),
+    declared_bytes: dict[str, int] | None = None,
+    share_token_sha256: str | None = None,
+    kind: str = "page",
+) -> dict:
+    """A VALID published fact for the given bytes (ids, manifest and counts recomputed)."""
+    env = _load(f"project.artifact.published.{base}")
+    data = env["data"]
+    art = data["artifact"]
+    files = files if files is not None else {"index.html": b"<h1>hi</h1>", "assets/style.css": b"body{}"}
+    art["name"] = name
+    art["title"] = name
+    art["kind"] = kind
+    art["host"] = host
+    data["project"] = {"slug": slug, "name": slug}
+    env["ordering_key"] = f"project:{slug}"
+    items = []
+    for path, blob in sorted(files.items()):
+        item = {"path": path, "sha256": sha(blob), "bytes": len(blob), "media_type": "text/plain"}
+        if declared_bytes and path in declared_bytes:
+            item["bytes"] = declared_bytes[path]
+        if path in null_sha:
+            item["sha256"] = None
+            item["etag"] = "etag-" + path.replace("/", "-")
+        items.append(item)
+    art["files"] = items
+    art["file_count"] = len(items)
+    art["bytes_total"] = sum(i["bytes"] for i in items)
+    art["manifest_sha256"] = project_artifact_manifest_sha256(items)
+    if host == "minio-projects":
+        art["url_date"] = url_date
+        art["entry_url"] = pm.object_url(BASE, slug, url_date, name, items[0]["path"])
+    else:
+        art.pop("url_date", None)
+        art.pop("entry_url", None)
+    if host == "minio-share":
+        art["share_token_sha256"] = share_token_sha256 or sha(b"token")
+    data["origin"]["published_at"] = published_at
+    art["artifact_id"], env["id"] = project_artifact_published_ids(data)
+    validate_envelope(env)  # a fixture that is not contract-valid would make every test lie
+    return env
+
+
+class FakeFetcher:
+    """url -> bytes | Exception; records every call and the calling thread."""
+
+    def __init__(self, fact: dict | None = None, blobs: dict[str, bytes] | None = None):
+        self.objects: dict[str, bytes | Exception] = {}
+        self.calls: list[tuple[str, int]] = []
+        self.threads: set[int] = set()
+        if fact is not None:
+            art = fact["data"]["artifact"]
+            slug = fact["data"]["project"]["slug"]
+            for path, blob in (blobs or {}).items():
+                self.objects[pm.object_url(BASE, slug, art["url_date"], art["name"], path)] = blob
+
+    def put(self, fact: dict, path: str, value: bytes | Exception) -> None:
+        art = fact["data"]["artifact"]
+        slug = fact["data"]["project"]["slug"]
+        self.objects[pm.object_url(BASE, slug, art["url_date"], art["name"], path)] = value
+
+    def fetch(self, url: str, max_bytes: int) -> bytes:
+        self.calls.append((url, max_bytes))
+        self.threads.add(threading.get_ident())
+        try:
+            value = self.objects[url]
+        except KeyError:
+            raise pm.FetchError("GET answered HTTP 404", permanent=True) from None
+        if isinstance(value, Exception):
+            raise value
+        return value[:max_bytes]
+
+
+PAGE = {"index.html": b"<h1>hi</h1>", "assets/style.css": b"body{}"}
+
+
+class PublishedBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="vault-published-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.vault = self.tmp / "vault"
+        self.mapping = {"bloodbank": "Projects/Bloodbank"}
+
+    def projector(self, fetcher, *, mapping=None, create_targets=True) -> pm.Projector:
+        mapping = self.mapping if mapping is None else mapping
+        if create_targets:
+            for target in mapping.values():
+                (self.vault / target).mkdir(parents=True, exist_ok=True)
+        writer = pm.VaultWriter(self.vault, dict(mapping))
+        state = pm.ProjectorState(self.tmp / "state.sqlite3")
+        self.addCleanup(state.close)
+        return pm.Projector(
+            state=state, writer=writer, store_root=self.tmp / "store", tz="America/New_York",
+            fetcher=fetcher, projects_base_url=BASE,
+        )
+
+    def tree(self, root: Path | None = None) -> list[str]:
+        root = root or self.vault
+        return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+
+    def rows(self, proj: pm.Projector) -> list[dict]:
+        return [dict(r) for r in proj.state._db.execute("SELECT * FROM projections")]
+
+    @property
+    def folder(self) -> Path:
+        return self.vault / "Projects" / "Bloodbank" / "2026-12-04" / "probe-page"
+
+
+class UrlAndDateTests(PublishedBase):
+    def test_object_url_matches_the_fixtures_entry_url(self):
+        fact = _load("project.artifact.published.service.json")
+        art = fact["data"]["artifact"]
+        url = pm.object_url(BASE, "bloodbank", art["url_date"], art["name"], "index.html")
+        self.assertEqual(url, art["entry_url"])
+
+    def test_object_url_quotes_each_segment(self):
+        url = pm.object_url(BASE + "/", "bb", "2026-12-04", "n", "dir one/a (1)+b.txt")
+        self.assertEqual(url, BASE + "/bb/2026-12-04/n/dir%20one/a%20%281%29%2Bb.txt")
+
+    def test_url_date_wins_over_published_at(self):
+        fact = make_fact(PAGE, url_date="2026-12-04", published_at="2026-12-07T12:00:00Z")
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        self.assertEqual(proj.handle(fact)["kind"], "projected")
+        self.assertTrue((self.folder / "index.html").exists())
+
+    def test_published_at_fallback_rolls_the_new_york_day(self):
+        fact = make_fact(PAGE, published_at="2026-12-05T03:30:00Z")  # 22:30 on the 4th in NY
+        art = fact["data"]["artifact"]
+        del art["url_date"]  # not contract-valid for minio-projects: bypass the validator
+        art["entry_url"] = "https://example.invalid/x"
+        proj = self.projector(FakeFetcher())
+        with unittest.mock.patch.object(pm, "validate_envelope"):
+            result, plan = proj.prepare_published(fact)
+        self.assertIsNone(result)
+        self.assertEqual(plan.date_folder, "2026-12-04")
+        fact["data"]["origin"]["published_at"] = "2026-12-05T05:30:00Z"  # 00:30 on the 5th
+        with unittest.mock.patch.object(pm, "validate_envelope"):
+            _result, plan = proj.prepare_published(fact)
+        self.assertEqual(plan.date_folder, "2026-12-05")
+
+
+class HappyPathTests(PublishedBase):
+    def test_happy_page_lands_byte_identical_with_one_row(self):
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "projected", result)
+        self.assertEqual((self.folder / "index.html").read_bytes(), PAGE["index.html"])
+        self.assertEqual((self.folder / "assets" / "style.css").read_bytes(), PAGE["assets/style.css"])
+        [row] = self.rows(proj)
+        self.assertEqual(row["event_id"], fact["id"])
+        self.assertEqual(row["vault_path"], str(self.folder))
+        self.assertEqual(row["project_slug"], "bloodbank")
+        self.assertEqual(proj.state.counts(), {"bloodbank": 1})
+
+    def test_read_is_bounded_to_declared_bytes_plus_one_and_is_anonymous(self):
+        fact = make_fact(PAGE)
+        fetcher = FakeFetcher(fact, PAGE)
+        self.projector(fetcher).handle(fact)
+        self.assertEqual(sorted(n for _u, n in fetcher.calls), sorted(len(b) + 1 for b in PAGE.values()))
+
+    def test_every_producer_basis_projects(self):
+        fact = make_fact(PAGE, base="sample.json")  # basis skill_publish, producer artifacts-skill
+        self.assertEqual(fact["data"]["origin"]["basis"], "skill_publish")
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        self.assertEqual(proj.handle(fact)["kind"], "projected")
+
+    def test_replay_is_duplicate(self):
+        fact = make_fact(PAGE)
+        fetcher = FakeFetcher(fact, PAGE)
+        proj = self.projector(fetcher)
+        proj.handle(fact)
+        before = (self.tree(), len(fetcher.calls))
+        self.assertEqual(proj.handle(fact)["kind"], "duplicate")
+        self.assertEqual((self.tree(), len(fetcher.calls)), before)
+
+    def test_replay_with_files_but_no_row_is_identical_with_no_extra_files(self):
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        proj.handle(fact)
+        files = self.tree()
+        proj.state._db.execute("DELETE FROM projections")
+        proj.state._db.commit()
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "projected")
+        self.assertEqual(result["write"], "identical")
+        self.assertEqual(self.tree(), files)
+        self.assertEqual(len(self.rows(proj)), 1)
+
+    def test_crash_mid_folder_replays_to_the_same_paths(self):
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        (self.folder / "assets").mkdir(parents=True)
+        (self.folder / "assets" / "style.css").write_bytes(PAGE["assets/style.css"])  # first write landed
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "projected")
+        self.assertEqual(self.tree(self.folder), ["assets/style.css", "index.html"])
+        self.assertEqual(len(self.rows(proj)), 1)
+
+    def test_conflicting_file_is_kept_and_new_bytes_take_a_sha8_sibling(self):
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        self.folder.mkdir(parents=True)
+        (self.folder / "index.html").write_bytes(b"someone else's page")
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "projected")
+        self.assertEqual((self.folder / "index.html").read_bytes(), b"someone else's page")
+        sibling = self.folder / f"index-{sha(PAGE['index.html'])[:8]}.html"
+        self.assertEqual(sibling.read_bytes(), PAGE["index.html"])
+        # replay of a crash lands on the same sibling, no third file
+        proj.state._db.execute("DELETE FROM projections")
+        proj.state._db.commit()
+        files = self.tree()
+        proj.handle(fact)
+        self.assertEqual(self.tree(), files)
+
+    def test_handle_async_runs_the_fetch_off_the_loop_thread(self):
+        fact = make_fact(PAGE)
+        fetcher = FakeFetcher(fact, PAGE)
+        proj = self.projector(fetcher)
+        loop_thread = []
+
+        async def go():
+            loop_thread.append(threading.get_ident())
+            return await proj.handle_async(fact)
+
+        self.assertEqual(asyncio.run(go())["kind"], "projected")
+        self.assertTrue(fetcher.threads)
+        self.assertNotIn(loop_thread[0], fetcher.threads)
+
+
+class HoldTests(PublishedBase):
+    def test_unmapped_slug_holds_then_projects_once_mapped(self):
+        fact = make_fact(PAGE, slug="newproj")
+        fetcher = FakeFetcher(fact, PAGE)
+        proj = self.projector(fetcher, mapping={"bloodbank": "Projects/Bloodbank"})
+        result = proj.handle(fact)
+        self.assertEqual((result["kind"], result["hold_kind"]), ("held", "unmapped"))
+        self.assertEqual(fetcher.calls, [])
+        self.assertEqual(self.tree(), [])
+        [hold] = proj.state.holds()
+        self.assertEqual(hold["kind"], "unmapped")
+        self.assertEqual(proj.state.held_slugs(), {"newproj": "unmapped"})
+        # the operator maps it; the preserved envelope re-projects through the same dispatcher
+        (self.vault / "Projects" / "NewProj").mkdir(parents=True)
+        proj.writer.mapping["newproj"] = "Projects/NewProj"
+        [again] = list(proj.reproject_iter("newproj", {"mapped_to": "Projects/NewProj"}))
+        self.assertEqual(again["kind"], "projected", again)
+        self.assertTrue((self.vault / "Projects" / "NewProj" / "2026-12-04" / "probe-page" / "index.html").exists())
+        self.assertEqual(proj.state.holds(), [])
+
+    def test_async_reprojection_of_a_published_hold(self):
+        fact = make_fact(PAGE, slug="newproj")
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        proj.handle(fact)
+        (self.vault / "Projects" / "NewProj").mkdir(parents=True)
+        proj.writer.mapping["newproj"] = "Projects/NewProj"
+        rt = pm.Runtime(proj, resolve_mode="off")
+        counts = asyncio.run(rt._reproject("newproj", {"mapped_to": "x"}))
+        self.assertEqual(counts["projected"], 1)
+        self.assertEqual(proj.state.holds(), [])
+
+    def test_missing_project_dir_holds_and_is_never_created(self):
+        fact = make_fact(PAGE)
+        fetcher = FakeFetcher(fact, PAGE)
+        proj = self.projector(fetcher, create_targets=False)
+        result = proj.handle(fact)
+        self.assertEqual((result["kind"], result["hold_kind"]), ("held", "missing-target"))
+        self.assertFalse((self.vault / "Projects").exists())
+        self.assertEqual(fetcher.calls, [])
+
+    def _assert_mismatch_hold(self, proj, fact, result):
+        self.assertEqual((result["kind"], result["hold_kind"]), ("held", "fetch-mismatch"), result)
+        self.assertEqual(self.tree(), [])  # nothing of the fact was written
+        self.assertEqual(self.rows(proj), [])
+        [hold] = proj.state.holds()
+        self.assertEqual(hold["kind"], "fetch-mismatch")
+        self.assertEqual(hold["event_id"], fact["id"])
+        self.assertIsNotNone(proj.state.hold_envelope(hold["hold_id"]))
+
+    def test_sha_mismatch_on_a_later_file_writes_nothing(self):
+        fact = make_fact(PAGE)
+        fetcher = FakeFetcher(fact, {"index.html": PAGE["index.html"], "assets/style.css": b"body{}"[::-1]})
+        proj = self.projector(fetcher)
+        self._assert_mismatch_hold(proj, fact, proj.handle(fact))
+
+    def test_length_mismatch_too_long_and_too_short(self):
+        for served in (PAGE["index.html"] + b"x", PAGE["index.html"][:-1]):
+            with self.subTest(len=len(served)):
+                self.setUp()
+                fact = make_fact(PAGE)
+                fetcher = FakeFetcher(fact, {**PAGE, "index.html": served})
+                proj = self.projector(fetcher)
+                self._assert_mismatch_hold(proj, fact, proj.handle(fact))
+
+    def test_gone_object_is_a_permanent_hold(self):
+        for code in (403, 404, 410):
+            with self.subTest(code=code):
+                self.setUp()
+                fact = make_fact(PAGE)
+                fetcher = FakeFetcher(fact, PAGE)
+                fetcher.put(fact, "assets/style.css", pm.FetchError(f"GET answered HTTP {code}", permanent=True))
+                proj = self.projector(fetcher)
+                self._assert_mismatch_hold(proj, fact, proj.handle(fact))
+
+    def test_transient_failure_errors_with_no_row_no_hold_no_write(self):
+        fact = make_fact(PAGE)
+        fetcher = FakeFetcher(fact, PAGE)
+        fetcher.put(fact, "assets/style.css", pm.FetchError("GET failed: TimeoutError", permanent=False))
+        proj = self.projector(fetcher)
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "error")
+        self.assertEqual(self.tree(), [])
+        self.assertEqual(self.rows(proj), [])
+        self.assertEqual(proj.state.holds(), [])
+
+    def test_fetch_mismatch_hold_is_retried_by_hold_retry(self):
+        fact = make_fact(PAGE)
+        fetcher = FakeFetcher(fact, {**PAGE, "index.html": b"wrong"})
+        proj = self.projector(fetcher)
+        proj.handle(fact)
+        mapping_file = self.tmp / "mapping.json"
+        mapping_file.write_text(json.dumps(self.mapping))
+        fetcher.objects.update(FakeFetcher(fact, PAGE).objects)  # the object is republished correctly
+        args = argparse.Namespace(
+            status=False, plan=False, holds=False, all=False, once=False, hold_resolve_map=None,
+            hold_retry=True, mapping=str(mapping_file), vault_root=str(self.vault),
+        )
+        env = {"ARTIFACT_VAULT_STATE_DB": str(self.tmp / "state.sqlite3")}
+        with unittest.mock.patch.dict(os.environ, env), \
+                unittest.mock.patch.object(pm, "UrllibFetcher", lambda *_a, **_k: fetcher):
+            self.assertEqual(asyncio.run(pm.amain(args)), 0)
+        self.assertTrue((self.folder / "index.html").exists())
+        with pm.ProjectorState(self.tmp / "state.sqlite3") as st:
+            self.assertEqual(st.holds(), [])
+            self.assertEqual(st.counts(), {"bloodbank": 1})
+
+    def test_malformed_fact_is_deadlettered_before_any_fetch(self):
+        fact = make_fact(PAGE)
+        fact["data"]["artifact"]["files"][0]["sha256"] = "0" * 64  # manifest no longer recomputes
+        fetcher = FakeFetcher(fact, PAGE)
+        proj = self.projector(fetcher)
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "deadletter")
+        self.assertEqual(fetcher.calls, [])
+        self.assertEqual(self.tree(), [])
+        [hold] = proj.state.holds()
+        self.assertEqual(hold["kind"], "malformed")
+
+    def test_unsafe_paths_and_names_deadletter_with_nothing_written(self):
+        cases = {
+            "dotfile": ({"index.html": b"a", ".env": b"b"}, "probe-page"),
+            "hidden dir": ({"index.html": b"a", ".git/config": b"b"}, "probe-page"),
+            "dot segment": ({"index.html": b"a", "a/./b.txt": b"b"}, "probe-page"),
+            "empty segment": ({"index.html": b"a", "a//b.txt": b"b"}, "probe-page"),
+            "underscore": ({"index.html": b"a", "_next/app.js": b"b"}, "probe-page"),
+            "unsafe name": ({"index.html": b"a"}, "weird~name"),
+        }
+        for label, (files, name) in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                fact = make_fact(files, name=name)
+                fetcher = FakeFetcher(fact, files)
+                proj = self.projector(fetcher)
+                result = proj.handle(fact)
+                self.assertEqual(result["kind"], "deadletter", result)
+                [hold] = proj.state.holds()
+                self.assertEqual(hold["kind"], "unsafe-path", hold)
+                self.assertEqual(fetcher.calls, [])
+                self.assertEqual(self.tree(), [])
+
+    def test_foreign_type_is_ignored(self):
+        proj = self.projector(FakeFetcher())
+        result = proj.handle({"id": "x", "type": "bloodbank.project.activity.recorded"})
+        self.assertEqual(result["kind"], "ignored")
+
+
+class PointerOnlyTests(PublishedBase):
+    def _deferred(self, fact):
+        fetcher = FakeFetcher()
+        proj = self.projector(fetcher)
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "deferred", result)
+        self.assertEqual(fetcher.calls, [])
+        self.assertEqual(self.tree(), [])
+        self.assertEqual(self.rows(proj), [])
+        self.assertEqual(proj.state.holds(), [])
+
+    def test_video_host_is_deferred(self):
+        self._deferred(_load("project.artifact.published.video.json"))
+
+    def test_share_host_is_deferred_even_when_unmapped(self):
+        fact = make_fact(PAGE, host="minio-share", slug="elsewhere")
+        self._deferred(fact)
+
+    def test_over_64_mib_is_deferred(self):
+        fact = make_fact({"big.bin": b"x"}, declared_bytes={"big.bin": 65 * 1024 * 1024})
+        self._deferred(fact)
+
+    def test_a_null_sha256_is_deferred(self):
+        fact = make_fact(PAGE, null_sha=("assets/style.css",))
+        self._deferred(fact)
+
+
+class TwoInputTests(PublishedBase):
+    def _created_write(self, proj, title: str, data: bytes):
+        base = proj.writer.destination(slug="bloodbank", date_folder="2026-12-04", title=title)
+        return proj.writer.write(path=base, data=data, sha=sha(data))
+
+    def test_created_file_named_like_the_folder_sends_published_to_a_sibling_folder(self):
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        outcome, path = self._created_write(proj, "probe-page", b"a created-input file")
+        self.assertEqual(outcome, "written")
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "projected", result)
+        sibling = self.folder.with_name(f"probe-page-{fact['data']['artifact']['manifest_sha256'][:8]}")
+        self.assertEqual(path.read_bytes(), b"a created-input file")  # untouched
+        self.assertEqual((sibling / "index.html").read_bytes(), PAGE["index.html"])
+        self.assertEqual((sibling / "assets" / "style.css").read_bytes(), PAGE["assets/style.css"])
+        self.assertEqual(self.rows(proj)[0]["vault_path"], str(sibling))
+        # replay (crash before the row) lands in the same sibling, no third entry
+        proj.state._db.execute("DELETE FROM projections")
+        proj.state._db.commit()
+        files = self.tree()
+        self.assertEqual(proj.handle(fact)["kind"], "projected")
+        self.assertEqual(self.tree(), files)
+
+    def test_published_folder_named_like_a_created_file_sends_the_file_to_a_sibling(self):
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        self.assertEqual(proj.handle(fact)["kind"], "projected")
+        data = b"a created-input file"
+        outcome, path = self._created_write(proj, "probe-page", data)
+        self.assertEqual(outcome, "kept-new")
+        self.assertEqual(path.name, f"probe-page-{sha(data)[:8]}")
+        self.assertEqual(path.read_bytes(), data)
+        self.assertTrue((self.folder / "index.html").exists())  # the folder is untouched
+        # the same write again is identical, not another sibling
+        self.assertEqual(self._created_write(proj, "probe-page", data)[0], "kept-new")
+        self.assertEqual(len([p for p in self.folder.parent.iterdir()]), 2)
+
+    def test_a_symlink_where_the_folder_goes_is_still_refused(self):
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        target = self.tmp / "elsewhere"
+        target.mkdir()
+        self.folder.parent.mkdir(parents=True)
+        os.symlink(target, self.folder)
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "error")
+        self.assertEqual(list(target.iterdir()), [])
+
+
+class FakeMsg:
+    def __init__(self, subject: str, envelope: dict):
+        self.subject = subject
+        self.data = json.dumps(envelope).encode()
+        self.acked = False
+        self.naked = False
+
+    async def ack(self):
+        self.acked = True
+
+    async def nak(self, delay=0):
+        self.naked = True
+
+
+class RuntimeRoutingTests(PublishedBase):
+    def _send(self, proj, subject, envelope):
+        rt = pm.Runtime(proj, resolve_mode="off")
+        msg = FakeMsg(subject, envelope)
+        asyncio.run(rt._handle(msg))
+        return msg
+
+    def test_published_message_projected_is_acked(self):
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        msg = self._send(proj, pm.PUBLISHED_SUBJECT, fact)
+        self.assertTrue(msg.acked and not msg.naked)
+        self.assertTrue((self.folder / "index.html").exists())
+
+    def test_published_message_held_deferred_and_deadlettered_are_acked(self):
+        proj = self.projector(FakeFetcher(), mapping={"bloodbank": "Projects/Bloodbank"})
+        for fact in (
+            make_fact(PAGE, slug="newproj"),  # held unmapped
+            _load("project.artifact.published.video.json"),  # deferred
+            {**make_fact(PAGE, name="other"), "id": "not-a-uuid"},  # malformed
+        ):
+            msg = self._send(proj, pm.PUBLISHED_SUBJECT, fact)
+            self.assertTrue(msg.acked and not msg.naked, fact["id"])
+
+    def test_published_message_with_a_transient_fetch_failure_is_naked(self):
+        fact = make_fact(PAGE)
+        fetcher = FakeFetcher(fact, PAGE)
+        fetcher.put(fact, "index.html", pm.FetchError("GET failed: TimeoutError", permanent=False))
+        msg = self._send(self.projector(fetcher), pm.PUBLISHED_SUBJECT, fact)
+        self.assertTrue(msg.naked and not msg.acked)
+
+    def test_a_crash_in_the_handler_is_naked(self):
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        with unittest.mock.patch.object(proj, "commit_published", side_effect=RuntimeError("boom")):
+            msg = self._send(proj, pm.PUBLISHED_SUBJECT, fact)
+        self.assertTrue(msg.naked and not msg.acked)
+
+    def test_created_message_still_goes_to_the_old_path(self):
+        proj = self.projector(FakeFetcher())
+        created = {"id": "c1", "type": pm.ARTIFACT_TYPE}
+        with unittest.mock.patch.object(proj, "_handle_created", return_value={"kind": "projected", "detail": "d"}) as h, \
+                unittest.mock.patch.object(proj, "prepare_published") as prep:
+            msg = self._send(proj, pm.PROJECTOR_SUBJECT, created)
+        h.assert_called_once_with(created)
+        prep.assert_not_called()
+        self.assertTrue(msg.acked)
+
+    def test_mismatched_subject_and_type_is_acked_as_foreign(self):
+        fact = make_fact(PAGE)
+        fetcher = FakeFetcher(fact, PAGE)
+        proj = self.projector(fetcher)
+        msg = self._send(proj, pm.PROJECTOR_SUBJECT, fact)  # published type on the created subject
+        self.assertTrue(msg.acked)
+        self.assertEqual(fetcher.calls, [])
+
+    def test_parse_inputs(self):
+        self.assertEqual(pm.parse_inputs("created,published"), ("created", "published"))
+        self.assertEqual(pm.parse_inputs(" published "), ("published",))
+        for bad in ("", "bogus", "created,bogus"):
+            with self.assertRaises(ValueError):
+                pm.parse_inputs(bad)
+
+    def test_run_pumps_every_input_and_once_waits_for_all(self):
+        proj = self.projector(FakeFetcher())
+        rt = pm.Runtime(proj, resolve_mode="off")
+        seen: list[str] = []
+
+        class Sub:
+            def __init__(self, name, msgs):
+                self.name, self.msgs = name, msgs
+
+            async def fetch(self, batch, timeout):
+                if self.msgs:
+                    out, self.msgs = self.msgs, []
+                    return out
+                await asyncio.sleep(0.01)
+                raise TimeoutError
+
+        async def handle(msg):
+            seen.append(msg)
+
+        rt._subs = {"created": Sub("c", ["c1"]), "published": Sub("p", ["p1", "p2"])}
+        rt._handle = handle  # type: ignore[assignment]
+
+        rt.once_idle_s = 0.05
+
+        async def go():
+            await rt.run(once=True)
+
+        with unittest.mock.patch.object(pm.resolver, "jev_key", return_value=None):
+            asyncio.run(go())
+        self.assertEqual(sorted(seen), ["c1", "p1", "p2"])
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):  # noqa: N802
+        if self.headers.get("Authorization") or self.headers.get("Cookie"):
+            self.send_error(400)
+            return
+        if self.path == "/ok":
+            body = b"0123456789" * 10
+        elif self.path == "/empty":
+            body = b""
+        elif self.path in ("/gone", "/forbidden", "/missing"):
+            self.send_error({"/gone": 410, "/forbidden": 403, "/missing": 404}[self.path])
+            return
+        else:
+            self.send_error(503)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class UrllibFetcherTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_reads_and_bounds_the_body(self):
+        fetcher = pm.UrllibFetcher(5)
+        self.assertEqual(len(fetcher.fetch(self.base + "/ok", 1000)), 100)
+        self.assertEqual(len(fetcher.fetch(self.base + "/ok", 11)), 11)  # declared+1 detects an overrun
+        self.assertEqual(fetcher.fetch(self.base + "/empty", 1), b"")
+
+    def test_gone_is_permanent_and_server_trouble_is_transient(self):
+        fetcher = pm.UrllibFetcher(5)
+        for path in ("/gone", "/forbidden", "/missing"):
+            with self.assertRaises(pm.FetchError) as ctx:
+                fetcher.fetch(self.base + path, 10)
+            self.assertTrue(ctx.exception.permanent, path)
+        with self.assertRaises(pm.FetchError) as ctx:
+            fetcher.fetch(self.base + "/boom", 10)
+        self.assertFalse(ctx.exception.permanent)
+
+    def test_connection_refused_is_transient_and_other_schemes_are_refused(self):
+        fetcher = pm.UrllibFetcher(2)
+        with self.assertRaises(pm.FetchError) as ctx:
+            fetcher.fetch("http://127.0.0.1:1/x", 10)
+        self.assertFalse(ctx.exception.permanent)
+        with self.assertRaises(pm.FetchError) as ctx:
+            fetcher.fetch("file:///etc/passwd", 10)
+        self.assertTrue(ctx.exception.permanent)
+
+
+if __name__ == "__main__":
+    unittest.main()

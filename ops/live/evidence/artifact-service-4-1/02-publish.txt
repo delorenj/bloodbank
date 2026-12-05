@@ -1,0 +1,21 @@
+$ publish.py /tmp/proof41 --name vault-sink-proof-4-1 --project bb
+{
+  "project": "bb",
+  "project_source": "--project",
+  "date": "2026-12-05",
+  "name": "vault-sink-proof-4-1",
+  "files": 2,
+  "entry_url": "https://s3.delo.sh/projects/bb/2026-12-05/vault-sink-proof-4-1/index.html",
+  "verified": 2,
+  "ok": true,
+  "state": "published",
+  "command_id": "7dc07c54-8407-497c-9c3d-85b1ac8431c3",
+  "idempotency_key": "da1967d2-26f6-58f5-b443-959073ec4b2a",
+  "event_ids": [
+    "da1967d2-26f6-58f5-b443-959073ec4b2a"
+  ],
+  "date_index_url": "https://s3.delo.sh/projects/bb/2026-12-05/index-<hub-token>.html",
+  "project_index_url": "https://s3.delo.sh/projects/bb/index-<hub-token>.html"
+}
+https://s3.delo.sh/projects/bb/2026-12-05/vault-sink-proof-4-1/index.html
+rc=0

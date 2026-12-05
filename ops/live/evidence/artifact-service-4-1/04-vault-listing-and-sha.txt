@@ -1,0 +1,15 @@
+$ find /home/delorenj/code/DeLoDocs/Projects/Bloodbank/2026-12-05/vault-sink-proof-4-1 -type f | sort
+./assets/style.css
+./index.html
+
+$ sha256sum (vault) vs sha256 in the published fact (Candystore-free: from the projections row + the bytes the fact names)
+f6a586fbe7ec04962f384e1c99a9ce60efb8068abe4118f3527774490b04e013  index.html
+ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78  assets/style.css
+--- anonymous https GET of the same objects:
+index.html f6a586fbe7ec04962f384e1c99a9ce60efb8068abe4118f3527774490b04e013  -
+assets/style.css ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78  -
+
+$ sqlite3 state projections row
+('da1967d2-26f6-58f5-b443-959073ec4b2a', '3f38af49-fe36-547a-9c60-74bc4f81aceb', 1, 'bb', '/home/delorenj/code/DeLoDocs/Projects/Bloodbank/2026-12-05/vault-sink-proof-4-1')
+
+$ main.py --status (projections for bb; exit 1 is the pre-existing 63 unmapped holds)

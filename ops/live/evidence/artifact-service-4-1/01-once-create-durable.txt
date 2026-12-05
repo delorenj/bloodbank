@@ -1,0 +1,4 @@
+$ ARTIFACT_VAULT_INPUTS=published ARTIFACT_VAULT_RESOLVE=off python3 services/artifact-vault-projector/main.py --once   # creates the durable (DeliverPolicy.NEW)
+2026-12-05 02:23:36,221 [artifact-vault-projector] INFO connecting nats://127.0.0.1:4222 inputs=published created=bloodbank-artifact-vault-projector@bloodbank.evt.project.artifact.created published=bloodbank-artifact-vault-published@bloodbank.evt.project.artifact.published
+2026-12-05 02:23:36,226 [artifact-vault-projector] INFO subscribed; projecting
+rc=0
