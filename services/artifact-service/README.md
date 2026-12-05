@@ -173,7 +173,8 @@ ref): `ops/live/artifact-service-staging-proof.py`, evidence `ops/live/evidence/
 A `kind: video` command is encoded by the service on the heavy lane (concurrency 1), so an agent's CPU never
 encodes again. It is **served only when `Ports.video` (a `VideoSink`) and `Ports.encoder` (a `VideoEncoder`) are
 both set** (story 3.3 adds `Ports.purger` and `Ports.video_check`; the live wiring supplies all four together);
-otherwise, and for `gallery` always (story 3.4), the reply is `rejected` `kind_not_served` with no `accepted`. A
+otherwise the reply is `rejected` `kind_not_served` with no `accepted`. `gallery` is served under exactly the
+same condition (story 3.4, "Galleries" below). A
 fact must never name a `v.delo.sh` URL whose bytes were not written there. `video.LocalVideoSink` is the
 local-directory sink for the 3.2 proof and the tests; the live unit uses the R2 sink (see "R2 publish and token
 authority (story 3.3)").
@@ -268,6 +269,61 @@ Live proof (real R2, purge, https check and ffmpeg; publishes a 2 s clip twice w
 title, expects `url_changed` and one URL, decodes the video from `https://v.delo.sh`, then removes its objects):
 `op run --env-file=ops/systemd/artifact-service/artifact-service.env.op -- ~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-r2-publish-proof.py`
 (`--keep` leaves the objects), evidence `ops/live/evidence/artifact-service-3-3/`.
+
+## Galleries (story 3.4)
+
+A `kind: gallery` command (2..26 `artifact.items`, each a staged video ref) takes the video path unchanged: same
+serving condition, token authority, heavy lane, `done.json` resume, publish order and one-fact commit. What differs
+is the build (`VideoEncoder.build_gallery`) and one rule in the publish.
+
+**One token per gallery.** Every output lives under `<token>/`; there is no per-item token, page or fact.
+
+| Key | Content | Cache |
+| --- | --- | --- |
+| `<name>` | the gallery page (`text/html; charset=utf-8`) | `max-age=60` |
+| `gallery.json` | the item manifest (`application/json`) | `max-age=60` |
+| `<name>-<L>-<sha10>.mp4` | item `i`'s encoded media, `L` = `a`, `b`, ... in `items` order | immutable |
+| `<name>-<L>-<sha10>.jpg` | its poster | immutable |
+
+`sha10` is the first ten hex digits of that file's own sha256 of the re-encoded bytes. A changed item gets a new
+key and its old key is pruned after verify and purge. An unchanged item keeps its key (and is not put again) when
+its re-encode is byte-identical, which is normally the case; otherwise it is re-put under a new key and the old
+one is pruned the same way.
+
+**Per item**, the same steps as a video: probe, `audiogram` (audio-only) or `encode` (`video.encode`, default
+`auto`), probe the result (no video stream is refused), poster at the default time. Each item works in
+`tmp/<i>/`, progress goes out between items and inside every ffmpeg run, and a deterministic media failure on any
+item is `rejected` `media_rejected` with nothing put. Items carry no captions and no burn title (the contract
+refuses them).
+
+**`gallery.json`** is canonical JSON (sorted keys, compact, UTF-8, no timestamps):
+`{"gallery", "title", "url", "items": [{"letter", "label", "notes", "video", "poster", "video_url", "poster_url",
+"sha256", "bytes", "duration", "width", "height", "source_path", "source_sha256"}]}`. `video`/`poster` are bare
+filenames, the `*_url` values absolute under the token, `sha256`/`bytes`/`duration`/`width`/`height` describe the
+encoded mp4, and `source_path` is the command's item path (never a local path). The published fact has no `items`
+field, so this file is the item manifest; its `files` are exactly the outputs (page, `gallery.json`, 2 per item).
+
+**The page** has one card per item (`<article class="card" id="a">`): the uppercase letter, label, notes when
+present, a `m:ss · W×H · N MB` line, a `preload="none"` player over the bare relative filenames, a Download link
+and a Pick button. Pick copies `Pick B: <label> (<absolute mp4 URL>)` with `navigator.clipboard` (a `textarea` plus
+`execCommand` fallback), toasts, marks the card `.picked`, and only one video plays at a time. A gallery is always
+`noindex`; `og:image` is item A's poster. Page and manifest bytes are deterministic and every label, note and URL
+is HTML-escaped.
+
+**Mutable outputs** are decided by `cache_control == PAGE_CACHE` (the page and `gallery.json`), not by name. They
+are put after all media, `gallery.json` before the page; the purge before the https check covers every mutable
+URL, page first (for a video that is still exactly the page URL); they are checked with a full-body hash while
+media is a HEAD with its length. The prune and the pruned-URL purge are the 3.3 ones, so a replaced item's old
+object goes only after verify and purge. Because the token check accepts `gallery.json` and
+`<name>(-<letter>)?-<sha10>.(mp4|jpg|vtt)` as this name's own, republishing a name as the other kind prunes the
+old kind's objects instead of answering `token_conflict`.
+
+Live proof (real R2, purge, https check, ffmpeg and headless Chromium; publishes a two-item gallery, republishes it
+with item B replaced, checks the prune, the page, `gallery.json`, that both mp4s decode and that clicking Pick B
+puts B's message on the clipboard, then removes its objects):
+`op run --env-file=ops/systemd/artifact-service/artifact-service.env.op -- ~/.local/share/mise/installs/python/3.14.4/bin/python3.14 ops/live/artifact-service-gallery-proof.py`
+(`--keep` leaves the objects; needs the `playwright` package and Chromium), evidence
+`ops/live/evidence/artifact-service-3-4/`.
 
 ## Ports
 

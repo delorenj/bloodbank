@@ -249,6 +249,7 @@ class CommandView:
     prefix: str  # storage key prefix, trailing "/" (minio-share: starts with the token)
     share_token: str | None = field(default=None, repr=False)
     video: dict | None = field(default=None, repr=False)  # artifact.video options (r2-video only)
+    items: tuple[dict, ...] | None = field(default=None, repr=False)  # artifact.items (kind gallery only)
 
     @classmethod
     def from_envelope(cls, envelope: dict) -> "CommandView":
@@ -322,6 +323,7 @@ class CommandView:
             prefix=prefix,
             share_token=token,
             video=copy.deepcopy(artifact["video"]) if host == VIDEO_HOST else None,
+            items=tuple(copy.deepcopy(artifact["items"])) if artifact["kind"] == "gallery" else None,
         )
 
     @property

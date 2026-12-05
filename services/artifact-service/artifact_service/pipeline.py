@@ -35,7 +35,16 @@ from .contract import (
     Recovered,
 )
 from .ledger import Ledger
-from .video import Encoded, MediaRejected, NoSpace, VideoEncoder, Workspace, hash_file
+from .video import (
+    GALLERY_MANIFEST,
+    PAGE_CACHE,
+    Encoded,
+    MediaRejected,
+    NoSpace,
+    VideoEncoder,
+    Workspace,
+    hash_file,
+)
 
 __all__ = [
     "MAX_DELIVER",
@@ -237,7 +246,7 @@ class Ports:
     hubs: Hubs | None = None
     staging: Staging | None = None
     clock: Callable[[], datetime] = _utcnow
-    # Kind ``video`` is served only when BOTH are set (story 3.2); gallery never is (story 3.4).
+    # Kinds ``video`` and ``gallery`` are served only when BOTH are set (stories 3.2, 3.4).
     video: VideoSink | None = None
     encoder: VideoEncoder | None = None
     # Optional (story 3.3): without a purger nothing is evicted and the prune is not gated on it;
@@ -412,11 +421,15 @@ class Pipeline:
         return outcome
 
     def _serves(self, view: CommandView) -> bool:
-        """Is this command's kind served by this process? video only with a sink and an encoder
-        (so a fact never names a v.delo.sh URL whose bytes were not written); gallery is story 3.4."""
+        """Is this command's kind served by this process? video and gallery only with a sink and an
+        encoder (so a fact never names a v.delo.sh URL whose bytes were not written)."""
         if view.host != VIDEO_HOST:
             return True
-        return view.kind == "video" and self.ports.video is not None and self.ports.encoder is not None
+        return (
+            view.kind in ("video", "gallery")
+            and self.ports.video is not None
+            and self.ports.encoder is not None
+        )
 
     def _dispatch(self, delivery: Delivery, envelope: dict, rec: Recovered, box: "_RunBox") -> Outcome:
         view: CommandView | None = None
@@ -622,7 +635,7 @@ class Pipeline:
                 self._check_token(delivery, view)
             except Refusal:
                 # Refused before anything was written: the name must not stay tied to a token whose
-                # prefix holds another video (it would be refused on every later publish).
+                # prefix holds another video or gallery (it would be refused on every later publish).
                 self.ledger.release_video_token(view.name, view.command_id)
                 raise
             encoded = ws.finished()  # a finished encode is reused: no second ffmpeg run
@@ -720,16 +733,19 @@ class Pipeline:
         return fact_id
 
     def _check_token(self, delivery: Delivery, view: CommandView) -> None:
-        """One token is one video: another name's page under this prefix would be deleted by the
-        prune, so refuse before anything is written."""
+        """One token is one video or one gallery: another name's page under this prefix would be deleted
+        by the prune, so refuse before anything is written. A video's objects and a gallery's of the
+        same name are both this name's, so republishing as the other kind prunes instead of conflicting."""
         delivery.progress()
         with _heartbeat(delivery):
             held = self.ports.video.list_keys(view.prefix)  # type: ignore[union-attr]
         for key in held:
             rest = key[len(view.prefix):] if key.startswith(view.prefix) else ""
-            if rest != view.name and not re.fullmatch(re.escape(view.name) + r"-[0-9a-f]{10}\.(mp4|jpg|vtt)", rest):
+            if rest not in (view.name, GALLERY_MANIFEST) and not re.fullmatch(
+                re.escape(view.name) + r"(-[a-z])?-[0-9a-f]{10}\.(mp4|jpg|vtt)", rest
+            ):
                 raise Refusal(
-                    "token_conflict", "this token already holds another video; use its name, or a new token"
+                    "token_conflict", "this token already holds another video or gallery; use its name, or a new token"
                 )
 
     def _encode(self, delivery: Delivery, view: CommandView, ws: Workspace) -> Encoded:
@@ -747,7 +763,8 @@ class Pipeline:
         if refusal is not None:
             raise refusal
         delivery.progress()
-        return encoder.build(view, ws, _safe_tick(delivery), self.video_base)  # type: ignore[union-attr]
+        build = encoder.build_gallery if view.kind == "gallery" else encoder.build  # type: ignore[union-attr]
+        return build(view, ws, _safe_tick(delivery), self.video_base)
 
     def _materialize_video(self, delivery: Delivery, view: CommandView, ws: Workspace) -> list[Material]:
         """Stream every staged ref to its file under ``ws.src`` and re-hash the file (sha256 and
@@ -780,14 +797,19 @@ class Pipeline:
         return contract.video_object_url(self.video_base, key)
 
     def _video_publish(self, delivery: Delivery, view: CommandView, encoded: Encoded) -> None:
-        """Media first, the page last (a key the sink already holds with the same sha256 is not put
-        again, so a redelivery after a partial upload uploads nothing twice), then verify every
-        object from the sink's stored sha256, purge the page, check it over https, prune the rest of
-        the token (only after the page purge: no cached page may point at deleted media) and purge
-        what was pruned. Puts, verify, purge, check and prune run under the heartbeat."""
+        """Immutable media first, then the other mutable outputs (a gallery's ``gallery.json``), the
+        page last (a key the sink already holds with the same sha256 is not put again, so a
+        redelivery after a partial upload uploads nothing twice), then verify every object from the
+        sink's stored sha256, purge every mutable output (the page first), check them over https,
+        prune the rest of the token (only after the purge: no cached page may point at deleted media)
+        and purge what was pruned. Puts, verify, purge, check and prune run under the heartbeat.
+        Mutable is decided by ``cache_control``, not by name."""
         ports = self.ports
         sink = ports.video
-        ordered = sorted(encoded.outputs, key=lambda o: o.path == view.name)  # stable: the page is last
+        # stable: immutable media, then the other mutable outputs, the page last
+        ordered = sorted(encoded.outputs, key=lambda o: (o.cache_control == PAGE_CACHE, o.path == view.name))
+        # re-sorted: ``ordered`` puts the page LAST (the put order), but the purge and checks list it FIRST
+        mutable = [o for o in sorted(ordered, key=lambda o: o.path != view.name) if o.cache_control == PAGE_CACHE]
         for output in ordered:
             key = view.prefix + output.path
             delivery.progress()
@@ -809,7 +831,7 @@ class Pipeline:
             delivery.progress()
             with _heartbeat(delivery):
                 try:
-                    ports.purger.purge([self._video_url(view.prefix + view.name)])
+                    ports.purger.purge([self._video_url(view.prefix + o.path) for o in mutable])
                 except Exception as exc:  # best effort: the 60 s page cache expires on its own
                     page_purged = False
                     log.warning("page cache purge failed for %s (%s)", view.command_id, type(exc).__name__)
@@ -821,7 +843,7 @@ class Pipeline:
                         self._video_url(view.prefix + output.path),
                         output.sha256,
                         output.bytes,
-                        output.path == view.name,
+                        output.cache_control == PAGE_CACHE,
                     )
         if not page_purged:
             return  # the old media stays until the next publish of the name

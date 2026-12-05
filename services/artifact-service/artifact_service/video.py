@@ -50,8 +50,10 @@ __all__ = [
     "ToolNotFound",
     "VideoEncoder",
     "Workspace",
+    "GALLERY_MANIFEST",
     "hash_file",
     "needs_encode",
+    "render_gallery",
     "render_page",
 ]
 
@@ -81,6 +83,7 @@ TICK_S = 10.0  # a running subprocess reports progress at least this often
 RESERVE_BYTES = 1 << 30
 FINISHED_TTL_S = 24 * 3600  # recover() drops a finished encode nobody picked up after this long
 DONE = "done.json"
+GALLERY_MANIFEST = "gallery.json"  # the item manifest a gallery publishes beside its page (story 3.4)
 MESSAGE_LIMIT = 300
 
 MACHINE_FAULTS = (  # this build or host, not the media
@@ -688,6 +691,163 @@ def render_page(
     ).encode("utf-8")
 
 
+GALLERY = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<meta name="description" content="{desc}">
+<meta name="robots" content="noindex">
+<link rel="canonical" href="{url}">
+<link rel="icon" href="data:,">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{url}">
+<meta property="og:title" content="{title}">
+<meta property="og:description" content="{desc}">
+<meta property="og:image" content="{poster}">
+<meta property="og:image:secure_url" content="{poster}">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="{pw}">
+<meta property="og:image:height" content="{ph}">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root{{--bg:#f4f3ef;--card:#fffefb;--fg:#1b1a18;--mute:#6a675f;--line:#e2dfd7;--stage:#0d0d0c;
+  --accent:#c2410c;--accent-fg:#fff;color-scheme:light}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#121110;--card:#1a1917;--fg:#ecebe6;--mute:#9a968d;
+  --line:#2c2a26;--stage:#000;--accent:#fb923c;--accent-fg:#1a1205;color-scheme:dark}}}}
+*{{box-sizing:border-box}}
+html,body{{margin:0;background:var(--bg);color:var(--fg)}}
+body{{font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}}
+main{{max-width:1240px;margin:0 auto;padding:28px 16px 64px}}
+header h1{{font-size:clamp(20px,2.6vw,26px);line-height:1.2;margin:0 0 6px;text-wrap:balance}}
+header p{{margin:0 0 24px;color:var(--mute);max-width:72ch;text-wrap:pretty}}
+.grid{{display:grid;gap:20px;grid-template-columns:repeat(auto-fill,minmax(min(100%,520px),1fr))}}
+.card{{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  display:flex;flex-direction:column}}
+.card.picked{{outline:2px solid var(--accent);outline-offset:-1px}}
+.stage{{background:var(--stage);aspect-ratio:var(--ar)}}
+video{{display:block;width:100%;height:100%;object-fit:contain;background:var(--stage)}}
+.body{{padding:14px 16px 16px;display:flex;flex-direction:column;gap:6px;flex:1}}
+.head{{display:flex;align-items:baseline;gap:10px}}
+.letter{{flex:none;font:600 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--fg);color:var(--bg);
+  border-radius:6px;padding:5px 7px}}
+h2{{font-size:16px;line-height:1.3;margin:0}}
+.notes{{margin:0;color:var(--mute);font-size:14px;text-wrap:pretty}}
+.meta{{color:var(--mute);font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}}
+.actions{{display:flex;gap:8px;margin-top:auto;padding-top:8px;flex-wrap:wrap}}
+button,a.btn{{font:inherit;font-size:14px;border-radius:8px;padding:8px 14px;cursor:pointer;text-decoration:none;
+  border:1px solid var(--line);background:transparent;color:var(--fg);min-height:40px;display:inline-flex;align-items:center}}
+button.pick{{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:600}}
+button:focus-visible,a.btn:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}
+#toast{{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--fg);color:var(--bg);
+  padding:10px 16px;border-radius:10px;font-size:14px;max-width:calc(100% - 32px);opacity:0;transition:opacity .2s;
+  pointer-events:none}}
+#toast.on{{opacity:1}}
+textarea{{position:fixed;left:-9999px}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>{title}</h1>{desc_p}</header>
+<div class="grid">
+{cards}
+</div>
+</main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+const toast = (msg) => {{ const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("on");
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 2600); }};
+async function copy(text) {{
+  try {{ await navigator.clipboard.writeText(text); return true; }} catch (e) {{
+    const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+    let ok = false; try {{ ok = document.execCommand("copy"); }} catch (e2) {{}} ta.remove(); return ok; }}
+}}
+document.querySelectorAll("button.pick").forEach((b) => b.addEventListener("click", async () => {{
+  document.querySelectorAll(".card").forEach((c) => c.classList.remove("picked"));
+  b.closest(".card").classList.add("picked");
+  const ok = await copy(b.dataset.msg);
+  toast(ok ? "Copied: paste it back to the agent" : b.dataset.msg);
+}}));
+document.querySelectorAll("video").forEach((v) => v.addEventListener("play", () =>
+  document.querySelectorAll("video").forEach((o) => {{ if (o !== v) o.pause(); }})));
+</script>
+</body>
+</html>
+"""
+
+
+def _duration_text(seconds: float) -> str:
+    minutes, rest = divmod(int(round(seconds)), 60)
+    return f"{minutes}:{rest:02d}"
+
+
+def render_gallery(*, url: str, title: str, desc: str, items: Sequence[dict]) -> bytes:
+    """The gallery page. ``items`` are the manifest rows plus ``id`` (the card's anchor) and
+    ``poster_size``. The player's ``src``/``poster``/Download are the bare relative filenames (same
+    bytes play from v.delo.sh, a local proof server or any static host), while the ``og:`` tags and
+    each Pick message carry absolute URLs. No clock is read: the same inputs give the same bytes."""
+    e = html.escape
+    cards = []
+    for it in items:
+        w, h = it["width"], it["height"]
+        msg = f"Pick {it['letter']}: {it['label']} ({it['video_url']})"
+        notes = f'\n<p class="notes">{e(it["notes"])}</p>' if it.get("notes") else ""
+        meta = f"{_duration_text(it['duration'])} \u00b7 {w}\u00d7{h} \u00b7 {it['bytes'] / 1e6:.1f} MB"
+        cards.append(
+            f'<article class="card" id="{e(it["id"])}" style="--ar:{w}/{h}">'
+            f'<div class="stage"><video controls playsinline preload="none" poster="{e(_quote(it["poster"]))}">'
+            f'<source src="{e(_quote(it["video"]))}" type="video/mp4"></video></div>'
+            f'<div class="body"><div class="head"><span class="letter">{e(it["letter"])}</span>'
+            f'<h2>{e(it["label"])}</h2></div>{notes}<div class="meta">{e(meta)}</div>'
+            f'<div class="actions"><button class="pick" type="button" data-msg="{e(msg)}">Pick {e(it["letter"])}</button>'
+            f'<a class="btn" href="{e(_quote(it["video"]))}" download>Download</a></div></div></article>'
+        )
+    first = items[0]
+    return GALLERY.format(
+        url=e(url),
+        title=e(title),
+        desc=e(desc or f"{len(items)} versions to choose from"),
+        desc_p=f"\n<p>{e(desc)}</p>" if desc
+        else f"\n<p>{len(items)} versions. Play them, then press Pick to copy your choice.</p>",
+        poster=e(first["poster_url"]),
+        pw=first["poster_size"][0],
+        ph=first["poster_size"][1],
+        cards="\n".join(cards),
+    ).encode("utf-8")
+
+
+@dataclass(frozen=True)
+class _Clip:
+    """One encoded source: the staged mp4 and poster still in scratch, the probe of the result, how it was made."""
+
+    staged: Path
+    poster: Path
+    final: dict
+    details: dict
+    poster_size: tuple[int, int]
+
+
+def _adopt(ws: Workspace, outputs: list[Output], tmp: Path, prefix: str, ext: str, media_type: str) -> Output:
+    """Move a scratch file into ``out/`` under its content-hashed name ``<prefix><sha10>.<ext>``."""
+    digest, size = hash_file(tmp)
+    filename = f"{prefix}{digest[:10]}.{ext}"
+    os.replace(tmp, ws.out / filename)
+    output = Output(filename, digest, size, media_type, media_type, IMMUTABLE)
+    outputs.append(output)
+    return output
+
+
+def _write_file(ws: Workspace, path: str, data: bytes, media_type: str, content_type: str) -> Output:
+    """A mutable output (``PAGE_CACHE``): written verbatim to ``out/<path>``."""
+    (ws.out / path).write_bytes(data)
+    return Output(path, hashlib.sha256(data).hexdigest(), len(data), media_type, content_type, PAGE_CACHE)
+
+
+def _write_page(ws: Workspace, name: str, page: bytes) -> Output:
+    return _write_file(ws, name, page, "text/html", "text/html; charset=utf-8")
+
+
 # --------------------------------------------------------------------------- encoder
 
 
@@ -757,6 +917,37 @@ class VideoEncoder:
 
     # -- build
 
+    def _encode_source(
+        self,
+        job: "_Job",
+        src: Path,
+        tmp: Path,
+        *,
+        encode: str,
+        title: str,
+        given: Path | None,
+        poster_at: float | None,
+    ) -> "_Clip":
+        """One source through the per-clip steps both kinds share: probe, ``audiogram`` for audio-only
+        or ``encode``, probe the result (a file with no video stream is refused), then the poster at
+        the default time and its size. Scratch files are ``<tmp>/video.mp4`` and ``<tmp>/poster.jpg``."""
+        info = job.probe(src)
+        staged = tmp / "video.mp4"
+        if info.get("audio_only"):
+            # The poster image is the audiogram's backdrop; the thumbnail is then a frame of the
+            # finished audiogram (waveform and title included), not the bare image.
+            details = job.audiogram(src, staged, info, title, given)
+            given = None
+            poster_at = poster_at if poster_at is not None else info["duration"] * 0.4
+        else:
+            details = job.encode(src, staged, info, encode)
+        final = job.probe(staged)
+        if final.get("audio_only"):
+            raise MediaRejected("media_rejected", "the encoded file has no video stream")
+        poster_tmp = tmp / "poster.jpg"
+        job.make_poster(staged, poster_tmp, poster_at, final["duration"], given)
+        return _Clip(staged, poster_tmp, final, details, job.image_size(poster_tmp))
+
     def build(
         self,
         view: CommandView,
@@ -773,37 +964,24 @@ class VideoEncoder:
         src = paths[view.entry]
         poster_opt = opts.get("poster") or {}
         given = by_ref.get(poster_opt.get("ref"))
-        poster_at = poster_opt.get("at_seconds")
         captions_src = by_ref.get((opts.get("captions") or {}).get("ref"))
         title = view.title or view.name
         name = view.name
 
-        info = job.probe(src)
-        staged = ws.tmp / "video.mp4"
-        if info.get("audio_only"):
-            # The poster image is the audiogram's backdrop; the thumbnail is then a frame of the
-            # finished audiogram (waveform and title included), not the bare image.
-            details = job.audiogram(src, staged, info, title if opts.get("burn_title") else "", given)
-            given = None
-            poster_at = poster_at if poster_at is not None else info["duration"] * 0.4
-        else:
-            details = job.encode(src, staged, info, opts.get("encode", "auto"))
-        final = job.probe(staged)
-        if final.get("audio_only"):
-            raise MediaRejected("media_rejected", "the encoded file has no video stream")
-        poster_tmp = ws.tmp / "poster.jpg"
-        job.make_poster(staged, poster_tmp, poster_at, final["duration"], given)
-        pw, ph = job.image_size(poster_tmp)
+        clip = self._encode_source(
+            job, src, ws.tmp,
+            encode=opts.get("encode", "auto"),
+            title=title if opts.get("burn_title") else "",
+            given=given,
+            poster_at=poster_opt.get("at_seconds"),
+        )
+        staged, poster_tmp, final, details = clip.staged, clip.poster, clip.final, clip.details
+        pw, ph = clip.poster_size
 
         outputs: list[Output] = []
 
         def adopt(tmp: Path, ext: str, media_type: str) -> Output:
-            digest, size = hash_file(tmp)
-            filename = f"{name}-{digest[:10]}.{ext}"
-            os.replace(tmp, ws.out / filename)
-            output = Output(filename, digest, size, media_type, media_type, IMMUTABLE)
-            outputs.append(output)
-            return output
+            return _adopt(ws, outputs, tmp, f"{name}-", ext, media_type)
 
         mp4 = adopt(staged, "mp4", "video/mp4")
         jpg = adopt(poster_tmp, "jpg", "image/jpeg")
@@ -827,18 +1005,7 @@ class VideoEncoder:
             ph=ph,
             indexable=bool(opts.get("indexable", False)),
         )
-        page_file = ws.out / name
-        page_file.write_bytes(page)
-        outputs.append(
-            Output(
-                name,
-                hashlib.sha256(page).hexdigest(),
-                len(page),
-                "text/html",
-                "text/html; charset=utf-8",
-                PAGE_CACHE,
-            )
-        )
+        outputs.append(_write_page(ws, name, page))
         details = {
             **details,
             "width": final["width"],
@@ -847,6 +1014,83 @@ class VideoEncoder:
             "bytes": mp4.bytes,
         }
         return ws.write_done(outputs, details)
+
+    def build_gallery(
+        self,
+        view: CommandView,
+        ws: Workspace,
+        tick: Callable[[], None],
+        video_base: str = DEFAULT_VIDEO_BASE,
+    ) -> Encoded:
+        """Every item of a ``kind: gallery`` command through the per-clip steps, then ONE page and a
+        ``gallery.json`` item manifest, all under the command's one token. Each item works in
+        ``tmp/<i>/`` and is stored as ``<name>-<letter>-<sha10>.mp4`` / ``.jpg``. Raises
+        ``MediaRejected`` / ``MediaTransient``."""
+        job = _Job(self, ws, tick)
+        opts = view.video or {}
+        specs = {spec.path: (i, spec) for i, spec in enumerate(view.files)}
+        name = view.name
+        base = f"{video_base.rstrip('/')}/{view.prefix}"
+        url = contract.entry_url(contract.DEFAULT_PUBLIC_BASE, view, video_base) or ""
+        title = view.title or name
+        outputs: list[Output] = []
+        cards: list[dict] = []
+        details_items: list[dict] = []
+
+        for index, item in enumerate(view.items or ()):
+            tick()
+            letter = chr(ord("a") + index)
+            at, spec = specs[item["path"]]
+            scratch = ws.tmp / str(index)
+            scratch.mkdir(parents=True, exist_ok=True)
+            try:
+                clip = self._encode_source(
+                    job, ws.source_path(at, spec.path), scratch,
+                    encode=opts.get("encode", "auto"), title="", given=None, poster_at=None,
+                )
+            except MediaRejected as media:  # say which take was refused (the message is already path-free)
+                raise MediaRejected(media.code, f"item {letter.upper()}: {media.message}"[:MESSAGE_LIMIT]) from None
+            prefix = f"{name}-{letter}-"
+            mp4 = _adopt(ws, outputs, clip.staged, prefix, "mp4", "video/mp4")
+            jpg = _adopt(ws, outputs, clip.poster, prefix, "jpg", "image/jpeg")
+            pw, ph = clip.poster_size
+            cards.append(
+                {
+                    "letter": letter.upper(),
+                    "id": letter,
+                    "label": item["label"],
+                    "notes": item.get("notes") or "",
+                    "video": mp4.path,
+                    "poster": jpg.path,
+                    "video_url": base + _quote(mp4.path),
+                    "poster_url": base + _quote(jpg.path),
+                    "sha256": mp4.sha256,
+                    "bytes": mp4.bytes,
+                    "duration": clip.final["duration"],
+                    "width": clip.final["width"],
+                    "height": clip.final["height"],
+                    "source_path": spec.path,
+                    "source_sha256": spec.sha256,
+                    "poster_size": (pw, ph),
+                }
+            )
+            details_items.append({"letter": letter.upper(), **clip.details})
+
+        desc = (opts.get("description") or "").strip()
+        manifest = {
+            "gallery": name,
+            "title": title,
+            "url": url,
+            "items": [
+                {k: v for k, v in card.items() if k not in ("id", "poster_size")} for card in cards
+            ],
+        }
+        manifest_bytes = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        outputs.append(_write_file(ws, GALLERY_MANIFEST, manifest_bytes, "application/json", "application/json"))
+        outputs.append(
+            _write_page(ws, name, render_gallery(url=url, title=title, desc=desc, items=cards))
+        )
+        return ws.write_done(outputs, {"mode": "gallery", "items": details_items})
 
 
 # --------------------------------------------------------------------------- local sink

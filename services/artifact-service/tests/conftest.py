@@ -425,6 +425,10 @@ class FakeRunner:
         self.output_probe = probe_json(vcodec="h264", pix_fmt="yuv420p", width=1920, height=1080, size=9_000_000)
         self.overrides: list = []
         self.crash_encode = False  # leave a partial output and die (a BaseException) once
+        # Output bytes normally hash the whole argv (paths included, so every workspace differs).
+        # content_keyed hashes each input FILE by its bytes instead: the same source encodes to the
+        # same bytes in any workspace, like real ffmpeg does (a republish re-uses unchanged media).
+        self.content_keyed = False
 
     @staticmethod
     def tool(argv):
@@ -452,14 +456,17 @@ class FakeRunner:
         if "-filters" in argv_t:
             return RunResult(0, " T.. zscale V->V Apply resizing\n", "")
         dst = Path(argv_t[-1])
+        keyed = argv_t[:-1]
+        if self.content_keyed:
+            keyed = [hashlib.sha256(Path(a).read_bytes()).hexdigest() if Path(a).is_file() else a for a in keyed]
         if dst.name == "video.mp4":
             if self.crash_encode and "libx264" in argv_t:
                 self.crash_encode = False
                 dst.write_bytes(b"partial")
                 raise Crash("encode")
-            dst.write_bytes(b"FAKE-MP4:" + hashlib.sha256(" ".join(argv_t[:-1]).encode()).digest())
+            dst.write_bytes(b"FAKE-MP4:" + hashlib.sha256(" ".join(keyed).encode()).digest())
         elif dst.suffix == ".jpg":
-            dst.write_bytes(b"FAKE-JPG:" + " ".join(argv_t[:-1]).encode())
+            dst.write_bytes(b"FAKE-JPG:" + " ".join(keyed).encode())
         elif dst.suffix == ".vtt":
             dst.write_bytes(b"WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n")
         return RunResult(0, "", "")
@@ -618,6 +625,63 @@ def make_video_command(
     art["video"] = video
     art["files"] = entries
     art["entry"] = source_name
+    art["manifest_sha256"] = project_artifact_manifest_sha256(entries)
+    data["origin"]["requested_at"] = requested_at
+    env["idempotency_key"] = project_artifact_create_idempotency_key(data)
+    return env
+
+
+GALLERY_TOKEN = "5d1e0b97c4a3f862"
+GALLERY_SOURCES = [b"RAW-TAKE-A\x00" * 64, b"RAW-TAKE-B\x00" * 64]
+
+
+def make_gallery_command(
+    rig=None,
+    *,
+    sources: list[bytes] | None = None,
+    labels: list[str] | None = None,
+    notes: list[str | None] | None = None,
+    name: str = "contract-probe-gallery",
+    token: str = GALLERY_TOKEN,
+    command_id: str | None = None,
+    requested_at: str = "2026-12-05T16:10:00Z",
+    title: str = "Contract probe: gallery",
+    description: str | None = None,
+    encode: str = "auto",
+    slug: str = "bloodbank",
+) -> dict:
+    """A valid ``kind: gallery`` command (each item a staged ref), re-derived from the story 3.1
+    fixture: item ``i`` is the file ``take-<letter>.mp4``. With ``rig`` the blobs are staged."""
+    env = copy.deepcopy(json.loads((FIXTURES / "project.artifact.create.command.gallery.json").read_text()))
+    cid = command_id or str(uuid.uuid4())
+    env["id"] = env["command_id"] = env["correlationid"] = cid
+    env["ordering_key"] = f"project:{slug}"
+    data = env["data"]
+    data["project"] = {"slug": slug, "name": slug}
+    sources = list(sources if sources is not None else GALLERY_SOURCES)
+    labels = list(labels if labels is not None else [f"Take {chr(65 + i)}" for i in range(len(sources))])
+    notes = list(notes if notes is not None else [None] * len(sources))
+    art = data["artifact"]
+    art["name"] = name
+    entries, items = [], []
+    for i, raw in enumerate(sources):
+        path = f"take-{chr(97 + i)}.mp4"
+        sha = hashlib.sha256(raw).hexdigest()
+        entries.append({"path": path, "sha256": sha, "bytes": len(raw), "media_type": "video/mp4",
+                        "ref": f"sha256:{sha}"})
+        item = {"path": path, "label": labels[i]}
+        if notes[i]:
+            item["notes"] = notes[i]
+        items.append(item)
+        if rig is not None:
+            rig.staging.add(raw)
+    video = {"title": title, "indexable": False, "encode": encode, "token": token, "token_source": "explicit"}
+    if description is not None:
+        video["description"] = description
+    art["video"] = video
+    art["files"] = entries
+    art["items"] = items
+    art["entry"] = entries[0]["path"]
     art["manifest_sha256"] = project_artifact_manifest_sha256(entries)
     data["origin"]["requested_at"] = requested_at
     env["idempotency_key"] = project_artifact_create_idempotency_key(data)

@@ -1,0 +1,197 @@
+{
+  "story": "3.4",
+  "when": "2026-12-05T05:35:33+00:00",
+  "name": "artifact-service-3-4-proof",
+  "base": "https://v.delo.sh",
+  "token": "49660b2b08bc41f2",
+  "publishes": [
+    {
+      "command_id": "43ca3df8-a1a5-4474-8715-3b5103ec1e06",
+      "outcome": "published",
+      "states": [
+        "accepted",
+        "published"
+      ],
+      "acked": 1,
+      "naks": 0
+    },
+    {
+      "command_id": "b153153e-beae-435e-93f2-9e201fad3cb1",
+      "outcome": "published",
+      "states": [
+        "accepted",
+        "published"
+      ],
+      "acked": 1,
+      "naks": 0
+    }
+  ],
+  "entry_urls": [
+    "https://v.delo.sh/49660b2b08bc41f2/artifact-service-3-4-proof",
+    "https://v.delo.sh/49660b2b08bc41f2/artifact-service-3-4-proof"
+  ],
+  "keys_after_publish": [
+    [
+      "artifact-service-3-4-proof",
+      "artifact-service-3-4-proof-a-238acfd492.jpg",
+      "artifact-service-3-4-proof-a-412a2b6ffe.mp4",
+      "artifact-service-3-4-proof-b-1e8f09c690.mp4",
+      "artifact-service-3-4-proof-b-8cedf39a22.jpg",
+      "gallery.json"
+    ],
+    [
+      "artifact-service-3-4-proof",
+      "artifact-service-3-4-proof-a-238acfd492.jpg",
+      "artifact-service-3-4-proof-a-412a2b6ffe.mp4",
+      "artifact-service-3-4-proof-b-159bef5556.mp4",
+      "artifact-service-3-4-proof-b-5c33781aec.jpg",
+      "gallery.json"
+    ]
+  ],
+  "outputs": [
+    {
+      "path": "artifact-service-3-4-proof",
+      "sha256": "d5f54b123ef02bf13f6bfd46dcc4fc6f7ce79381d8e60f4d61ef39bc3ef1ce6e",
+      "bytes": 6305,
+      "media_type": "text/html"
+    },
+    {
+      "path": "artifact-service-3-4-proof-a-238acfd492.jpg",
+      "sha256": "238acfd492c057583917fbb9994e67e2c0f75207748eadbfb904a1a5250b7829",
+      "bytes": 11275,
+      "media_type": "image/jpeg"
+    },
+    {
+      "path": "artifact-service-3-4-proof-a-412a2b6ffe.mp4",
+      "sha256": "412a2b6ffeb03883c222d43950a176e4bee4797540487eac71d28d3ac6190296",
+      "bytes": 61566,
+      "media_type": "video/mp4"
+    },
+    {
+      "path": "artifact-service-3-4-proof-b-159bef5556.mp4",
+      "sha256": "159bef5556e4da14d6d084a35bc7b93cc9626f3145ce1512db2ab97c7eb5183c",
+      "bytes": 45438,
+      "media_type": "video/mp4"
+    },
+    {
+      "path": "artifact-service-3-4-proof-b-5c33781aec.jpg",
+      "sha256": "5c33781aec334a33cf0c9394ede409f35c1f885088432cdea9bef50ec5254ecb",
+      "bytes": 4491,
+      "media_type": "image/jpeg"
+    },
+    {
+      "path": "gallery.json",
+      "sha256": "8fb68a17e1b711de528709b0b0de7a24f5307ad749ae6ede7b526dabe7183740",
+      "bytes": 1329,
+      "media_type": "application/json"
+    }
+  ],
+  "pick": {
+    "expected": "Pick B: Take B (https://v.delo.sh/49660b2b08bc41f2/artifact-service-3-4-proof-b-159bef5556.mp4)",
+    "clipboard": "Pick B: Take B (https://v.delo.sh/49660b2b08bc41f2/artifact-service-3-4-proof-b-159bef5556.mp4)",
+    "picked": true
+  },
+  "left_in_place": false,
+  "checks": [
+    {
+      "check": "publish 1: accepted then published",
+      "ok": true,
+      "detail": "['accepted', 'published']"
+    },
+    {
+      "check": "publish 1: delivery acked, never naked",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "publish 2: accepted then published",
+      "ok": true,
+      "detail": "['accepted', 'published']"
+    },
+    {
+      "check": "publish 2: delivery acked, never naked",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "both publishes land at <base>/<token>/<name>",
+      "ok": true,
+      "detail": "https://v.delo.sh/49660b2b08bc41f2/artifact-service-3-4-proof"
+    },
+    {
+      "check": "neither publish reports url_changed",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "two facts, both of kind gallery on r2-video",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "each fact lists the page, gallery.json and 2 objects per item",
+      "ok": true,
+      "detail": "6/6 files"
+    },
+    {
+      "check": "R2 keys under the token equal the second fact's files",
+      "ok": true,
+      "detail": "6 keys"
+    },
+    {
+      "check": "A's media key is unchanged by the republish",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "the old B keys are gone and new B keys are there",
+      "ok": true,
+      "detail": "2 old, 2 new"
+    },
+    {
+      "check": "every output sha matches its R2 metadata",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "public page is text/html with 2 cards",
+      "ok": true,
+      "detail": "200 text/html; charset=utf-8 cards=2"
+    },
+    {
+      "check": "public page is noindex",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "gallery.json parses with 2 items in order",
+      "ok": true,
+      "detail": "200 application/json"
+    },
+    {
+      "check": "gallery.json names the republished B",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "item A mp4 decodes end to end",
+      "ok": true,
+      "detail": "200 video/mp4 streams=['h264', 'aac']"
+    },
+    {
+      "check": "item B mp4 decodes end to end",
+      "ok": true,
+      "detail": "200 video/mp4 streams=['h264', 'aac']"
+    },
+    {
+      "check": "Pick B copies its message and marks card B picked",
+      "ok": true,
+      "detail": "picked=True"
+    },
+    {
+      "check": "cleanup removed every proof object",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

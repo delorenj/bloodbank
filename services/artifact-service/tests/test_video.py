@@ -663,17 +663,15 @@ def test_republishing_the_same_name_under_its_token_is_not_a_conflict(v):
     assert outcome.state == "published" and len(v.bus.facts_by_id) == 2
 
 
-def test_video_without_video_ports_and_gallery_are_kind_not_served_with_no_accepted(rig):
-    plain = rig()  # no video ports
-    served = rig(video=True)
+def test_video_and_gallery_without_video_ports_are_kind_not_served_with_no_accepted(rig):
+    plain = rig()  # no video ports (a gallery is served exactly where a video is: story 3.4)
     gallery = json.loads((FIXTURES / "project.artifact.create.command.gallery.json").read_text())
     video = json.loads((FIXTURES / "project.artifact.create.command.video.json").read_text())
-    for r, env in ((plain, video), (plain, gallery), (served, gallery)):
+    for r, env in ((plain, video), (plain, gallery)):
         outcome, delivery = r.deliver(env)
         assert (outcome.state, outcome.code) == ("rejected", "kind_not_served"), env["data"]["artifact"]["kind"]
         assert "accepted" not in r.states() and set(r.states()) == {"rejected"} and delivery.acked == 1
         assert not r.store.objects and r.ledger.pending_outbox() == []
-    assert served.runner.calls == [] and not served.vsink.objects
 
 
 def test_only_one_of_the_two_video_ports_is_not_enough(rig):

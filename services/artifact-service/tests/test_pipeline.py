@@ -787,9 +787,9 @@ def test_a_lone_surrogate_share_token_never_escapes_handle(r):
 
 @pytest.mark.parametrize("fixture_name,kind", [("command.video", "video"), ("command.gallery", "gallery")])
 def test_a_valid_video_command_is_rejected_kind_not_served_and_stores_nothing(r, fixture_name, kind):
-    """Story 3.1 makes video/gallery valid; story 3.2 serves kind video only where a video sink AND an
-    encoder are wired (tests/test_video.py), and gallery never (story 3.4). This rig has neither port,
-    like the live runtime until story 3.3: the service answers once, permanently, with no ``accepted``,
+    """Story 3.1 makes video/gallery valid; stories 3.2 and 3.4 serve them only where a video sink AND an
+    encoder are wired (tests/test_video.py, tests/test_gallery.py). This rig has neither port,
+    like a unit with video unwired: the service answers once, permanently, with no ``accepted``,
     and never lets the command reach the page/file/folder write path."""
     env = json.loads((FIXTURES / f"project.artifact.create.{fixture_name}.json").read_text())
     view = contract.validate_command(env)
