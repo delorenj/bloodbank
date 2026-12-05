@@ -64,7 +64,7 @@ development_status:
   epic-4: backlog
   4-1-projector-consumes-published: done
   4-2-pointer-notes: done
-  4-3-backfill-and-live-proof: backlog
+  4-3-backfill-and-live-proof: awaiting-operator
   epic-4-retrospective: optional
 
   epic-5: backlog

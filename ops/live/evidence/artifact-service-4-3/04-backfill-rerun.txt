@@ -1,0 +1,58 @@
+$ python3 services/artifact-vault-projector/main.py --backfill   # dry run after completion
+{
+  "dry_run": {
+    "facts": 545,
+    "unreadable": 0,
+    "foreign_type": 0,
+    "duplicate_ids": 0,
+    "superseded": 18,
+    "already_projected": 333,
+    "held": 194,
+    "to_project": {
+      "fetch": 0,
+      "pointer": 0,
+      "files": 0,
+      "bytes": 0
+    },
+    "would_hold": {},
+    "would_deadletter": {},
+    "would_error": 0
+  },
+  "applied": false
+}
+rc=0
+vault file count before re-apply: 29756
+$ python3 services/artifact-vault-projector/main.py --backfill --apply   # re-run
+2026-12-05 03:47:27,338 [artifact-vault-projector] INFO backfill dry run: {"facts": 545, "unreadable": 0, "foreign_type": 0, "duplicate_ids": 0, "superseded": 18, "already_projected": 333, "held": 194, "to_project": {"fetch": 0, "pointer": 0, "files": 0, "bytes": 0}, "would_hold": {}, "would_deadletter": {}, "would_error": 0}
+{
+  "dry_run": {
+    "facts": 545,
+    "unreadable": 0,
+    "foreign_type": 0,
+    "duplicate_ids": 0,
+    "superseded": 18,
+    "already_projected": 333,
+    "held": 194,
+    "to_project": {
+      "fetch": 0,
+      "pointer": 0,
+      "files": 0,
+      "bytes": 0
+    },
+    "would_hold": {},
+    "would_deadletter": {},
+    "would_error": 0
+  },
+  "run": {
+    "processed": 0,
+    "results": {},
+    "hold_kinds": {},
+    "files": 0,
+    "bytes": 0,
+    "stopped_by": null,
+    "remaining": 0
+  },
+  "applied": true
+}
+rc=0
+vault file count after re-apply: 29756

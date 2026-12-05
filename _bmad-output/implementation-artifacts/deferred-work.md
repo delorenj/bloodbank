@@ -269,3 +269,11 @@ source_spec: `spec-4-1-projector-consumes-published.md`
 severity: low
 reason: VaultWriter._walk substitutes every component from subst_from on (index >= subst_from), and commit_published passes subst_from = len(project_parts) + 1. TwoInputTests plants a clash only at the artifact folder itself; a regression to index == subst_from would pass every test and turn a nested clash into MappingError -> retry-exhausted hold. Review pass 2 verification-gap layer.
 status: open
+
+### DW-35: The production unit bloodbank-artifact-vault-projector still runs the shared checkout's epic-3 code, so the published durable has no consumer until epic 4 lands and the unit restarts.
+origin: spec-deferred bfe2b9dcd5a4
+location: ~/.config/systemd/user/bloodbank-artifact-vault-projector.service
+source_spec: `spec-4-3-backfill-and-live-proof.md`
+severity: medium
+reason: systemctl --user cat bloodbank-artifact-vault-projector: ExecStart runs ~/code/33GOD/bloodbank/services/artifact-vault-projector/main.py; that checkout is at 142d4fe (epic 3) and has no published input. The live proof (07/08) ran a projector from this clone, which is no longer running. Code defaults ARTIFACT_VAULT_INPUTS to created,published, so pulling the landed epic into the shared checkout and restarting the unit closes it. Loop mode forbids pushing from this story, so the cut-over belongs to the epic landing/gate. Facts published meanwhile wait on the durable (7-day max_age) and stay in Candystore for --backfill.
+status: open

@@ -1,0 +1,6 @@
+$ projector log (from this clone, ARTIFACT_VAULT_INPUTS=published; share URLs would be absent by construction)
+2026-12-05 03:50:59,645 [artifact-vault-projector] INFO connecting nats://127.0.0.1:4222 inputs=published created=bloodbank-artifact-vault-projector@bloodbank.evt.project.artifact.created published=bloodbank-artifact-vault-published@bloodbank.evt.project.artifact.published
+2026-12-05 03:50:59,647 [artifact-vault-projector] INFO subscribed; projecting
+2026-12-05 03:50:59,690 [artifact-vault-projector] WARNING published f05c324a-82aa-596e-9a2c-6a2ee8feb26f held fetch-mismatch: index.html: GET answered HTTP 404
+2026-12-05 03:50:59,690 [artifact-vault-projector] INFO projection kind=held :: index.html: GET answered HTTP 404; nothing written, held (39838c53…)
+2026-12-05 03:51:18,910 [artifact-vault-projector] INFO projection kind=projected :: written: 1 files at Projects/Bloodbank/2026-12-05/proof-4-3-live + note Projects/Bloodbank/2026-12-05/proof-4-3-live.md (2 written)

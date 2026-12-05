@@ -19,8 +19,13 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
   sidecar    unresolved artifact-sidecar holds (qualified artifacts that never got an
              artifact.created event), outbox rows pending/exhausted, and outbox count
              vs Candystore artifact.created count.
-  vault      artifact-vault-projector: artifact.created events with no projection
-             (split into unresolved hold / resolved hold / no trace at all).
+  vault      artifact-vault-projector: project.artifact.published facts in Candystore (older
+             than grace) with no projection, split into unresolved hold / resolved hold / no
+             trace at all. Only the newest fact of an artifact_id can project, so a fact is
+             covered when its id is projected or a NEWER fact of the same artifact_id is
+             (`superseded`, counted in the detail); ids listed under `vault_facts` in
+             parity-acknowledged.json (facts that can never project) are reported as
+             `acknowledged`, never a miss. The sink's sqlite is opened read only.
   hook       write-family agent.tool.requested with no agent.tool.completed (paired by
              tool_call_id) in the last --hook-hours (24), per actor.cli.
   command    the artifact.create command door (artifact-service, I-16): ledger rows that are
@@ -522,25 +527,49 @@ def leg_vault(src: Sources, now: dt.datetime, a) -> dict:
     leg = new_leg("vault")
     grace = now - dt.timedelta(minutes=a.grace_minutes)
     try:
-        conn = src.sqlite_ro(a.vault_db)
-        projected = {r[0] for r in conn.execute("select event_id from projections")}
-        holds = {r["event_id"]: dict(r) for r in conn.execute(
-            "select event_id, kind, reason, held_at, resolution from holds")}
-        conn.close()
+        with contextlib.closing(src.sqlite_ro(a.vault_db)) as conn:
+            projected = {str(r[0]).lower() for r in conn.execute("select event_id from projections")}
+            holds = {str(r["event_id"]).lower(): dict(r) for r in conn.execute(
+                "select event_id, kind, reason, held_at, resolution from holds")}
+        acknowledged = {k.lower(): v for k, v in load_acknowledged(a.acknowledged, "vault_facts").items()}
+        # Every recorded fact, not only those older than grace: a projected NEWER fact supersedes an older one
+        # whatever its own age. Grace is applied below.
         events = src.psql_rows(
             "select row_to_json(t) from (select id::text as id, time, data->'project'->>'slug' as project, "
-            "data->'origin'->>'basis' as basis from events "
-            f"where type = {sql_str(CREATED_TYPE)} and time < {sql_str(grace.isoformat())}) t")
+            "data->'origin'->>'basis' as basis, data->'artifact'->>'host' as host, "
+            "data->'artifact'->>'artifact_id' as artifact_id from events "
+            f"where type = {sql_str(PUBLISHED_TYPE)}) t")
     except (SourceError, sqlite3.Error) as exc:
         return errored("vault", exc)
 
-    misses, by_class = [], Counter()
-    stage_ages: dict[str, list[int]] = defaultdict(list)
+    # The newest PROJECTED fact time per artifact_id: anything older at that location is covered by it.
+    newest_projected: dict[str, dt.datetime] = {}
     for ev in events:
-        if ev["id"] in projected:
-            continue
-        hold = holds.get(ev["id"])
+        t, aid = parse_ts(ev.get("time")), ev.get("artifact_id")
+        if aid and t is not None and str(ev["id"]).lower() in projected:
+            newest_projected[aid] = max(t, newest_projected.get(aid, t))
+
+    misses, by_class, by_host = [], Counter(), Counter()
+    stage_ages: dict[str, list[int]] = defaultdict(list)
+    expected = superseded = pending = 0
+    acked: dict[str, str] = {}
+    for ev in events:
         etime = parse_ts(ev.get("time"))
+        if etime is not None and etime >= grace:
+            pending += 1
+            continue
+        expected += 1
+        eid = str(ev["id"]).lower()
+        if eid in projected:
+            continue
+        if eid in acknowledged:  # shown in the detail, never a miss
+            acked[eid] = acknowledged[eid]
+            continue
+        newer = newest_projected.get(ev.get("artifact_id") or "")
+        if newer is not None and etime is not None and newer >= etime:
+            superseded += 1
+            continue
+        hold = holds.get(eid)
         if hold and hold["resolution"] is None:
             cls = "unresolved_hold"
             stage = "vault_hold_" + re.sub(r"[^a-z0-9_]", "_", (hold["kind"] or "other").lower())
@@ -550,14 +579,17 @@ def leg_vault(src: Sources, now: dt.datetime, a) -> dict:
         else:
             cls, stage, since = "no_trace", "vault_untraced", etime
         by_class[cls] += 1
+        by_host[ev.get("host") or "unknown"] += 1
         stage_ages[stage].append(age_s(since, now) or 0)
-        misses.append({"id": f"vault:{ev['id']}", "age_s": age_s(since, now), "class": cls,
-                       "project": ev.get("project"), "basis": ev.get("basis"),
+        misses.append({"id": f"vault:{eid}", "age_s": age_s(since, now), "class": cls,
+                       "project": ev.get("project"), "basis": ev.get("basis"), "host": ev.get("host"),
                        "reason": (hold or {}).get("reason", "")[:90] or None})
-    leg["expected"] = len(events)
+    leg["expected"] = expected
+    leg["pending_in_grace"] = pending
     leg["stages"] = {k: {"count": len(v), "oldest_age_seconds": max(v)} for k, v in stage_ages.items()}
-    leg["detail"] = {"created_events_before_grace": len(events), "projections": len(projected),
-                     "missing_by_class": dict(by_class)}
+    leg["detail"] = {"published_facts_before_grace": expected, "projections": len(projected),
+                     "superseded": superseded, "acknowledged": len(acked), "acknowledged_facts": acked,
+                     "missing_by_class": dict(by_class), "missing_by_host": dict(by_host)}
     return finish_leg(leg, misses, a.max_list)
 
 
@@ -639,19 +671,23 @@ def candystore_fact_ids(src: Sources, ids: list[str]) -> set[str]:
     return found
 
 
-def load_acknowledged(path: Path) -> dict:
-    """{command_id: reason} for the command leg. A missing file is empty; a malformed one is an error,
-    never silently ignored (that would hide every acknowledgment and every real miss behind it)."""
+def load_acknowledged(path: Path, section: str = "command_ledger") -> dict:
+    """{id: reason} for one section of the acknowledgment file: `command_ledger` (command ids, the command
+    leg) or `vault_facts` (fact ids that can never project, the vault leg). A missing file is empty; a
+    malformed one is an error, never silently ignored (that would hide every acknowledgment and every
+    real miss behind it). `command_ledger` must be present once the file exists; `vault_facts` is optional."""
     try:
         doc = json.loads(Path(path).read_text())
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
         raise SourceError(f"acknowledgment file {path} unreadable: {exc}") from exc
-    rows = doc.get("command_ledger") if isinstance(doc, dict) else None
+    rows = doc.get(section) if isinstance(doc, dict) else None
+    if rows is None and section == "vault_facts" and isinstance(doc, dict):
+        return {}
     if not isinstance(rows, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip()
                                              for k, v in rows.items()):
-        raise SourceError(f"acknowledgment file {path}: expected {{\"command_ledger\": {{<command_id>: <reason>}}}}")
+        raise SourceError(f"acknowledgment file {path}: expected {{\"{section}\": {{<id>: <reason>}}}}")
     return rows
 
 

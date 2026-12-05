@@ -1,0 +1,12 @@
+$ pointer notes written by this backfill (artifact: pointer, mtime after the backfill started): count, and grep for share secrets in them
+notes: 393
+pattern /share/ in notes: 0 files
+pattern X-Amz in notes: 0 files
+pattern share_token in notes: 0 files
+pattern token= in notes: 0 files
+positive control (a pattern that is in every note): 'artifact: pointer' -> 393 files
+share notes:
+12
+note: the page bytes themselves (verbatim fact content, e.g. atlas pages quoting /share/ paths in their own text) are not notes and are copied unchanged; sha256-checked against the fact.
+$ python3 main.py --status (summary)
+{"vault_root": "/home/delorenj/code/DeLoDocs", "missing_targets": {}, "projections": 9966, "unresolved_holds": 194, "unresolved_hold_kinds": ["fetch-mismatch", "malformed", "unmapped", "unsafe-path"]}

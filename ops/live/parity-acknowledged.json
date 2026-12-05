@@ -1,5 +1,27 @@
 {
   "command_ledger": {
     "f300247b-f1ea-47ea-a0ef-e668b51c3b9b": "2.1 staging proof ghost-ref negative: a retryable failed/staged_blob_missing row whose random blob was never kept, so no resend can ever succeed. The proof now restages and resends its ghost, so this is the only such row; 2026-12-04, epic 2 gate."
+  },
+  "vault_facts": {
+    "0661481e-4172-558d-8445-435e9ab88754": "the object is gone from MinIO projects (anonymous GET answers HTTP 404), so there are no bytes to fetch or sha-check; fetch-mismatch hold kept for the record; 2026-12-05, story 4.3",
+    "089f85dd-79b1-5544-a05c-38881bc7636f": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
+    "08ec8464-22de-5b2c-acac-30b60de5081e": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
+    "0922bb10-65c5-5035-ae5d-4fd3ee8b7ecd": "the object is gone from MinIO projects (anonymous GET answers HTTP 404), so there are no bytes to fetch or sha-check; fetch-mismatch hold kept for the record; 2026-12-05, story 4.3",
+    "196b64fa-00c1-5f34-bd27-17fb221e3910": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
+    "208dfdf3-1445-5ec1-848d-342bce6c557e": "manifest lists a hidden path (a dotfile such as .memlog.md) that the vault's safe-segment rule refuses to write, so the fact can never project; unsafe-path deadletter kept for the record; 2026-12-05, story 4.3",
+    "2f648ab9-7e99-58b4-8917-40df62c36daa": "manifest lists a hidden path (a dotfile such as .memlog.md) that the vault's safe-segment rule refuses to write, so the fact can never project; unsafe-path deadletter kept for the record; 2026-12-05, story 4.3",
+    "49ea837d-4ba9-59e8-9a79-17a7f469b7db": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
+    "5079136f-5e3d-50fb-aaa7-9c5514d4883e": "older fact of a location whose newest fact (0922bb10-65c5-5035-ae5d-4fd3ee8b7ecd) has its objects gone from MinIO projects (HTTP 404), so these bytes are gone too and nothing can project; 2026-12-05, story 4.3",
+    "67533a40-c5b0-5f3c-a619-c3d3d88e29cd": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
+    "7d4908c0-f0e9-5d15-8141-d23cdb1f5736": "manifest lists a hidden path (a dotfile such as .memlog.md) that the vault's safe-segment rule refuses to write, so the fact can never project; unsafe-path deadletter kept for the record; 2026-12-05, story 4.3",
+    "a3cd1126-8f14-5d3b-ac29-182719923353": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
+    "acf52629-229c-51ff-935c-04bf5f136506": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
+    "be745e28-fc70-5f56-a1c3-9528f035972b": "manifest lists a hidden path (a dotfile such as .memlog.md) that the vault's safe-segment rule refuses to write, so the fact can never project; unsafe-path deadletter kept for the record; 2026-12-05, story 4.3",
+    "c6dc7cce-23aa-52a0-bbeb-63431ec955ab": "older fact of a location whose newest fact (0922bb10-65c5-5035-ae5d-4fd3ee8b7ecd) has its objects gone from MinIO projects (HTTP 404), so these bytes are gone too and nothing can project; 2026-12-05, story 4.3",
+    "cda9f3c3-35bf-5c5e-9c6b-3d4d32f51fe5": "manifest lists a hidden path (a dotfile such as .memlog.md) that the vault's safe-segment rule refuses to write, so the fact can never project; unsafe-path deadletter kept for the record; 2026-12-05, story 4.3",
+    "d4545d0e-697b-5a5f-8108-b34b5759eeec": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
+    "e1be0374-a058-5da4-81b4-af1ecf30bd2a": "older fact of a location whose newest fact (0922bb10-65c5-5035-ae5d-4fd3ee8b7ecd) has its objects gone from MinIO projects (HTTP 404), so these bytes are gone too and nothing can project; 2026-12-05, story 4.3",
+    "ea6ca7fe-72db-5f15-8b23-3d7b089f5755": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",
+    "f05c324a-82aa-596e-9a2c-6a2ee8feb26f": "the object is gone from MinIO projects (anonymous GET answers HTTP 404), so there are no bytes to fetch or sha-check; fetch-mismatch hold kept for the record; 2026-12-05, story 4.3"
   }
 }

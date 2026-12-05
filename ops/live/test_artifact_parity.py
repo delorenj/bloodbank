@@ -66,6 +66,8 @@ class FakeSources(ap.Sources):
     def psql_rows(self, sql):
         if "agent.tool.requested" in sql:
             return self.hook_rows
+        if "artifact_id" in sql:  # the vault leg's published-fact query
+            return self.vault_events
         if "count(*)" in sql:
             return [{"n": self.created}]
         if "project.artifact.published" in sql:
@@ -186,17 +188,136 @@ class SidecarVaultHook(unittest.TestCase):
         self.assertEqual(leg["stages"]["sidecar_hold_tool_write"]["oldest_age_seconds"], 3000 * 60)
         self.assertTrue(any(i == "sidecar-archive-delta" for i in ids))  # 3 outbox rows, 0 archived
 
-    def test_vault_classifies_unprojected(self):
+    def fact(self, fid, minutes_ago=900, artifact="art-" , project="p", host="minio-projects"):
+        return {"id": fid, "time": iso(minutes_ago), "project": project, "basis": "artifact_service",
+                "host": host, "artifact_id": artifact + fid}
+
+    def ack(self, doc):
+        path = self.tmp / "ack.json"
+        path.write_text(doc if isinstance(doc, str) else json.dumps(doc))
+        return path
+
+    def test_vault_classifies_unprojected_published_facts(self):
         src = FakeSources(
             self.tmp,
-            vault_events=[{"id": "a", "time": iso(900), "project": "p"}, {"id": "b", "time": iso(900), "project": "phono"},
-                          {"id": "c", "time": iso(900)}, {"id": "d", "time": iso(900)}],
+            vault_events=[self.fact("a"), self.fact("b", project="phono"), self.fact("c"), self.fact("d")],
             projections=["a"],
             vault_holds=[("b", "unmapped", "no mapping", iso(800), None), ("c", "unmapped", "x", iso(800), "operator")])
         leg = ap.leg_vault(src, NOW, args(self.tmp))
         by_id = {m["id"]: m["class"] for m in leg["misses"]}
         self.assertEqual(by_id, {"vault:b": "unresolved_hold", "vault:c": "resolved_hold_unprojected", "vault:d": "no_trace"})
         self.assertEqual(leg["stages"]["vault_hold_unmapped"]["count"], 1)
+        self.assertEqual(leg["expected"], 4)
+        self.assertEqual(leg["detail"]["missing_by_class"],
+                         {"unresolved_hold": 1, "resolved_hold_unprojected": 1, "no_trace": 1})
+        self.assertEqual(leg["detail"]["missing_by_host"], {"minio-projects": 3})
+        self.assertEqual(leg["detail"]["published_facts_before_grace"], 4)
+
+    def test_vault_asks_candystore_for_published_facts_and_never_created_ones(self):
+        queries = []
+
+        class Spy(FakeSources):
+            def psql_rows(self, sql):
+                queries.append(sql)
+                return super().psql_rows(sql)
+
+        ap.leg_vault(Spy(self.tmp), NOW, args(self.tmp))
+        [sql] = queries
+        self.assertIn("'bloodbank.project.artifact.published'", sql)
+        self.assertNotIn("artifact.created", sql)
+        self.assertTrue(sql.lstrip().lower().startswith("select"))
+
+    def test_a_newer_projected_fact_of_the_same_artifact_covers_the_older_ones(self):
+        same = "loc-1"
+        src = FakeSources(
+            self.tmp,
+            vault_events=[{**self.fact("old1", 900), "artifact_id": same}, {**self.fact("old2", 800), "artifact_id": same},
+                          {**self.fact("new", 700), "artifact_id": same},
+                          {**self.fact("lone-old", 900), "artifact_id": "loc-2"},
+                          {**self.fact("lone-new", 700), "artifact_id": "loc-2"}],
+            projections=["new"])
+        leg = ap.leg_vault(src, NOW, args(self.tmp))
+        # loc-1 is covered by "new"; loc-2 has no projected fact at all
+        self.assertEqual({m["id"] for m in leg["misses"]}, {"vault:lone-old", "vault:lone-new"})
+        self.assertEqual(leg["detail"]["superseded"], 2)
+        self.assertEqual(leg["expected"], 5)
+
+    def test_an_older_projected_fact_does_not_cover_a_newer_one(self):
+        src = FakeSources(self.tmp, vault_events=[{**self.fact("old", 900), "artifact_id": "x"},
+                                                  {**self.fact("new", 700), "artifact_id": "x"}],
+                          projections=["old"])
+        leg = ap.leg_vault(src, NOW, args(self.tmp))
+        self.assertEqual([m["id"] for m in leg["misses"]], ["vault:new"])
+        self.assertEqual(leg["detail"]["superseded"], 0)
+
+    def test_an_equal_time_twin_of_a_projected_fact_is_covered(self):
+        twin = {**self.fact("twin", 900), "artifact_id": "x", "time": iso(900)}
+        src = FakeSources(self.tmp, vault_events=[twin, {**self.fact("won", 900), "artifact_id": "x"}],
+                          projections=["won"])
+        leg = ap.leg_vault(src, NOW, args(self.tmp))
+        self.assertEqual((leg["missing"], leg["detail"]["superseded"]), (0, 1))
+
+    def test_a_projected_fact_inside_grace_still_covers_an_older_one(self):
+        src = FakeSources(self.tmp, vault_events=[{**self.fact("old", 900), "artifact_id": "x"},
+                                                  {**self.fact("fresh", 3), "artifact_id": "x"}],
+                          projections=["fresh"])
+        leg = ap.leg_vault(src, NOW, args(self.tmp))
+        self.assertEqual(leg["missing"], 0)
+        self.assertEqual((leg["expected"], leg["pending_in_grace"], leg["detail"]["superseded"]), (1, 1, 1))
+
+    def test_an_acknowledged_fact_is_reported_not_a_miss(self):
+        src = FakeSources(self.tmp, vault_events=[self.fact("a"), self.fact("b")])
+        path = self.ack({"command_ledger": {}, "vault_facts": {"a": "legacy share id fails the contract, never projectable"}})
+        leg = ap.leg_vault(src, NOW, args(self.tmp, acknowledged=path))
+        self.assertEqual([m["id"] for m in leg["misses"]], ["vault:b"])
+        self.assertEqual(leg["detail"]["acknowledged"], 1)
+        self.assertEqual(leg["detail"]["acknowledged_facts"], {"a": "legacy share id fails the contract, never projectable"})
+
+    def test_ids_are_compared_lowercase(self):
+        upper = "AAAAAAAA-0000-4000-8000-000000000001"
+        src = FakeSources(self.tmp, vault_events=[self.fact(upper), self.fact("BB-ACK")],
+                          projections=[upper.lower()],
+                          vault_holds=[])
+        path = self.ack({"command_ledger": {}, "vault_facts": {"bb-ack": "acknowledged in lowercase by the operator"}})
+        leg = ap.leg_vault(src, NOW, args(self.tmp, acknowledged=path))
+        self.assertEqual(leg["missing"], 0)
+        src2 = FakeSources(self.tmp, vault_events=[self.fact("hold-ME")], vault_holds=[("hold-me", "unmapped", "r", iso(800), None)])
+        leg = ap.leg_vault(src2, NOW, args(self.tmp))
+        self.assertEqual(leg["misses"][0]["class"], "unresolved_hold")
+
+    def test_vault_acknowledgments_are_optional_and_validated(self):
+        src = FakeSources(self.tmp, vault_events=[self.fact("a")])
+        leg = ap.leg_vault(src, NOW, args(self.tmp, acknowledged=self.ack({"command_ledger": {}})))
+        self.assertEqual((leg["status"], leg["missing"]), ("ok", 1))  # no vault_facts section: nothing acknowledged
+        leg = ap.leg_vault(src, NOW, args(self.tmp, acknowledged=self.tmp / "nope.json"))
+        self.assertEqual(leg["missing"], 1)
+        for bad in ("{not json", json.dumps({"vault_facts": {"a": ""}}), json.dumps({"vault_facts": []}),
+                    json.dumps({"vault_facts": {"a": 3}})):
+            leg = ap.leg_vault(src, NOW, args(self.tmp, acknowledged=self.ack(bad)))
+            self.assertEqual(leg["status"], "error", bad)
+            self.assertIn("acknowledgment file", leg["error"])
+
+    def test_the_tracked_vault_acknowledgments_are_valid_with_a_reason_each(self):
+        for fact_id, reason in ap.load_acknowledged(ap.ACKNOWLEDGED, "vault_facts").items():
+            self.assertRegex(fact_id, ap.UUID_RE)
+            self.assertGreater(len(reason), 20)
+
+    def test_unreadable_sources_make_the_vault_leg_an_error_not_zero(self):
+        class NoCandystore(FakeSources):
+            def psql_rows(self, sql):
+                raise ap.SourceError("candystore down")
+
+        leg = ap.leg_vault(NoCandystore(self.tmp), NOW, args(self.tmp))
+        self.assertEqual(leg["status"], "error")
+        leg = ap.leg_vault(FakeSources(self.tmp), NOW, args(self.tmp, vault_db=self.tmp / "gone.sqlite3"))
+        self.assertEqual(leg["status"], "error")
+
+    def test_the_vault_database_is_opened_read_only(self):
+        src = FakeSources(self.tmp)
+        conn = src.sqlite_ro(self.tmp / "vault.sqlite3")
+        with self.assertRaises(sqlite3.OperationalError):
+            conn.execute("insert into projections values ('x')")
+        conn.close()
 
     def test_hook_leg_counts_unpaired_per_cli(self):
         src = FakeSources(self.tmp, hook_rows=[

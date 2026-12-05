@@ -73,6 +73,13 @@ Usage:
       # record an explicit mapping for a held unmapped slug (writes the
       # mapping file) and project the slug's held envelopes
   python3 main.py --hold-retry  # re-project missing-target holds whose dir is back
+  python3 main.py --backfill    # dry run: counts of the recorded published facts
+                                # that never reached the vault; writes nothing
+  python3 main.py --backfill --apply [--max-files N] [--max-bytes N] [--rate F]
+      # project them through the sink's own handle() path (newest fact per
+      # artifact_id; projected or held facts are skipped, so a re-run after
+      # completion processes 0). --facts-file PATH reads a JSONL file instead
+      # of Candystore. Holds it creates go through --resolve / --hold-retry.
 
 Environment:
   ARTIFACT_VAULT_NATS_URL     default nats://127.0.0.1:4222
@@ -86,6 +93,9 @@ Environment:
   ARTIFACT_VAULT_PUBLISHED_DURABLE  default bloodbank-artifact-vault-published
   ARTIFACT_VAULT_PROJECTS_BASE_URL  default https://s3.delo.sh/projects
   ARTIFACT_VAULT_FETCH_TIMEOUT_S    default 30
+  ARTIFACT_VAULT_FACTS_PSQL         --backfill only: psql command prefix reading
+                                    Candystore (default: docker exec -i
+                                    candystore-postgres psql -U candystore -d candystore)
 """
 from __future__ import annotations
 
@@ -93,6 +103,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -130,6 +141,8 @@ from artifact_lib import (
     sha256_bytes,
 )
 from sidecar import SidecarState  # state-db conventions shared for perms
+import backfill as backfill_mod
+import fact_history
 import resolver
 import vault_moves
 
@@ -853,6 +866,11 @@ class ProjectorState:
             )
         return hold_id
 
+    def held_event_ids(self) -> set[str]:
+        """Event ids that carry an unresolved hold (any kind)."""
+        cur = self._db.execute("SELECT event_id FROM holds WHERE resolution IS NULL")
+        return {row["event_id"] for row in cur.fetchall()}
+
     def holds(self, include_resolved: bool = False) -> list[dict[str, Any]]:
         cur = self._db.execute("SELECT * FROM holds ORDER BY held_at")
         rows = []
@@ -1081,6 +1099,12 @@ class Projector:
     def _published_hold(self, kind: str, reason: str, event_id: str, envelope: dict[str, Any]) -> str:
         return self.state.add_hold(kind=kind, reason=reason, event_id=event_id, envelope=envelope)
 
+    def _hold_ref(self, kind: str, reason: str, event_id: str, envelope: dict[str, Any], record: bool) -> str:
+        """Record the hold (and name it in the result detail), or, on a dry run, record nothing."""
+        if not record:
+            return "dry run, nothing recorded"
+        return self._published_hold(kind, reason, event_id, envelope)[:8] + "…"
+
     @staticmethod
     def _unsafe_segment(segment: str) -> bool:
         """The published safe-segment rule (NOT _SAFE_NAME_RE, which is the created
@@ -1100,11 +1124,15 @@ class Projector:
         )
 
     def prepare_published(
-        self, envelope: dict[str, Any]
+        self, envelope: dict[str, Any], *, record_holds: bool = True
     ) -> tuple[dict[str, Any] | None, PublishedPlan | None]:
         """Quick synchronous phase: (result, None) when the fact is settled
         without a fetch, else (None, plan). Touches state (dedupe, holds), never
-        the network and never a vault file."""
+        the network and never a vault file.
+
+        record_holds=False is the backfill's dry run: the same decisions and
+        the same result shapes, but no hold row is written (the detail says
+        `dry run`)."""
         self.refresh_mapping()
         event_id = str(envelope.get("id"))
         if self.state.seen(event_id):
@@ -1113,13 +1141,13 @@ class Projector:
         try:
             validate_envelope(envelope)
         except (ContractViolation, Exception) as exc:  # noqa: BLE001
-            hold_id = self._published_hold(
-                "malformed", f"schema/invariant violation: {exc}", event_id, envelope
+            ref = self._hold_ref(
+                "malformed", f"schema/invariant violation: {exc}", event_id, envelope, record_holds
             )
             return {
                 "kind": "deadletter",
                 "hold_kind": "malformed",
-                "detail": f"malformed envelope dead-lettered ({hold_id[:8]}…): {exc}",
+                "detail": f"malformed envelope dead-lettered ({ref}): {exc}",
             }, None
 
         data = envelope.get("data") or {}
@@ -1130,28 +1158,29 @@ class Projector:
             return {"kind": "error", "detail": "event has no project slug"}, None
 
         if slug not in self.writer.mapping:
-            hold_id = self._published_hold(
-                "unmapped", f"slug {slug!r} has no explicit vault mapping", event_id, envelope
+            ref = self._hold_ref(
+                "unmapped", f"slug {slug!r} has no explicit vault mapping", event_id, envelope, record_holds
             )
             return {
                 "kind": "held",
                 "slug": slug,
                 "hold_kind": "unmapped",
                 "detail": (
-                    f"slug {slug!r} has no explicit vault mapping; held ({hold_id[:8]}…), "
+                    f"slug {slug!r} has no explicit vault mapping; held ({ref}), "
                     "never a guessed directory"
                 ),
             }, None
         missing = self.writer.project_dir_missing(slug)
         if missing:
-            hold_id = self._published_hold("missing-target", missing, event_id, envelope)
-            log.warning("slug %r held: %s", slug, missing)
+            ref = self._hold_ref("missing-target", missing, event_id, envelope, record_holds)
+            if record_holds:
+                log.warning("slug %r held: %s", slug, missing)
             return {
                 "kind": "held",
                 "slug": slug,
                 "hold_kind": "missing-target",
                 "detail": (
-                    f"{missing}; held ({hold_id[:8]}…), never a recreated shadow "
+                    f"{missing}; held ({ref}), never a recreated shadow "
                     "directory — restore the dir or remap, then --hold-retry"
                 ),
             }, None
@@ -1167,11 +1196,11 @@ class Projector:
             bad += [p for p in paths if any(self._unsafe_segment(seg) for seg in p.split("/"))]
         if bad or (pointer_reason is None and not files):
             reason = "unsafe or empty path in the fact: " + ", ".join(repr(b) for b in bad[:3]) if bad else "fact has no files"
-            hold_id = self._published_hold("unsafe-path", reason, event_id, envelope)
+            ref = self._hold_ref("unsafe-path", reason, event_id, envelope, record_holds)
             return {
                 "kind": "deadletter",
                 "hold_kind": "unsafe-path",
-                "detail": f"unsafe-path dead-lettered ({hold_id[:8]}…): {reason}",
+                "detail": f"unsafe-path dead-lettered ({ref}): {reason}",
             }, None
 
         url_date = artifact.get("url_date")
@@ -1921,6 +1950,38 @@ def _default_state_dir() -> Path:
     return base / "artifact-vault-projector"
 
 
+def run_backfill(projector: Projector, args: argparse.Namespace) -> int:
+    """--backfill: the dry-run counts; with --apply, the bounded rate-limited run.
+
+    Exit 0 on success, 2 on a source or argument error. One JSON document on stdout;
+    with --apply the dry-run counts are also logged before the run starts."""
+    max_files = getattr(args, "max_files", None)
+    max_bytes = getattr(args, "max_bytes", None)
+    rate = getattr(args, "rate", None)
+    max_files = backfill_mod.DEFAULT_MAX_FILES if max_files is None else max_files
+    max_bytes = backfill_mod.DEFAULT_MAX_BYTES if max_bytes is None else max_bytes
+    rate = backfill_mod.DEFAULT_RATE if rate is None else rate
+    if max_files < 1 or max_bytes < 1 or not (rate > 0) or not math.isfinite(rate):
+        print("--max-files, --max-bytes and --rate must be positive", file=sys.stderr)
+        return 2
+    try:
+        facts_file = getattr(args, "facts_file", None)
+        facts, unreadable = (
+            fact_history.read_jsonl(facts_file) if facts_file else fact_history.read_candystore()
+        )
+    except fact_history.FactSourceError as exc:
+        print(f"backfill source error: {exc}", file=sys.stderr)
+        return 2
+    job = backfill_mod.Backfill(projector, facts, max_files=max_files, max_bytes=max_bytes, rate=rate,
+                                unreadable=unreadable)
+    if not getattr(args, "apply", False):
+        print(json.dumps({"dry_run": job.plan(), "applied": False}, indent=2))
+        return 0
+    report = job.run(announce=lambda counts: log.info("backfill dry run: %s", json.dumps(counts)))
+    print(json.dumps({**report, "applied": True}, indent=2))
+    return 0
+
+
 async def amain(args: argparse.Namespace) -> int:
     try:
         mapping = load_mapping(args.mapping or _env("ARTIFACT_VAULT_MAPPING", ""))
@@ -1973,6 +2034,8 @@ async def amain(args: argparse.Namespace) -> int:
         if getattr(args, "resolutions", False):
             print(json.dumps(state.resolutions(), indent=2))
             return 0
+        if getattr(args, "backfill", False):
+            return run_backfill(projector, args)
         if getattr(args, "resolve", None) is not None:
             # Dry run unless --apply: show what the resolver would do per held slug.
             registry = resolver.fetch_registry(_env("ARTIFACT_VAULT_REGISTRY_URL", resolver.DEFAULT_REGISTRY_URL))
@@ -2052,6 +2115,8 @@ async def amain(args: argparse.Namespace) -> int:
                     "sizes), entry_url only for hosts " + "/".join(PUBLIC_HOSTS) + "; a share note says the link "
                     "is not recorded; no share token, share URL or share_token_sha256 ever reaches the vault",
                     "file/folder name clash between the two inputs -> deterministic -<sha8> sibling, never overwritten",
+                    "history: --backfill (dry run) / --backfill --apply projects the newest recorded published fact per "
+                    "artifact_id through handle() within --max-files/--max-bytes/--rate; projected or held facts are skipped",
                 ],
             }, indent=2))
             return 0
@@ -2100,13 +2165,24 @@ def main() -> int:
         "--resolve", nargs="*", metavar="SLUG",
         help="ask the resolver (evidence + Jev) where held slugs belong; dry run unless --apply",
     )
-    parser.add_argument("--apply", action="store_true", help="with --resolve: apply map/create decisions")
+    parser.add_argument("--apply", action="store_true", help="with --resolve or --backfill: apply (default is a dry run)")
     parser.add_argument("--force", action="store_true", help="with --resolve --apply: re-ask unchanged holds")
     parser.add_argument("--resolutions", action="store_true", help="list recent resolver decisions")
     parser.add_argument(
         "--hold-retry", action="store_true",
         help="re-project missing-target holds whose project dir exists again",
     )
+    parser.add_argument(
+        "--backfill", action="store_true",
+        help="project recorded published facts that never reached the vault (dry-run counts unless --apply)",
+    )
+    parser.add_argument("--facts-file", metavar="PATH", help="with --backfill: read facts from a JSONL file, not Candystore")
+    parser.add_argument("--max-files", type=int, default=backfill_mod.DEFAULT_MAX_FILES,
+                        help="with --backfill --apply: planned vault files per run (default %(default)s)")
+    parser.add_argument("--max-bytes", type=int, default=backfill_mod.DEFAULT_MAX_BYTES,
+                        help="with --backfill --apply: planned vault bytes per run (default 256 MiB)")
+    parser.add_argument("--rate", type=float, default=backfill_mod.DEFAULT_RATE,
+                        help="with --backfill --apply: planned vault files per second (default %(default)s)")
     parser.add_argument("--once", action="store_true", help="drain the pending backlog, then exit")
     parser.add_argument("--mapping", help="path to explicit slug->dir mapping JSON")
     parser.add_argument("--vault-root", help="vault root directory")

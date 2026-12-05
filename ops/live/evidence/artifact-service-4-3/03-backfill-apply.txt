@@ -1,0 +1,8 @@
+$ python3 services/artifact-vault-projector/main.py --backfill --apply   # repeated until remaining 0 (each run: the `run` block; the dry_run block of run 1 is in 02)
+run 1: {"processed": 95, "results": {"projected": 69, "held": 23, "deadletter": 3}, "hold_kinds": {"unmapped": 23, "unsafe-path": 1, "malformed": 2}, "files": 483, "bytes": 65252016, "stopped_by": "max-files", "remaining": 427}
+run 2: {"processed": 75, "results": {"projected": 43, "deadletter": 4, "held": 28}, "hold_kinds": {"malformed": 3, "unmapped": 28, "unsafe-path": 1}, "files": 479, "bytes": 115349870, "stopped_by": "max-files", "remaining": 352}
+run 3: {"processed": 36, "results": {"projected": 31, "held": 4, "deadletter": 1}, "hold_kinds": {"unmapped": 4, "unsafe-path": 1}, "files": 500, "bytes": 69201276, "stopped_by": "max-files", "remaining": 316}
+run 4: {"processed": 100, "results": {"projected": 75, "deadletter": 1, "held": 24}, "hold_kinds": {"unsafe-path": 1, "unmapped": 24}, "files": 490, "bytes": 79495716, "stopped_by": "max-files", "remaining": 171}
+run 5: {"processed": 96, "results": {"projected": 63, "held": 30, "deadletter": 3}, "hold_kinds": {"unmapped": 30, "malformed": 3}, "files": 461, "bytes": 37696797, "stopped_by": "max-files", "remaining": 75}
+run 6: {"processed": 75, "results": {"projected": 16, "held": 58, "deadletter": 1}, "hold_kinds": {"unmapped": 58, "malformed": 1}, "files": 119, "bytes": 70293132, "stopped_by": null, "remaining": 0}
+totals: {'projected': 297, 'held': 167, 'deadletter': 13}

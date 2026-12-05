@@ -1,0 +1,37 @@
+$ python3 ops/live/artifact-parity.py --legs vault --json --no-metrics --no-state   # BEFORE (misses elided, counted)
+{
+ "leg": "vault",
+ "status": "ok",
+ "expected": 545,
+ "missing": 541,
+ "pending_in_grace": 0,
+ "oldest_missing_age_seconds": 1783307,
+ "stages": {
+  "vault_untraced": {
+   "count": 540,
+   "oldest_age_seconds": 1783307
+  },
+  "vault_hold_unmapped": {
+   "count": 1,
+   "oldest_age_seconds": 1603
+  }
+ },
+ "detail": {
+  "published_facts_before_grace": 545,
+  "projections": 9573,
+  "superseded": 0,
+  "acknowledged": 0,
+  "acknowledged_facts": {},
+  "missing_by_class": {
+   "no_trace": 540,
+   "unresolved_hold": 1
+  },
+  "missing_by_host": {
+   "minio-share": 21,
+   "minio-projects": 444,
+   "r2-video": 76
+  }
+ },
+ "truncated": 0,
+ "miss_count": 541
+}

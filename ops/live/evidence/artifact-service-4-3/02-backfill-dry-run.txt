@@ -1,0 +1,28 @@
+$ python3 services/artifact-vault-projector/main.py --backfill   # dry run
+{
+  "dry_run": {
+    "facts": 545,
+    "unreadable": 0,
+    "foreign_type": 0,
+    "duplicate_ids": 0,
+    "superseded": 18,
+    "already_projected": 4,
+    "held": 1,
+    "to_project": {
+      "fetch": 317,
+      "pointer": 12,
+      "files": 2771,
+      "bytes": 468731244
+    },
+    "would_hold": {
+      "unmapped": 179
+    },
+    "would_deadletter": {
+      "unsafe-path": 5,
+      "malformed": 9
+    },
+    "would_error": 0
+  },
+  "applied": false
+}
+rc=0

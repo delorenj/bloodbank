@@ -1,0 +1,54 @@
+$ python3 services/artifact-vault-projector/main.py --resolve            # dry run (decisions per held slug; evidence elided)
+{"slug": "phonograph", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "automaticai", "action": "map", "target": "Projects/AutomaticAI", "confidence": 0.92, "decider": "jev", "reason": "Jev chose Projects/AutomaticAI (0.92), agreeing with the evidence"}
+{"slug": "bloodbank", "action": "map", "target": "Projects/Bloodbank", "confidence": 0.7, "decider": "jev", "reason": "Jev chose Projects/Bloodbank (0.7), agreeing with the evidence"}
+{"slug": "bluey-avatar-studio", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "cack-device", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "delosip", "action": "hold", "target": null, "confidence": 0.34, "decider": "jev", "reason": "Jev chose Projects/33GOD at 0.34, below 0.65 (disagrees with the evidence)"}
+{"slug": "ears7", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "ears7-r4", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "ears7r5", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "ev", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "gallery", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "gibkit", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "gibss", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "green-in-between", "action": "hold", "target": null, "confidence": 0.34, "decider": "jev", "reason": "Jev chose Projects/green-in-between at 0.34, below 0.4 (agrees with the evidence)"}
+{"slug": "gruvato-kit-chart", "action": "hold", "target": null, "confidence": 0.36, "decider": "jev", "reason": "Jev chose Projects/gruvato at 0.36, below 0.65 (disagrees with the evidence)"}
+{"slug": "heyma", "action": "hold", "target": null, "confidence": 0.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "holoc81", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "holoc89", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "mf-sample", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "page", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "pilot", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "tagline", "action": "hold", "target": null, "confidence": 0.28, "decider": "jev", "reason": "Jev chose Projects/Intelliforia at 0.28, below 0.4 (agrees with the evidence)"}
+{"slug": "tmp", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "tolt-311-proof", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+{"slug": "trinote", "action": "hold", "target": null, "confidence": 0.5, "decider": "jev", "reason": "Jev chose Projects/Intelliforia at 0.5, below 0.65 (disagrees with the evidence)"}
+{"slug": "unassigned", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "reason": "Jev chose to hold"}
+$ python3 services/artifact-vault-projector/main.py --resolve --apply
+{"slug": "phonograph", "action": "skip", "detail": "evidence unchanged since the last hold"}
+{"slug": "automaticai", "action": "map", "target": "Projects/AutomaticAI", "confidence": 0.92, "decider": "jev", "outcome": {"applied": true, "target": "Projects/AutomaticAI", "created": false, "projected": 1, "still_held": 0, "errors": 0}}
+{"slug": "bloodbank", "action": "map", "target": "Projects/Bloodbank", "confidence": 0.57, "decider": "jev", "outcome": {"applied": true, "target": "Projects/Bloodbank", "created": false, "projected": 62, "still_held": 3, "errors": 0}}
+{"slug": "bluey-avatar-studio", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "cack-device", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "delosip", "action": "hold", "target": null, "confidence": 0.33, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose Projects/33GOD at 0.33, below 0.65 (disagrees with the evidence)"}}
+{"slug": "ears7", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "ears7-r4", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "ears7r5", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "ev", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "gallery", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "gibkit", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "gibss", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "green-in-between", "action": "hold", "target": null, "confidence": 0.3, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose Projects/green-in-between at 0.3, below 0.4 (agrees with the evidence)"}}
+{"slug": "gruvato-kit-chart", "action": "hold", "target": null, "confidence": 0.34, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose Projects/gruvato at 0.34, below 0.65 (disagrees with the evidence)"}}
+{"slug": "heyma", "action": "hold", "target": null, "confidence": 0.06, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose Projects/HeyMa at 0.06, below 0.4 (agrees with the evidence)"}}
+{"slug": "holoc81", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "holoc89", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "mf-sample", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "page", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "pilot", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "tagline", "action": "hold", "target": null, "confidence": 0.24, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose Projects/Intelliforia at 0.24, below 0.4 (agrees with the evidence)"}}
+{"slug": "tmp", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "tolt-311-proof", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}
+{"slug": "trinote", "action": "hold", "target": null, "confidence": 0.44, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose Projects/Intelliforia at 0.44, below 0.65 (disagrees with the evidence)"}}
+{"slug": "unassigned", "action": "hold", "target": null, "confidence": 1.0, "decider": "jev", "outcome": {"applied": false, "detail": "Jev chose to hold"}}

@@ -1,0 +1,54 @@
+$ python3 ops/live/artifact-parity.py --legs vault --json --no-metrics --no-state   # AFTER backfill + resolve + acknowledgments (misses elided, counted; acknowledged_facts reasons elided)
+rc=1
+{
+ "leg": "vault",
+ "status": "ok",
+ "expected": 545,
+ "missing": 114,
+ "pending_in_grace": 0,
+ "oldest_missing_age_seconds": 591,
+ "stages": {
+  "vault_hold_unmapped": {
+   "count": 114,
+   "oldest_age_seconds": 591
+  }
+ },
+ "detail": {
+  "published_facts_before_grace": 545,
+  "projections": 9965,
+  "superseded": 15,
+  "acknowledged": 20,
+  "acknowledged_facts": [
+   "0661481e-4172-558d-8445-435e9ab88754",
+   "089f85dd-79b1-5544-a05c-38881bc7636f",
+   "08ec8464-22de-5b2c-acac-30b60de5081e",
+   "0922bb10-65c5-5035-ae5d-4fd3ee8b7ecd",
+   "196b64fa-00c1-5f34-bd27-17fb221e3910",
+   "208dfdf3-1445-5ec1-848d-342bce6c557e",
+   "2f648ab9-7e99-58b4-8917-40df62c36daa",
+   "49ea837d-4ba9-59e8-9a79-17a7f469b7db",
+   "5079136f-5e3d-50fb-aaa7-9c5514d4883e",
+   "67533a40-c5b0-5f3c-a619-c3d3d88e29cd",
+   "7d4908c0-f0e9-5d15-8141-d23cdb1f5736",
+   "a3cd1126-8f14-5d3b-ac29-182719923353",
+   "acf52629-229c-51ff-935c-04bf5f136506",
+   "be745e28-fc70-5f56-a1c3-9528f035972b",
+   "c6dc7cce-23aa-52a0-bbeb-63431ec955ab",
+   "cda9f3c3-35bf-5c5e-9c6b-3d4d32f51fe5",
+   "d4545d0e-697b-5a5f-8108-b34b5759eeec",
+   "e1be0374-a058-5da4-81b4-af1ecf30bd2a",
+   "ea6ca7fe-72db-5f15-8b23-3d7b089f5755",
+   "f05c324a-82aa-596e-9a2c-6a2ee8feb26f"
+  ],
+  "missing_by_class": {
+   "unresolved_hold": 114
+  },
+  "missing_by_host": {
+   "minio-projects": 55,
+   "r2-video": 59
+  }
+ },
+ "truncated": 0,
+ "miss_count": 114
+}
+unmapped published holds by slug (operator mapping owed): {'unassigned': 59, 'green-in-between': 19, 'bluey-avatar-studio': 12, 'heyma': 3, 'trinote': 2, 'pilot': 2, 'mf-sample': 1, 'delosip': 1, 'page': 1, 'ears7': 1, 'ears7-r4': 1, 'ears7r5': 1, 'gruvato-kit-chart': 1, 'gibss': 1, 'gibkit': 1, 'tagline': 1, 'tmp': 1, 'gallery': 1, 'ev': 1, 'holoc81': 1, 'tolt-311-proof': 1, 'cack-device': 1, 'holoc89': 1}
