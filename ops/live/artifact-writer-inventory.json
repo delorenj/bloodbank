@@ -143,7 +143,9 @@
       "globs": [
         "code/*/ops/live/artifact-parity.py",
         "code/*/ops/live/artifact-service-*-proof.py",
-        "code/*/ops/live/artifact-live-probe.py"
+        "code/*/ops/live/artifact-live-probe.py",
+        "code/*/ops/live/test_artifact_parity.py",
+        "code/*/ops/live/test_live_gate.py"
       ],
       "disposition": "migrated",
       "needs": "nothing for the lock: artifact-parity.py defaults to `artifacts`; the proofs name `delo` only for read and admin lookups (admin is break-glass since 5.5)",

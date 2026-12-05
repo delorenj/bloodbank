@@ -15,3 +15,7 @@ DST="${1:-$HOME/code/bloodbank-loop}"
 SHARED="$HOME/code/33GOD/bloodbank"
 git -C "$SHARED" pull -q --rebase --autostash || true
 python3 "$SHARED/ops/systemd/redeploy-landed.py" --apply --clone "$DST" || true
+# The loop clone is not an enrolled project, so every spec/context file a story writes there is held by the
+# artifact sidecar for good and keeps the parity `sidecar` leg (and so the live-gate soak) from ever clearing.
+# Dismiss them (records stay; dry-run is the default, --apply closes them).
+python3 "$SHARED/services/artifact-sidecar/main.py" --hold-dismiss-workdir "$DST" --apply >/dev/null 2>&1 || true

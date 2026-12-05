@@ -533,6 +533,39 @@ class GitLanding(GateFixture):
         code, out = self.go()  # a dry run reports a no-op once everything is landed
         self.assertEqual(out["applied"], "no-op: already live")
 
+    def test_a_foreign_hunk_in_a_target_file_stops_the_flip_and_is_never_committed(self):
+        t = self.tmp
+        before = self.init.read_text()
+        self.init.write_text(before + "\nOTHER AGENT WIP HUNK\n")
+        code, out = self.go("--apply")
+        self.assertEqual(code, 1, out)
+        self.assertIn("initiatives.md", out["error"])
+        self.assertIn("did not write", out["error"])
+        self.assertNotIn("status: live", self.atlas.read_text())  # nothing was edited
+        self.assertNotIn("WIP HUNK", self.remote_show("plat.git", "initiatives.md"))
+        self.assertIn("OTHER AGENT WIP HUNK", self.init.read_text())  # their work is untouched
+        self.init.write_text(before)  # they commit or stash it: the gate goes through
+        code, out = self.go("--apply")
+        self.assertEqual(code, 0, out)
+        self.assertIn("status: live", self.remote_show("plat.git", "artifact-service.yaml"))
+
+    def test_a_foreign_hunk_after_the_flip_is_not_swept_in_by_the_daily_rerun(self):
+        code, out = self.go("--apply")
+        self.assertEqual(code, 0, out)
+        self.init.write_text(self.init.read_text() + "\nOTHER AGENT WIP HUNK\n")
+        code, out = self.go("--apply")
+        self.assertEqual(code, 1, out)
+        self.assertIn("did not write", out["error"])
+        self.assertNotIn("WIP HUNK", self.remote_show("plat.git", "initiatives.md"))
+        self.assertIn("OTHER AGENT WIP HUNK", self.init.read_text())
+
+    def test_a_crash_rerun_does_not_commit_a_foreign_hunk_added_after_the_crash(self):
+        self.go("--apply", "--no-git")  # the crash: our files written, journaled, not committed
+        self.init.write_text(self.init.read_text() + "\nOTHER AGENT WIP HUNK\n")
+        code, out = self.go("--apply")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("WIP HUNK", self.remote_show("plat.git", "initiatives.md"))
+
     def test_a_detached_submodule_pushes_to_its_default_branch_and_rebases_a_rejection(self):
         t = self.tmp
         sub = t / "super-work" / "all-skills"

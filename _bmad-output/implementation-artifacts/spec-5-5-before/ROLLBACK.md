@@ -74,7 +74,7 @@ item "Cloudflare R2 - video bucket (v.delo.sh)" (`yd5qvshbstx2kfn2gualwm2jwa`: `
 
 ```bash
 cd ~/docker/stacks/websites/agent-pad
-cp /home/delorenj/code/bloodbank-loop/_bmad-output/implementation-artifacts/spec-5-5-before/agent-pad-compose.yml.before compose.yml
+cp /home/delorenj/code/33GOD/bloodbank/_bmad-output/implementation-artifacts/spec-5-5-before/agent-pad-compose.yml.before compose.yml
 umask 077
 printf 'S3_ACCESS_KEY=%s\nS3_SECRET_KEY=%s\n' \
   "$(op read op://DeLoSecrets/hwatizsoschtnq5oleume6kdpu/username)" \

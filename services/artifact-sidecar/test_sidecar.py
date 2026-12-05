@@ -3237,7 +3237,7 @@ class FakeTransportTests(unittest.TestCase):
 
         args = argparse.Namespace(
             status=True, hold_show=False, all=False, hold_resolve=None, hold_publish=None,
-            hold_dismiss_replies=False, hold_reevaluate=False, dry_run=False, apply=False,
+            hold_dismiss_replies=False, hold_dismiss_workdir=None, hold_reevaluate=False, dry_run=False, apply=False,
             limit=None, basis=None, retry_outbox=False,
         )
         out = io.StringIO()
@@ -4224,6 +4224,45 @@ class DismissReplyTextHoldsTests(unittest.TestCase):
         self.assertEqual(d.kind, "error")
         self.assertIn("dismissed", d.detail)
         self.assertFalse(h.state.resolve_hold("nope", "bb"))
+
+    def _hold_in(self, h, workdir, name):
+        env = tool_completed_envelope(
+            path=str(workdir / "_bmad-output" / name), content=f"body {name}", working_directory=str(workdir))
+        [d] = h.sidecar.process(env)
+        self.assertEqual(d.kind, "held", d.detail)
+
+    def test_dismiss_workdir_matches_the_clone_and_below_but_not_a_prefix_sibling(self):
+        h = self._world()
+        clone = h.tmp / "bloodbank-loop"
+        self._hold_in(h, clone, "a.md")
+        self._hold_in(h, clone / "services" / "artifact-service", "b.md")
+        self._hold_in(h, h.tmp / "bloodbank-loop-other", "c.md")
+        dry = h.sidecar.dismiss_workdir_holds(str(clone), apply=False)
+        self.assertEqual((dry["mode"], dry["matched"], dry["dismissed"]), ("dry-run", 2, 0))
+        self.assertEqual(len(h.state.holds()), 3)
+        done = h.sidecar.dismiss_workdir_holds(str(clone) + "/", apply=True)
+        self.assertEqual((done["matched"], done["dismissed"]), (2, 2))
+        [left] = h.state.holds()
+        self.assertTrue(left["working_directory"].endswith("bloodbank-loop-other"))
+        self.assertEqual(len(h.state.holds(include_resolved=True)), 3)  # records kept
+        again = h.sidecar.dismiss_workdir_holds(str(clone), apply=True)
+        self.assertEqual((again["matched"], again["dismissed"]), (0, 0))
+        self.assertEqual(h.drain(), [])
+
+    def test_dismiss_workdir_refuses_a_relative_or_empty_path(self):
+        h = self._world()
+        for bad in ("", "relative/dir", "/"):
+            with self.assertRaises(ValueError):
+                h.sidecar.dismiss_workdir_holds(bad)
+
+    def test_a_dismissed_workdir_hold_cannot_be_published(self):
+        h = self._world()
+        self._hold_in(h, h.tmp / "clone", "a.md")
+        [hold] = h.state.holds()
+        h.sidecar.dismiss_workdir_holds(str(h.tmp / "clone"), apply=True)
+        d = h.sidecar.publish_resolution(hold["hold_id"])
+        self.assertEqual(d.kind, "error")
+        self.assertIn("dismissed", d.detail)
 
 
 if __name__ == "__main__":

@@ -46,6 +46,10 @@ commands = [
   "cd $HOME/code/skillex/all-skills/artifacts/scripts && python3 -m pytest -q -p no:cacheprovider .",
   "python3 -m unittest discover -s ops/systemd -p 'test_redeploy_landed.py'",
   "python3 -m unittest discover -s ops/live -p 'test_artifact_parity.py'",
+  "python3 -m unittest discover -s ops/live -p 'test_live_gate.py'",
+  "python3 -m unittest discover -s ops/live -p 'test_artifact_writer_inventory.py'",
+  "python3 ops/live/artifact-writer-inventory.py --strict >/dev/null",
+  "cd services/artifact-sidecar && /home/delorenj/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m pytest test_broker.py -q -p no:cacheprovider",
 ]
 command_timeout_min = 30     # per-command wall-clock bound (minutes); a command running past it is killed and fails as an ordinary verify failure
 stream_capture_kb = 256      # per-stream cap (KiB) on the verifier stdout/stderr retained under the run's verify/ directory; the TAIL is kept and the journal records the full byte count plus a truncation flag. 0 = capture nothing (records still land, with null pointers)

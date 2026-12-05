@@ -24,6 +24,11 @@ and `mc` is found under /opt/homebrew/bin):
 Local-only steps (they need the vault):
 
   R  the shared R2 keys (item "Cloudflare R2 - video bucket (v.delo.sh)") are refused on a list of `video`
+  T  both shared Cloudflare tokens of the before-state (the R2 writer e245dca1 and the cache purge token
+     81fc35db) read back `status: disabled` (read-only GET /user/tokens/<id> with the account's global key)
+  G  the live `agent-general` policy equals the committed file (action order aside), and that file denies
+     bucket-config and delete rights on `artifact-staging` (so a `delo` command cannot make staging public,
+     drop its ILM rule or delete a staged blob: AD-8 "ILM is the only reaper")
   A  the `agent-pad-upload` container (its S3 credential comes from op refs, not a root env file) lists
      `holocene-auto`, and a put into `projects` from inside it is refused
   W  the service writes with its OWN tokens: `artifact-service-r2-publish-proof.py` run under the unit's env.op
@@ -406,6 +411,66 @@ def step_shared_r2() -> dict:
     return {"key_id": ak[:8], "refused": refused}
 
 
+def cf_get(path: str, email: str, key: str) -> dict:
+    request = urllib.request.Request(f"https://api.cloudflare.com/client/v4{path}",
+                                     headers={"X-Auth-Email": email, "X-Auth-Key": key, "User-Agent": "artifact-proof/1"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read())
+    except (urllib.error.URLError, OSError, ValueError):
+        return {}
+
+
+def step_shared_tokens() -> dict:
+    """T. Both shared Cloudflare tokens (R2 writer, cache purge) are disabled, read back, not trusted from the record."""
+    ids = [t["id"] for t in json.loads((BEFORE / "cloudflare-shared-tokens.json").read_text())]
+    email = op_read("op://DeLoSecrets/Cloudflare/username")
+    gkey = op_read("op://DeLoSecrets/Cloudflare/globalAPIToken")
+    out: dict = {}
+    check("T the Cloudflare account credential resolves from the vault", bool(email and gkey))
+    for token_id in ids:
+        status = (cf_get(f"/user/tokens/{token_id}", email, gkey).get("result") or {}).get("status") if email and gkey else None
+        check(f"T shared Cloudflare token {token_id[:8]} reads back disabled", status == "disabled", f"status {status}")
+        out[token_id[:8]] = status
+    gkey = ""
+    check("T the before-state names exactly two shared tokens", len(ids) == 2, f"{len(ids)} ids")
+    return out
+
+
+# Statements the committed agent-general policy must carry for artifact-staging (bucket and objects).
+STAGING_DENIED = ("s3:Delete*", "s3:PutBucket*", "s3:PutLifecycleConfiguration")
+
+
+def _canon_policy(policy: dict) -> list:
+    out = []
+    for st in policy.get("Statement", []):
+        norm = {k: (sorted(v) if isinstance(v, list) else v) for k, v in st.items() if k != "Sid"}
+        out.append(json.dumps(norm, sort_keys=True))
+    return sorted(out)
+
+
+def step_agent_general_policy() -> dict:
+    """G. The live policy is the committed file, and the file keeps staging's config and blobs out of `delo`'s reach."""
+    import rootbg  # noqa: PLC0415  break-glass root for `mc admin policy info`
+    path = Path.home() / "docker" / "stacks" / "persistence" / "minio" / "policies" / "agent-general-no-artifact-write.json"
+    filed = json.loads(path.read_text())
+    denies = [st for st in filed.get("Statement", []) if st.get("Effect") == "Deny"
+              and {"arn:aws:s3:::artifact-staging", "arn:aws:s3:::artifact-staging/*"} <= set(st.get("Resource", []))]
+    actions = {a for st in denies for a in st.get("Action", [])}
+    check("G the committed agent-general policy denies delete and bucket config on artifact-staging",
+          set(STAGING_DENIED) <= actions, f"{sorted(actions)}")
+    check("G ... and never denies PutObject there (agents may stage with `delo` too)",
+          "s3:PutObject" not in actions and "s3:Put*" not in actions and "s3:*" not in actions)
+    r = rootbg.mc(["admin", "policy", "info", rootbg.ALIAS, "agent-general-no-artifact-write", "--json"], timeout=60, text=True)
+    try:
+        live = json.loads(r.stdout).get("policyInfo", {}).get("Policy") or {}
+    except ValueError:
+        live = {}
+    check("G the live agent-general policy equals the committed file (action order aside)",
+          bool(live) and _canon_policy(live) == _canon_policy(filed), f"exit {r.returncode}")
+    return {"staging_denied": sorted(actions)}
+
+
 def step_agent_pad() -> dict:
     """A. The agent-pad upload proxy holds the agent-general credential, not root."""
     out: dict = {}
@@ -488,6 +553,8 @@ def main(argv: list | None = None) -> int:
     machine_steps(m, args.ssh or "local", args.tag, args.timeout, result)
     if not args.ssh:
         result["shared_r2"] = step_shared_r2()
+        result["shared_tokens"] = step_shared_tokens()
+        result["agent_general_policy"] = step_agent_general_policy()
         result["agent_pad"] = step_agent_pad()
         if not args.skip_service_writes:
             result["service_writes"] = step_service_writes(args.timeout)

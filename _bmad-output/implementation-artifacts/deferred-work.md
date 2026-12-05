@@ -333,14 +333,14 @@ location: ops/live/artifact-writer-inventory.py (build_report), ops/live/artifac
 source_spec: `spec-5-4-scoped-credentials-and-inventory.md`
 severity: medium
 reason: build_report fails only on unclassified hits or open entries (ops/live/artifact-writer-inventory.py). The registry marks client-backfill (alias deloroot), waybill-audit (ARTIFACTS_MC_ALIAS default delo), holocene-artifacts-api (mc ls with delo plus the SHARED R2 item) and parity-and-proofs (artifact-parity.py default delo) as read-only, each with a non-empty `needs`. Story 5.5 removes root from agents and revokes the shared token; if it gates only on exit 0, these four readers fail with AccessDenied or an unresolvable credential. Settle it in 5.5's lock design: either migrate the four to `artifacts`/`artifacts-video`/the reader item first, or add a strict mode that fails while any hit entry still has a `needs`.
-status: open
+status: resolved (epic 5 gate: `artifact-writer-inventory.py --strict` is the lock gate and exits 0 now; the registry also lists the parity and live-gate tests as classified proofs, and a self-scan test fails when any file of this checkout hits a pattern unclassified)
 
-### DW-43: No server-side sweep of other MinIO writers (other users, root's other service accounts, tiny-chungus) backs the "service is the only writer" claim.
-origin: spec-deferred e1936e0c48f1
+### DW-43: Residual sweep of MinIO writers: ship-board-rw and the tiny-chungus alias sweep remain; the other service accounts are scoped.
+origin: spec-deferred e1936e0c48f1 (rewritten at the epic 5 gate)
 location: _bmad-output/implementation-artifacts/spec-5-5-before/mc-admin-user-list.json, delorenj-svcaccts.jsonl
 source_spec: `spec-5-5-lock-writes-retire-legacy.md`
-severity: medium
-reason: The lock covers what the intent names: agent-side root aliases, the Mac svcacct M1PB, agent-pad and the two shared R2 tokens. The before state lists other users (artcraft-full, ship-board-rw, damian-upload and others) and root service accounts such as "Telnyx call recordings" and "earshot-private-device" with no impliedPolicy, so they inherit root and can write projects/share. tiny-chungus's mc config was not checked. These existed before this story. Settle it with a policy-by-policy audit of every user and svcacct against projects/share/artifact-private, plus an alias sweep on tiny-chungus.
+severity: low
+reason: The epic 5 gate re-read the service accounts. The four accounts the first note called root-inheriting (artcraft-full, damian-upload, and the others) carry their own scoped policies; the only service account that inherited root was M1PBXV and it is disabled. What stays open is ship-board-rw (its policy still reaches projects; the ship board is a separate consumer, so it is not changed here) and the alias sweep on tiny-chungus (its mc config was never read; it is a separate host and is not reachable from this gate). Both pre-date I-16; the writer inventory covers the repos and agent hosts and cannot see them.
 status: open
 
 ### DW-44: The lock proof does not verify that the shared Cloudflare purge token 81fc35db is disabled; step R only checks that the R2 S3 keys are refused.
@@ -349,7 +349,7 @@ location: ops/live/artifact-lock-proof.py step_shared_r2
 source_spec: `spec-5-5-lock-writes-retire-legacy.md`
 severity: medium
 reason: The cutover record says both shared tokens were disabled, but no automated check reads token 81fc35db's status back. Settle it with a GET /user/tokens/81fc35db... (or a purge attempt with that token) inside artifact-lock-proof.py.
-status: open
+status: resolved (epic 5 gate: `artifact-lock-proof.py` step T reads both shared Cloudflare tokens (e245dca1, 81fc35db) back and fails unless each is disabled)
 
 ### DW-45: artifact-service-share-proof.py's POLICIES lists three service policies, but the service user has four (artifact-service-private-rw was added by the private-sink story), so the S check fails.
 origin: spec-deferred de5813eae3f2
@@ -357,7 +357,7 @@ location: ops/live/artifact-service-share-proof.py:72
 source_spec: `spec-5-5-lock-writes-retire-legacy.md`
 severity: low
 reason: Rerun at review: 113/114, "FAIL S: exactly the three committed policies are attached" with attached = private-rw, projects-rw, share-rw, staging-ro. private-rw was already attached in the before state, so this predates 5.5. Fix by adding the private policy to POLICIES (and its committed-file comparison) or by checking a superset.
-status: open
+status: resolved (epic 5 gate: POLICIES in `artifact-service-share-proof.py` is the four policies and the check text says four)
 
 ### DW-46: Unreadable `deferred:` items in spec-5-6-parity-and-live-status.md
 origin: spec-deferred-malformed 7a9de2b1700f
@@ -365,7 +365,7 @@ location: n/a
 source_spec: `spec-5-6-parity-and-live-status.md`
 severity: low
 reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str); item 2: not a mapping (got str); item 3: not a mapping (got str); item 4: not a mapping (got str). Read `spec-5-6-parity-and-live-status.md`'s frontmatter and re-file them by hand.
-status: open
+status: resolved (epic 5 gate: the four items are re-filed as DW-48 to DW-51; the oversized note stays in the spec)
 
 ### DW-47: The ops/live test suites (artifact-parity, live-gate) and the promtool rule test run in no mise task or CI step.
 origin: spec-deferred fa77a150dde6
@@ -373,4 +373,60 @@ location: mise.toml, .github/workflows/ci.yml, ops/live/
 source_spec: `spec-5-6-parity-and-live-status.md`
 severity: medium
 reason: mise.toml unittest discover entries cover only agent-hooks and cli/tests; .github/workflows/ci.yml has no ops/live step; spec-2-4 already records the same gap for ops/live. The unattended live gate (flip plus push) and the streak it reads are therefore guarded only by hand-run tests. Pre-existing for the whole ops/live tree; the fix is repo-wide wiring (a smoketest:live-ops task chained into smoketest:ops or CI, plus an automated promtool run).
+status: open (epic 5 gate: the artifact-parity, live-gate, writer-inventory and sidecar broker suites now run in the bmad-loop [verify] list in .bmad-loop/policy.toml; the repo-wide mise or CI step and the promtool run remain)
+
+### DW-48: Parity audit coverage keys on max(ledger.updated_at) with no write-kind column, so a later non-write ledger transition can mask a direct rewrite and ledger pruning would cause false direct_write misses.
+origin: spec-deferred (spec-5-6 frontmatter item 2, re-filed at the epic 5 gate)
+location: ops/live/artifact-parity.py (leg_published coverage)
+source_spec: `spec-5-6-parity-and-live-status.md`
+severity: low
+reason: A direct rewrite needs a write path that no longer exists since 5.5 (the lock refuses it), so the mask needs a refused write plus a later ledger touch. The fix needs a ledger column the service does not carry, which is a schema change for a case the lock already closes. Revisit if the ledger gains pruning.
+status: open
+
+### DW-49: No soak stall signal: nothing alerts when the zero streak stays at 0 for N days.
+origin: spec-deferred (spec-5-6 frontmatter item 3, re-filed at the epic 5 gate)
+location: ops/live/artifact-parity.py, monitoring alert rules
+source_spec: `spec-5-6-parity-and-live-status.md`
+severity: medium
+reason: The ArtifactParityStale alert fires when the reconciler stops running, not when it runs clean-of-progress. Until the hook leg's unpaired calls (DW-50) are settled the streak cannot reach 7, and the stall would be silent. Add a Prometheus rule on artifact_parity_zero_streak_days that pages when it is 0 for 3 days after the first run.
+status: open
+
+### DW-50: The hook leg counts about 5 to 7 genuinely unpaired tool calls per day (a rejected edit, a crashed agent) that no write ever follows, so the 7 day streak cannot reach zero without an owner decision.
+origin: epic 5 gate
+location: ops/live/artifact-parity.py (leg_hook)
+source_spec: `spec-5-6-parity-and-live-status.md`
+severity: medium
+reason: The query is now set based and runs in about 2 s (the old one timed out), so the count is real: tool.requested events for a write command with no tool.completed and no artifact. Options are a tolerance (a few per day, named in the live-gate config), an exemption list of tool_call_ids a person reviewed, or a longer pairing window. This changes what counts as parity, so it is the owner's call; the leg keeps reporting the misses meanwhile.
+status: open (Needs Jarad: pick the tolerance)
+
+### DW-51: Sidecar attribution holds from the bmad-loop clone: tooling is in place, the live dismissal has to run once from the shared checkout.
+origin: spec-deferred (spec-5-6 frontmatter item 3, re-filed at the epic 5 gate)
+location: services/artifact-sidecar/main.py (--hold-dismiss-workdir), ops/bmad-loop-landed.sh
+source_spec: `spec-5-6-parity-and-live-status.md`
+severity: medium
+reason: The sidecar leg read 31 holds, all captured from /home/delorenj/code/bloodbank-loop. `main.py --hold-dismiss-workdir DIR --apply` dismisses them and the landing hook now runs it after every landing, so new loop captures do not accumulate. The first dismissal runs from the shared checkout once this code lands there.
+status: open (task added, runs after the next landing)
+
+### DW-52: Install drift for the sidecar unit and no automatic unit-header refresh.
+origin: epic 5 gate
+location: ops/systemd/artifact-sidecar/, ~/.config/systemd/user/bloodbank-artifact-sidecar.service
+source_spec: `spec-5-5-lock-writes-retire-legacy.md`
+severity: low
+reason: The installed artifact-service and vault-projector units were refreshed from the repo at the gate (comment-only differences). The sidecar unit was not touched: restarting it is a separate change and redeploy-landed.py restarts on code, not on unit text, so a unit comment drifts until someone copies it. Add a unit-text compare to redeploy-landed.py's dry run.
+status: open
+
+### DW-53: spec-5-5-before/ROLLBACK.md is written but has never been exercised.
+origin: epic 5 gate
+location: _bmad-output/implementation-artifacts/spec-5-5-before/ROLLBACK.md
+source_spec: `spec-5-5-lock-writes-retire-legacy.md`
+severity: low
+reason: Running it would re-open the root and shared-token paths the lock closed, and the two shared Cloudflare tokens are disabled, not deleted (a rollback is re-enabling them). The path in step 5 was corrected at the gate. A dry rehearsal against a scratch bucket is the only safe exercise and has no owner yet.
+status: open
+
+### DW-54: The writer inventory keeps cosmetic "gone" entries for files and consumers that no longer exist.
+origin: epic 5 gate
+location: ops/live/artifact-writer-inventory.json
+source_spec: `spec-5-4-scoped-credentials-and-inventory.md`
+severity: low
+reason: The entries read gone in the report and do not fail the strict gate; they document what was migrated away. Prune them once the soak has passed.
 status: open

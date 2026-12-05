@@ -313,6 +313,33 @@ class ShippedRegistry(unittest.TestCase):
             self.assertIsNotNone(entry_, rel)
             self.assertEqual(entry_["disposition"], disposition, rel)
 
+    def test_every_file_of_this_checkout_that_hits_a_pattern_is_classified(self):
+        """The gate runs in the [verify] step: a story that adds a file naming a pattern must register it."""
+        reg = inv.load_registry(inv.DEFAULT_REGISTRY)
+        patterns = inv.compile_patterns(reg)
+        repo = HERE.parent.parent
+        skip = set(reg["skip_dirs"]) | {"__pycache__", "node_modules", ".venv"}
+        hits = {}
+        for sub in ("ops", "services", "schemas", "scripts", "docs"):
+            base = repo / sub
+            for path in (base.rglob("*") if base.is_dir() else []):
+                if not path.is_file() or path.is_symlink() or skip & set(path.relative_to(repo).parts):
+                    continue
+                if not inv.wanted(path.name, set(reg["scan_extensions"])):
+                    continue
+                try:
+                    data = path.read_bytes()
+                except OSError:
+                    continue
+                if not inv.is_text(data[:4096]):
+                    continue
+                found = inv.scan_text(data, patterns)
+                if found:
+                    hits[f"code/bloodbank/{path.relative_to(repo).as_posix()}"] = found
+        report = inv.build_report(hits, reg)
+        self.assertEqual(report["unclassified"], [])
+        self.assertEqual(report["open"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

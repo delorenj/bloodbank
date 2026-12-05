@@ -1495,6 +1495,40 @@ class Sidecar:
             "reason": self.REPLY_TEXT_DISMISS_REASON,
         }
 
+    WORKDIR_DISMISS_REASON = (
+        "capture from a bmad-loop clone: story scratch, not a deliverable "
+        "(the clone is not an enrolled project)"
+    )
+
+    def dismiss_workdir_holds(self, workdir: str, *, apply: bool = False) -> dict[str, Any]:
+        """Dismiss every unresolved hold whose working directory is `workdir` or below it.
+
+        A bmad-loop clone (isolation = none) writes spec and context files that no registry repo_path
+        covers, so each one is held for good. The landing hook dismisses them per epic. Records and
+        bytes stay (nothing is deleted). Dry-run by default; idempotent; a sibling path that merely
+        shares the prefix (`<dir>-other`) is not matched.
+        """
+        root = str(workdir or "").rstrip("/")
+        if not root or not root.startswith("/"):
+            raise ValueError("workdir must be an absolute path")
+        matched: list[str] = []
+        for record in self.state.holds():
+            wd = str(record.get("working_directory") or "").rstrip("/")
+            if wd == root or wd.startswith(root + "/"):
+                matched.append(record["hold_id"])
+        dismissed = 0
+        if apply:
+            for hold_id in matched:
+                if self.state.dismiss_hold(hold_id, self.WORKDIR_DISMISS_REASON):
+                    dismissed += 1
+        return {
+            "mode": "apply" if apply else "dry-run",
+            "workdir": root,
+            "matched": len(matched),
+            "dismissed": dismissed,
+            "reason": self.WORKDIR_DISMISS_REASON,
+        }
+
     def reevaluate_holds(
         self,
         *,

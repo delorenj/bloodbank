@@ -17,8 +17,9 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
              (no location row, or no ledger row for its artifact), `write_after_ledger` (objects
              newer than the artifact's last ledger update by more than --republish-slack-minutes;
              id suffix #after-ledger), `present_after_delete` (tombstoned but objects remain;
-             #after-delete). Hubs, hidden and legacy <project>/<uuid>/ layouts are ignored;
-             pre-cutover locations and non-standard layouts are only counted in the detail.
+             #after-delete). Hubs, hidden names and the ship-board prefix are ignored; pre-cutover
+             locations are only counted in the detail. Any other post-cutover key outside the layout
+             (legacy <project>/<uuid>/, flat keys, shallow share/private keys) is a `direct_write_nonstandard`.
              Candystore is not consulted here: facts are the `command` leg's job.
   sidecar    artifact-sidecar captures against the artifact.create commands it sent (story 5.2):
              unresolved holds; commands awaiting a terminal reply (`sidecar-command:<id>`, pending
@@ -111,6 +112,8 @@ CUTOVER_FILE = Path(__file__).resolve().parent / "artifact-lock-cutover.json"
 # projector's env.op reads. Used only to list the bucket for the published audit.
 PRIVATE_OP_ITEM = "2azj69rbv4w5e46jk5vaz8e4s2"
 PRIVATE_ALIAS = "parityprivate"
+# Buckets that always hold pre-lock history; an empty listing of one is a broken source (see Sources.mc_list).
+CANARY_BUCKETS = ("projects", "share")
 PRIVATE_ENDPOINT = "https://s3.delo.sh"
 # Non-final ledger rows nobody can resolve (a retryable `failed` whose blob is gone for good), by command_id,
 # each with the reason. Tracked in git so an acknowledgment is reviewed, never an invisible local file.
@@ -126,6 +129,8 @@ TOKEN_RE = re.compile(r"^[0-9a-f]{16,}$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 FACT_CHUNK = 200
+PSQL_TIMEOUT_S = 180
+PSQL_STATEMENT_TIMEOUT_MS = 170_000  # server side, just under the client timeout
 STAGES = (
     "sidecar_hold_tool_write", "sidecar_hold_reply", "sidecar_hold_other",
     "sidecar_outbox_pending", "sidecar_outbox_exhausted", "sidecar_command_rejected",
@@ -240,6 +245,11 @@ class Sources:
             if row.get("type") == "file" and row.get("key"):
                 rows.append({"key": row["key"], "mtime": row.get("lastModified"),
                              "size": row.get("size", 0)})
+        # Vacuous-clean canary: `mc ls --json --recursive` on an alias that is not configured treats the
+        # path as a local directory and exits 0 with no output. projects and share always hold the
+        # pre-lock history, so an empty listing is a broken source, never a clean audit.
+        if not rows and bucket in CANARY_BUCKETS:
+            raise SourceError(f"mc ls {bucket} listed no objects (alias {alias!r} missing or bucket unreadable?)")
         return rows
 
     def r2_videos(self) -> list[dict]:
@@ -258,7 +268,10 @@ class Sources:
                               f"{(proc.stdout or proc.stderr).strip()[:200]}") from exc
         if not payload.get("ok"):
             raise SourceError(f"video.py --list: {payload.get('error', 'not ok')}")
-        return list(payload.get("videos", []))
+        videos = list(payload.get("videos", []))
+        if not videos:  # same canary as mc_list: the video bucket holds pre-lock history
+            raise SourceError("video.py --list listed no videos (reader token or bucket unreadable?)")
+        return videos
 
     def psql_rows(self, sql: str) -> list[dict]:
         """SELECT through Candystore; the SQL must produce one JSON object per row."""
@@ -267,9 +280,17 @@ class Sources:
             "docker exec -i candystore-postgres psql -U candystore -d candystore"))
         if prefix and prefix[0] == "docker" and not shutil.which("docker"):
             prefix[0] = "/usr/bin/docker"  # a stripped executor PATH
+        # The client timeout only kills `docker exec`; the backend would keep running (a 4 minute orphan per
+        # failed run). A server side statement_timeout just under it ends the query with the client.
+        pgopts = f"-c statement_timeout={PSQL_STATEMENT_TIMEOUT_MS}"
+        env = None
+        if prefix[:2] == ["docker", "exec"] or prefix[:2] == ["/usr/bin/docker", "exec"]:
+            prefix = [*prefix[:2], "-e", f"PGOPTIONS={pgopts}", *prefix[2:]]
+        else:
+            env = {**os.environ, "PGOPTIONS": pgopts}
         try:
             proc = subprocess.run([*prefix, "-At", "-v", "ON_ERROR_STOP=1", "-c", sql],
-                                  capture_output=True, text=True, timeout=180)
+                                  capture_output=True, text=True, timeout=PSQL_TIMEOUT_S, env=env)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise SourceError(f"candystore query: {exc}") from exc
         if proc.returncode != 0:
@@ -398,46 +419,72 @@ def minio_artifacts(rows: list[dict], bad: Counter | None = None) -> dict:
     return out
 
 
-def nonstandard_recent(rows: list[dict], cutoff: dt.datetime, bad: Counter | None = None) -> dict:
-    """Recent objects in the projects bucket that sit outside <project>/<date>/<name>/ (and are not hubs).
+HUB_RE = re.compile(r"^index-[0-9a-f]{12,64}\.html$")
+# The one approved writer outside the service: MinIO user `ship-board` may PutObject on
+# projects/33god/<uuid>/g33-ship-board/* only (ops/live/artifact-writer-inventory.json, entry ship-board).
+SHIP_BOARD = ("33god", "g33-ship-board")
 
-    Another writer (pjangler evidence, pre-date layouts) bypasses publish.py, so no published event can
-    exist for them; they are counted in the leg detail so the gap is visible instead of silently ignored."""
-    out: Counter = Counter()
+
+def is_hub(parts: list[str]) -> bool:
+    """The service's own hubs: `<project>/index-<token>.html` and `<project>/<date>/index-<token>.html`."""
+    return bool(HUB_RE.match(parts[-1])) and (len(parts) == 2 or (len(parts) == 3 and bool(DATE_RE.match(parts[1]))))
+
+
+def is_ship_board(parts: list[str]) -> bool:
+    return len(parts) >= 4 and parts[0] == SHIP_BOARD[0] and bool(UUID_RE.match(parts[1])) and parts[2] == SHIP_BOARD[1]
+
+
+def nonstandard_objects(rows: list[dict], cutoff: dt.datetime, bad: Counter | None = None) -> dict:
+    """Objects in the projects bucket that sit outside <project>/<date>/<name>/ (hubs and the ship-board
+    prefix excepted) and are newer than the cutover: {group: {"count", "newest"}}, grouped by the first two key
+    parts. Since the 5.5 lock nothing but the service writes there, so each one is a direct write the
+    published leg turns into a miss."""
+    out: dict = {}
     for row in rows:
         parts = row["key"].split("/")
-        if parts[-1].startswith("index-") or (len(parts) >= 4 and DATE_RE.match(parts[1])):
+        if is_hub(parts) or is_ship_board(parts) or (len(parts) >= 4 and DATE_RE.match(parts[1])):
             continue
         mtime = parse_ts(row.get("mtime"))
         if mtime is None:
             if bad is not None:
                 bad["minio-projects"] += 1
-        elif mtime >= cutoff:
-            out["/".join(parts[:2])] += 1
-    return dict(out)
+        elif mtime > cutoff:
+            ent = out.setdefault("/".join(parts[:2]), {"count": 0, "newest": mtime})
+            ent["count"] += 1
+            ent["newest"] = max(ent["newest"], mtime)
+    return out
+
+
+def nonstandard_recent(rows: list[dict], cutoff: dt.datetime, bad: Counter | None = None) -> dict:
+    """{group: object count} view of nonstandard_objects (the leg detail)."""
+    return {k: v["count"] for k, v in nonstandard_objects(rows, cutoff, bad).items()}
 
 
 def _count_stray(row: dict, cutoff: dt.datetime | None, bad: Counter | None, stray: Counter | None, host: str,
-                 bucket: str) -> None:
-    """A key outside the bucket's layout: counted in `stray` when newer than the cutover, in `bad` when its
-    mtime cannot be read (then nobody can say whether it is newer)."""
+                 bucket: str, stray_rows: list | None = None) -> None:
+    """A key outside the bucket's layout: counted in `stray` (and listed in `stray_rows`, by key hash, never the
+    key: a share key's first part is its token) when newer than the cutover, in `bad` when its mtime cannot be
+    read (then nobody can say whether it is newer)."""
     mtime = parse_ts(row.get("mtime"))
     if mtime is None:
         if bad is not None:
             bad[host] += 1
     elif stray is not None and cutoff is not None and mtime > cutoff:
         stray[bucket] += 1
+        if stray_rows is not None:
+            stray_rows.append({"host": host, "bucket": bucket, "newest": mtime,
+                               "digest": hashlib.sha256(row["key"].encode()).hexdigest()[:12]})
 
 
 def share_artifacts(rows: list[dict], bad: Counter | None = None, cutoff: dt.datetime | None = None,
-                    stray: Counter | None = None) -> dict:
+                    stray: Counter | None = None, stray_rows: list | None = None) -> dict:
     """share bucket rows -> {(name, sha256(token)): {...}}; the token itself is never reported.
     Keys at another depth (or without a token) are counted in `stray` when newer than `cutoff`."""
     out: dict = {}
     for row in rows:
         parts = row["key"].split("/")
         if len(parts) < 3 or not TOKEN_RE.match(parts[0]):
-            _count_stray(row, cutoff, bad, stray, "minio-share", "share")
+            _count_stray(row, cutoff, bad, stray, "minio-share", "share", stray_rows)
             continue
         mtime = parse_ts(row.get("mtime"))
         if mtime is None:
@@ -452,7 +499,7 @@ def share_artifacts(rows: list[dict], bad: Counter | None = None, cutoff: dt.dat
 
 
 def private_artifacts(rows: list[dict], bad: Counter | None = None, cutoff: dt.datetime | None = None,
-                      stray: Counter | None = None) -> dict:
+                      stray: Counter | None = None, stray_rows: list | None = None) -> dict:
     """artifact-private rows -> {(slug, name): {newest, files}} (layout `<slug>/<name>/...`, hidden names skipped).
     Keys at a shallower depth are counted in `stray` when newer than `cutoff`."""
     out: dict = {}
@@ -461,7 +508,7 @@ def private_artifacts(rows: list[dict], bad: Counter | None = None, cutoff: dt.d
         if parts[0].startswith(".") or (len(parts) > 1 and parts[1].startswith(".")):
             continue
         if len(parts) < 3:
-            _count_stray(row, cutoff, bad, stray, "minio-private", "private")
+            _count_stray(row, cutoff, bad, stray, "minio-private", "private", stray_rows)
             continue
         mtime = parse_ts(row.get("mtime"))
         if mtime is None:
@@ -511,10 +558,12 @@ def leg_published(src: Sources, now: dt.datetime, a) -> dict:
         project_rows = src.mc_list("projects")
         bad_mtime: Counter = Counter()
         projects = minio_artifacts(project_rows, bad_mtime)
-        nonstandard = nonstandard_recent(project_rows, cutover, bad_mtime)
+        nonstandard_found = nonstandard_objects(project_rows, cutover, bad_mtime)
+        nonstandard = {k: v["count"] for k, v in nonstandard_found.items()}
         stray: Counter = Counter()
-        share = share_artifacts(src.mc_list("share"), bad_mtime, cutover, stray)
-        private = private_artifacts(src.mc_list("artifact-private"), bad_mtime, cutover, stray)
+        stray_rows: list = []
+        share = share_artifacts(src.mc_list("share"), bad_mtime, cutover, stray, stray_rows)
+        private = private_artifacts(src.mc_list("artifact-private"), bad_mtime, cutover, stray, stray_rows)
         videos = src.r2_videos()
         locations, last_ledger = read_service_locations(src, a.service_db)
     except (SourceError, sqlite3.Error) as exc:
@@ -566,6 +615,18 @@ def leg_published(src: Sources, now: dt.datetime, a) -> dict:
         by_host[host] += 1
         by_class[cls] += 1
         misses.append({"id": mid + suffix, "age_s": age_s(newest, now), "host": host, "class": cls, **ctx})
+    # A key outside the bucket's layout, newer than the lock, is a direct write that the layout-keyed audit above
+    # cannot see (it has no location to look up): every one is a miss once it is past grace, whatever its shape.
+    strays = [("minio-projects", f"minio-projects:{group}#nonstandard", ent["newest"], {"objects": ent["count"]})
+              for group, ent in nonstandard_found.items()]
+    strays += [(r["host"], f"{r['host']}:stray@{r['digest']}#nonstandard", r["newest"], {}) for r in stray_rows]
+    for host, mid, newest, ctx in strays:
+        if newest > grace:
+            pending += 1
+            continue
+        by_host[host] += 1
+        by_class["direct_write_nonstandard"] += 1
+        misses.append({"id": mid, "age_s": age_s(newest, now), "host": host, "class": "direct_write_nonstandard", **ctx})
     leg["expected"] = sum(expected_by_host.values())
     leg["pending_in_grace"] = pending
     leg["detail"] = {"cutover_utc": cutover.isoformat(timespec="seconds"), "service_locations": len(locations),
@@ -834,14 +895,18 @@ def leg_hook(src: Sources, now: dt.datetime, a) -> dict:
     since = now - dt.timedelta(hours=a.hook_hours)
     grace = now - dt.timedelta(minutes=a.grace_minutes)
     tools = ",".join(sql_str(t) for t in WRITE_FAMILY)
+    # Set based: the completed call ids of the window are collected once and hash joined. The earlier
+    # correlated `exists(... c.data @> jsonb_build_object(...))` ran a detoasting scan of every completed row
+    # after each request (234 s on the 43 GB events table, past the 180 s client timeout); this form takes ~2 s.
     sql = (
-        "select row_to_json(t) from (select r.id::text as id, r.time, r.actor->>'cli' as cli, "
-        "r.data->>'tool_name' as tool, r.data->>'tool_call_id' as call_id, "
-        "exists (select 1 from events c where c.type = 'bloodbank.agent.tool.completed' "
-        "and c.time >= r.time and c.data @> jsonb_build_object('tool_call_id', r.data->>'tool_call_id')) as done "
-        f"from events r where r.type = 'bloodbank.agent.tool.requested' and r.time > {sql_str(since.isoformat())} "
-        f"and r.time < {sql_str(grace.isoformat())} and lower(r.data->>'tool_name') in ({tools}) "
-        "and coalesce(r.data->>'tool_call_id', '') <> '') t")
+        "with req as (select r.id::text as id, r.time, r.actor->>'cli' as cli, r.data->>'tool_name' as tool, "
+        "r.data->>'tool_call_id' as call_id from events r where r.type = 'bloodbank.agent.tool.requested' "
+        f"and r.time > {sql_str(since.isoformat())} and r.time < {sql_str(grace.isoformat())} "
+        f"and lower(r.data->>'tool_name') in ({tools}) and coalesce(r.data->>'tool_call_id', '') <> ''), "
+        "done as materialized (select distinct c.data->>'tool_call_id' as call_id from events c "
+        "where c.type = 'bloodbank.agent.tool.completed' and c.time >= (select min(time) from req)) "
+        "select row_to_json(t) from (select req.id, req.time, req.cli, req.tool, req.call_id, "
+        "(done.call_id is not null) as done from req left join done on done.call_id = req.call_id) t")
     try:
         rows = src.psql_rows(sql)
     except SourceError as exc:
@@ -1352,8 +1417,44 @@ def parse_args(argv=None):
     return a
 
 
+LOCK_FILE = ".run.lock"
+EXIT_BUSY = 4
+
+
+@contextlib.contextmanager
+def run_lock(state_dir: Path):
+    """Exclusive, non blocking flock for a run that writes state. Two overlapping runs (the hourly Candybar
+    and a manual one, or a slow run and the next tick) would race on streak.json, last-report.json and the
+    textfile, and the later writer's older view would win. Yields False when another run holds it."""
+    import fcntl
+    state_dir.mkdir(parents=True, exist_ok=True)
+    handle = open(state_dir / LOCK_FILE, "a")
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
 def main(argv=None, src: Sources | None = None) -> int:
     a = parse_args(argv)
+    if a.no_state:  # writes nothing shared: nothing to serialize
+        return run(a, src)
+    with run_lock(a.state_dir) as got:
+        if not got:
+            print("artifact-parity: another run holds the state lock; this one did nothing", file=sys.stderr)
+            return 0 if a.soft_exit else EXIT_BUSY
+        return run(a, src)
+
+
+def run(a, src: Sources | None = None) -> int:
     now = now_utc()
     report = build_report(src or Sources(), now, a)
     streak_path = a.state_dir / STREAK_FILE

@@ -29,11 +29,18 @@ Apply steps, each idempotent: (1) delete the marker blocks, (2) set the Atlas st
 header comment (verified with yaml.safe_load), (3) insert the `complete` status line under the initiative
 heading, (4) per touched repo: add, commit, push (pull --rebase --autostash on a rejected push), then the
 same for the gitlink in every superproject. --no-git stops after step 3.
+
+`git commit -- <path>` commits a whole file, so the gate never edits or lands a file that carries a hunk
+it did not write: a target that is dirty before the edit, or dirty on a rerun with content other than the
+sha256 the gate journaled when it wrote it (`<state dir>/live-gate-<id>.written.json`), exits 1 and names the
+path. Another agent's half written change to initiatives.md or the Atlas record is never committed under the
+gate's message.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -363,6 +370,45 @@ def plan_edits(gate: dict, days: float, today: str) -> dict[Path, str]:
     return changes
 
 
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def journal_path(gate: dict) -> Path:
+    return expand(gate["streak_state"]).parent / f"live-gate-{gate['id']}.written.json"
+
+
+def read_journal(gate: dict) -> dict:
+    try:
+        data = json.loads(journal_path(gate).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def is_dirty(path: Path) -> bool:
+    repo = repo_of(path).resolve()
+    rel = str(path.resolve().relative_to(repo))
+    return bool(git(repo, "status", "--porcelain", "--ignore-submodules=dirty", "--", rel).stdout.strip())
+
+
+def refuse_foreign_changes(paths, journal: dict, what: str) -> None:
+    """Fail closed: a dirty target is only ours when its content is exactly what the gate journaled."""
+    foreign = []
+    for path in paths:
+        if not is_dirty(path):
+            continue
+        try:
+            mine = journal.get(str(path.resolve())) == _sha(path.read_text())
+        except OSError:
+            mine = False
+        if what == "before the edit" or not mine:
+            foreign.append(str(path))
+    if foreign:
+        raise GateError(f"uncommitted changes the gate did not write {what}: {', '.join(foreign)}; "
+                        "commit or stash them, the gate commits whole files")
+
+
 def git_targets(files) -> dict[Path, list[str]]:
     by_repo: dict[Path, list[str]] = {}
     for path in files:
@@ -397,18 +443,27 @@ def run(gate: dict, apply: bool, no_git: bool, now: dt.datetime) -> tuple[int, d
             if not apply:
                 result["applied"] = False
                 return 0, result
+            refuse_foreign_changes(target_files(gate), read_journal(gate), "on the rerun")
             result["git"] = [land(repo, paths, message, runner) for repo, paths in git_targets(target_files(gate)).items()]
             result["applied"] = "landed pending"
+            journal_path(gate).unlink(missing_ok=True)
             return 0, result
         if not apply:
             result["applied"] = False
             return 0, result
+        if not no_git:
+            refuse_foreign_changes(list(changes), {}, "before the edit")
+        journal = {str(p.resolve()): _sha(t) for p, t in changes.items()}
+        jp = journal_path(gate)
+        jp.parent.mkdir(parents=True, exist_ok=True)
+        jp.write_text(json.dumps(journal, indent=1))
         for path, text in changes.items():
             path.write_text(text)
         result["applied"] = True
         if no_git:
             return 0, result
         result["git"] = [land(repo, paths, message, runner) for repo, paths in git_targets(changes).items()]
+        jp.unlink(missing_ok=True)
         return 0, result
     except GateError as exc:
         result["error"] = str(exc)

@@ -201,18 +201,55 @@ class PublishedLeg(PublishedHelpers):
         self.assertEqual(self.ids(leg), {"minio-projects:p/2026-12-04/gone#after-delete"})
         self.assertEqual(leg["misses"][0]["class"], "present_after_delete")
 
-    def test_pre_cutover_locations_and_other_layouts_are_ignored_and_counted(self):
+    def test_pre_cutover_locations_hubs_and_the_ship_board_prefix_are_ignored_and_counted(self):
+        hub, day_hub = "index-774cd3e2dfa5c177.html", "index-774cd3e2dfa5c177.html"
+        ship = "33god/a88a63b1-830a-5600-9475-23877bff0e0c/g33-ship-board/board.json"
         src = FakeSources(
             self.tmp,
             mc=[self.row("p/2026-11-01/old/index.html", 60 * 24 * 40),                 # before the lock
-                self.row("tolt/index-abc.html", 60), self.row("tolt/0e583358-6ae5-450a/x/index.html", 60),
-                self.row("pjangler/pjan-200/6d56280/build.log", 60),                    # non-standard, post cutover
+                self.row(f"tolt/{hub}", 60), self.row(f"tolt/2026-12-04/{day_hub}", 60), self.row(ship, 60),
                 self.row("pjangler/pjan-1/old/x.log", 60 * 24 * 90)])
         leg = self.leg(src)
         self.assertEqual((leg["missing"], leg["expected"]), (0, 0))
         self.assertEqual(leg["detail"]["pre_cutover_locations"], 1)
         self.assertEqual(leg["detail"]["nonstandard_layout_objects_after_cutover"],
-                         {"projects": {"pjangler/pjan-200": 1, "tolt/0e583358-6ae5-450a": 1}, "share": 0, "private": 0})
+                         {"projects": {}, "share": 0, "private": 0})
+
+    def test_a_post_cutover_key_outside_the_layout_is_a_direct_write_miss(self):
+        """Since the lock only the service writes, so the shapes the layout-keyed audit cannot see still count."""
+        tok = "b" * 24
+        src = FakeSources(
+            self.tmp,
+            mc=[self.row("pjangler/pjan-200/6d56280/build.log", 60), self.row("pjangler/pjan-200/x.log", 70),
+                self.row("tolt/0e583358-6ae5-450a/x/index.html", 60), self.row("33god/evil.html", 60),
+                self.row("tolt/2026-12-04/payload.html", 60), self.row("tolt/index-notahub.html", 60),
+                self.row("33god/a88a63b1-830a-5600-9475-23877bff0e0c/other-prefix/x", 60),
+                self.row("tolt/not-a-date/name/index.html", 60 * 24 * 90)],           # old: before the lock
+            share=[self.row(f"{tok}/flat.html", 60)], private=[self.row("slug/flat.html", 60)])
+        leg = self.leg(src)
+        self.assertEqual(self.ids(leg), {
+            "minio-projects:pjangler/pjan-200#nonstandard", "minio-projects:tolt/0e583358-6ae5-450a#nonstandard",
+            "minio-projects:33god/evil.html#nonstandard", "minio-projects:tolt/2026-12-04#nonstandard",
+            "minio-projects:tolt/index-notahub.html#nonstandard",
+            "minio-projects:33god/a88a63b1-830a-5600-9475-23877bff0e0c#nonstandard",
+            f"minio-share:stray@{hashlib.sha256((tok + '/flat.html').encode()).hexdigest()[:12]}#nonstandard",
+            f"minio-private:stray@{hashlib.sha256(b'slug/flat.html').hexdigest()[:12]}#nonstandard"})
+        self.assertEqual({m["class"] for m in leg["misses"]}, {"direct_write_nonstandard"})
+        self.assertNotIn(tok, json.dumps(leg["misses"]))  # a share key's first part is its token
+        self.assertEqual(leg["detail"]["missing_by_class"], {"direct_write_nonstandard": 8})
+
+    def test_a_stray_inside_grace_is_pending_and_a_stray_misses_reset_the_streak(self):
+        src = FakeSources(self.tmp, mc=[self.row("pjangler/x.log", 5)])
+        leg = self.leg(src)
+        self.assertEqual((leg["missing"], leg["pending_in_grace"]), (0, 1))
+        stale = self.leg(FakeSources(self.tmp, mc=[self.row("pjangler/x.log", 60)]))
+        self.assertEqual(stale["missing"], 1)
+        report = {"legs": {n: dict(ap.new_leg(n), status="ok") for n in ap.ALL_LEGS}}
+        report["legs"]["published"] = stale
+        streak = ap.load_streak(self.tmp / "streak.json", NOW)
+        ap.update_streak(streak, report, NOW, 6)
+        self.assertIsNone(streak["legs"]["published"]["zero_since"])
+        self.assertIsNone(streak["zero_since"])
 
     def test_the_cutover_instant_is_exclusive(self):
         write_cutover(self.tmp, 600)
@@ -1490,6 +1527,104 @@ class StreakMain(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.streak()["resets"], 1)
 
+
+class RealSourceGuards(unittest.TestCase):
+    """The real Sources class against stub binaries: the canary, the psql timeout and the run lock."""
+
+    def stub(self, body: str) -> str:
+        path = Path(tempfile.mkdtemp()) / "stub"
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+        return str(path)
+
+    def test_an_empty_projects_or_share_listing_is_a_source_error_not_a_clean_audit(self):
+        quiet = self.stub("exit 0\n")  # what mc does for an alias it does not know with --json --recursive
+        with mock.patch.dict("os.environ", {"ARTIFACT_PARITY_MC": quiet}):
+            for bucket in ("projects", "share"):
+                with self.assertRaisesRegex(ap.SourceError, "listed no objects"):
+                    ap.Sources().mc_list(bucket)
+
+    def test_a_listing_with_objects_passes_the_canary(self):
+        line = json.dumps({"type": "file", "key": "p/2026-12-04/x/index.html", "lastModified": iso(5), "size": 1})
+        mc = self.stub(f"echo '{line}'\n")
+        with mock.patch.dict("os.environ", {"ARTIFACT_PARITY_MC": mc}):
+            self.assertEqual([r["key"] for r in ap.Sources().mc_list("projects")], ["p/2026-12-04/x/index.html"])
+
+    def test_the_empty_video_list_is_a_source_error(self):
+        py = self.stub("echo '{\"ok\": true, \"videos\": []}'\n")
+        with mock.patch.dict("os.environ", {"ARTIFACT_PARITY_VIDEO_PYTHON": py, "ARTIFACT_PARITY_VIDEO_PY": "x"}):
+            with self.assertRaisesRegex(ap.SourceError, "listed no videos"):
+                ap.Sources().r2_videos()
+
+    def test_a_vacuous_published_leg_is_an_error_leg_and_starts_no_streak(self):
+        class Quiet(FakeSources):
+            def mc_list(self, bucket):
+                raise ap.SourceError(f"mc ls {bucket} listed no objects (alias 'x' missing or bucket unreadable?)")
+        tmp = Path(tempfile.mkdtemp())
+        write_cutover(tmp)
+        leg = ap.leg_published(Quiet(tmp), NOW, args(tmp))
+        self.assertEqual(leg["status"], "error")
+        report = {"legs": {n: dict(ap.new_leg(n), status="ok") for n in ap.ALL_LEGS}}
+        report["legs"]["published"] = leg
+        streak = ap.update_streak(ap.load_streak(tmp / "s.json", NOW), report, NOW, 6)
+        self.assertIsNone(streak["legs"]["published"]["zero_since"])
+        self.assertIsNone(streak["zero_since"])
+
+    def test_psql_gets_a_server_side_statement_timeout_under_the_client_one(self):
+        seen = {}
+
+        def fake_run(argv, **kw):
+            seen.update(argv=argv, kw=kw)
+            return mock.Mock(returncode=0, stdout='{"a": 1}\n', stderr="")
+        with mock.patch.dict("os.environ", {"ARTIFACT_PARITY_PSQL": "docker exec -i pg psql -U u -d d"}), \
+                mock.patch.object(ap.subprocess, "run", fake_run), mock.patch.object(ap.shutil, "which", lambda n: "/x/" + n):
+            self.assertEqual(ap.Sources().psql_rows("select 1"), [{"a": 1}])
+        self.assertEqual(seen["argv"][:5], ["docker", "exec", "-e", "PGOPTIONS=-c statement_timeout=170000", "-i"])
+        self.assertLess(ap.PSQL_STATEMENT_TIMEOUT_MS / 1000, ap.PSQL_TIMEOUT_S)
+        self.assertEqual(seen["kw"]["timeout"], ap.PSQL_TIMEOUT_S)
+        seen.clear()
+        with mock.patch.dict("os.environ", {"ARTIFACT_PARITY_PSQL": "psql -d d"}), \
+                mock.patch.object(ap.subprocess, "run", fake_run):
+            ap.Sources().psql_rows("select 1")
+        self.assertEqual(seen["kw"]["env"]["PGOPTIONS"], "-c statement_timeout=170000")
+
+    def test_the_hook_query_joins_completed_ids_once_instead_of_a_correlated_exists(self):
+        captured = []
+
+        class Spy(FakeSources):
+            def psql_rows(self, sql):
+                captured.append(sql)
+                return []
+        tmp = Path(tempfile.mkdtemp())
+        ap.leg_hook(Spy(tmp), NOW, args(tmp))
+        sql = captured[0]
+        self.assertIn("materialized", sql)
+        self.assertNotIn("exists", sql.lower())
+        self.assertNotIn("@>", sql)
+        self.assertIn("left join done", sql)
+
+    def test_two_runs_cannot_hold_the_state_lock_at_once(self):
+        tmp = Path(tempfile.mkdtemp())
+        with ap.run_lock(tmp) as first:
+            self.assertTrue(first)
+            with ap.run_lock(tmp) as second:
+                self.assertFalse(second)
+        with ap.run_lock(tmp) as again:
+            self.assertTrue(again)  # released
+
+    def test_a_busy_run_does_nothing_and_exits_busy_or_zero_with_soft_exit(self):
+        tmp = Path(tempfile.mkdtemp())
+        common = ["--state-dir", str(tmp / "state"), "--metrics-file", str(tmp / "m.prom"), "--legs", "command"]
+        calls = []
+        with mock.patch.object(ap, "run", lambda a, src=None: calls.append(a) or 0):
+            with ap.run_lock(tmp / "state"):
+                self.assertEqual(ap.main(common), ap.EXIT_BUSY)
+                self.assertEqual(ap.main(common + ["--soft-exit"]), 0)
+                self.assertEqual(calls, [])
+                self.assertEqual(ap.main(common + ["--no-state"]), 0)  # writes nothing shared: not serialized
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(ap.main(common), 0)  # released
+            self.assertEqual(len(calls), 2)
 
 if __name__ == "__main__":
     unittest.main()

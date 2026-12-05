@@ -505,7 +505,8 @@ class LandingScript(unittest.TestCase):
     def test_landed_script_pulls_then_applies_and_never_fails_the_caller(self):
         text = (HERE.parent / "bmad-loop-landed.sh").read_text()
         self.assertLess(text.index("pull"), text.index("redeploy-landed.py --apply"))
-        self.assertEqual(text.count("|| true"), 2)
+        self.assertEqual(text.count("|| true"), 3)  # pull, redeploy, hold dismissal: none may fail the caller
+        self.assertLess(text.index("redeploy-landed.py --apply"), text.index("--hold-dismiss-workdir"))
         subprocess.run(["bash", "-n", str(HERE.parent / "bmad-loop-landed.sh")], check=True)
 
 

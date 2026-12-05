@@ -69,7 +69,8 @@ TOKEN_RE = re.compile(r"[0-9a-f]{24}")
 SERVICE_STATE = Path.home() / ".local/state/artifact-service"
 CRED_REFS = {"ARTIFACT_SERVICE_S3_ACCESS_KEY": "op://DeLoSecrets/pu2opum6bnvhqln5d3ucgjjbva/username",
              "ARTIFACT_SERVICE_S3_SECRET_KEY": "op://DeLoSecrets/pu2opum6bnvhqln5d3ucgjjbva/credential"}
-POLICIES = ("artifact-service-projects-rw", "artifact-service-staging-ro", "artifact-service-share-rw")
+POLICIES = ("artifact-service-private-rw", "artifact-service-projects-rw", "artifact-service-share-rw",
+            "artifact-service-staging-ro")  # the service user's four committed policies (private-rw since story 5.1)
 
 
 def sha(data: bytes) -> str:
@@ -338,7 +339,7 @@ class Proof:
         info = self.mc_json("admin", "user", "info", rootbg.ALIAS, "artifact-service")
         attached = sorted((info.get("policyName") or "").split(","))
         print(f"  attached policies: {attached}")
-        self.check("S: exactly the three committed policies are attached", attached == sorted(POLICIES))
+        self.check("S: exactly the four committed policies are attached", attached == sorted(POLICIES))
         for name in POLICIES:
             live = self.mc_json("admin", "policy", "info", rootbg.ALIAS, name).get("policyInfo", {}).get("Policy")
             filed = json.loads((POLICY_DIR / f"{name}.json").read_text())

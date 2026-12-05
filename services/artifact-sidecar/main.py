@@ -48,6 +48,8 @@ Usage:
   python3 main.py --hold-publish <hold_id>  # enqueue an operator-resolved hold
   python3 main.py --retry-outbox  # re-arm exhausted (no terminal reply) command rows
   python3 main.py --hold-reevaluate [--dry-run|--apply] [--limit N] [--basis B[,B]]
+  python3 main.py --hold-dismiss-workdir DIR [--dry-run|--apply]
+                                  # dismiss the unresolved holds captured under DIR (a loop clone)
   python3 main.py --hold-dismiss-replies [--dry-run|--apply]
                                   # replay unresolved holds through the CURRENT
                                   # attribution rules; --apply enqueues the ones
@@ -648,6 +650,17 @@ async def amain(args: argparse.Namespace) -> int:
                 return 2
             print(json.dumps(sidecar.dismiss_reply_text_holds(apply=bool(args.apply)), indent=2))
             return 0
+        if args.hold_dismiss_workdir:
+            if args.apply and args.dry_run:
+                print("--apply and --dry-run are mutually exclusive", file=sys.stderr)
+                return 2
+            try:
+                report = sidecar.dismiss_workdir_holds(args.hold_dismiss_workdir, apply=bool(args.apply))
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            print(json.dumps(report, indent=2))
+            return 0
         if args.hold_reevaluate:
             if args.apply and args.dry_run:
                 print("--apply and --dry-run are mutually exclusive", file=sys.stderr)
@@ -737,6 +750,9 @@ def main() -> int:
     parser.add_argument("--hold-dismiss-replies", action="store_true",
                         help="dismiss held reply-TEXT captures (never deliverables under the "
                              "current gate); delivered-file holds untouched. Dry-run unless --apply")
+    parser.add_argument("--hold-dismiss-workdir", metavar="DIR", default=None,
+                        help="dismiss every unresolved hold whose working directory is DIR or below it "
+                             "(a bmad-loop clone's scratch). Dry-run unless --apply")
     parser.add_argument("--hold-reevaluate", action="store_true",
                         help="replay unresolved holds through the current attribution rules")
     parser.add_argument("--dry-run", action="store_true",
