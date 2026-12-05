@@ -1,0 +1,20 @@
+# bus.py --pending under a scratch HOME after a pending publish (story 2.4)
+artifacts: pending: bus unreachable: nats://127.0.0.1:1: [Errno 111] Connection refused (bus.py --pending lists it, --replay sends it)
+{
+  "command_spool_dir": "<scratch>/.local/state/artifacts/command-spool",
+  "pending": [
+    {
+      "command_id": "890cb56b-1878-414a-b0bf-9fb24f36990e",
+      "entry_url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/pending-age/index.html",
+      "spooled_at": 1796435094,
+      "age_seconds": 0,
+      "sends": 0,
+      "last_sent_at": null,
+      "due_in_seconds": 0,
+      "last_state": "spooled",
+      "last_error": "bus unreachable: nats://127.0.0.1:1: [Errno 111] Connection refused",
+      "staged_files": 0
+    }
+  ],
+  "rejected": []
+}

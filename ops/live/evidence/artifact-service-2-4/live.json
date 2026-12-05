@@ -1,0 +1,37 @@
+{
+  "receipts": [
+    {
+      "caller": "atlas hubs",
+      "exit": 0,
+      "state": "published",
+      "command_id": "93eaab16-ee8c-4e08-b30b-1d53739c85bf",
+      "url": "https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html",
+      "anonymous_get": 200,
+      "ok": true
+    },
+    {
+      "caller": "factory-forge",
+      "exit": 0,
+      "state": "published",
+      "command_id": "935252b5-e92b-4fe2-87c4-5af77d51d6fe",
+      "url": "https://s3.delo.sh/projects/33god/2026-12-04/factory-forge-inbox-watcher/index.html",
+      "anonymous_get": 200,
+      "ok": true
+    },
+    {
+      "caller": "waybill publish",
+      "exit": 0,
+      "state": "published",
+      "command_id": "c4e6963a-6580-4451-b73c-e8ad47f236c9",
+      "url": "https://s3.delo.sh/projects/33god/2026-12-04/waybill-wb-01m8fkx0j0n9qh5rmenjk0fh76/wb_01M8FKX0J0N9QH5RMENJK0FH76.waybill.json.gz",
+      "anonymous_get": 200,
+      "ok": true
+    }
+  ],
+  "pending_after": {
+    "command_spool_dir": "/home/delorenj/.local/state/artifacts/command-spool",
+    "pending": [],
+    "rejected": []
+  },
+  "ok": true
+}

@@ -141,3 +141,11 @@ source_spec: `spec-2-3-share-through-the-service.md`
 severity: medium
 reason: Verified on the regex: at `b` the lookbehind (?<![\w.-]) fails after a dot, and from `a` the run [\w-]+ cannot cross `.b`, so a.b.delo.sh has no hit. The regex, extension list and 5 MB limit are publish.py's legacy lint, copied by design (spec Always: parity-tested; matrix row "Lint scope": legacy parity), so the gap predates this story and lives in both copies. Fixing it changes both copies and the parity test together.
 status: open
+
+### DW-19: The ops/live harness tests (test_artifact_caller_compat.py, like the sibling test_artifact_parity.py and test_bb41_consumer_retirement.py) run in no mise task or CI step, so the anchor-drift and
+origin: spec-deferred 936a0ebc43d6
+location: mise.toml (unittest tasks), .github/workflows/ci.yml, ops/live/test_*.py
+source_spec: `spec-2-4-caller-compatibility-sweep.md`
+severity: medium
+reason: mise.toml and .github/workflows/ci.yml discover only services/* and cli/tests; grep for test_artifact_caller_compat / ops/live finds no task. The gap is a convention of the whole ops/live directory, predating this story; close it for every ops/live test in one change.
+status: open

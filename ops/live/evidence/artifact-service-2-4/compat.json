@@ -1,0 +1,565 @@
+{
+  "rows": [
+    {
+      "caller": "atlas.py",
+      "where": "33god-platform/scripts/atlas.py cmd_hubs",
+      "parse": "last stdout line startswith https:// + exit code",
+      "states": {
+        "published": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, last line 'https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html",
+          "spool": 0,
+          "seconds": 2.2
+        },
+        "duplicate": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, last line 'https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html",
+          "spool": 0,
+          "seconds": 0.4
+        },
+        "superseded": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, last line 'https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html",
+          "spool": 0,
+          "seconds": 0.4
+        },
+        "pending": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, last line 'https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html",
+          "spool": 1,
+          "seconds": 0.4
+        },
+        "failed": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 1, last line 'atlas hubs: 33 hubs, 31 components joined, 24 not ok, 23 first-party without a hub -> /hom', stderr  \"command_id\": \"2c4b22b3-7431-4237-90d5-ae4b662d1395\", \"entry_url\": \"https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html\", \"error\": \"storage_unavailable: MinIO is down\", \"error_code\": \"storage_unavailable\", \"retryable\": true}",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.4
+        },
+        "rejected": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 1, last line 'atlas hubs: 33 hubs, 31 components joined, 24 not ok, 23 first-party without a hub -> /hom', stderr d\", \"command_id\": \"beee9a21-69a5-4ab2-9836-edbf00834a5a\", \"entry_url\": \"https://s3.delo.sh/projects/33god/2026-12-04/atlas-hubs/index.html\", \"error\": \"credential_file: refused by policy\", \"error_code\": \"credential_file\", \"retryable\": false}",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.4
+        }
+      },
+      "ok": true
+    },
+    {
+      "caller": "atlas-drift.sh",
+      "where": "33god-platform/scripts/atlas-drift.sh",
+      "parse": "tail -1 + case https://*",
+      "states": {
+        "published": {
+          "ok": true,
+          "status": "ok",
+          "detail": "URL='https://s3.delo.sh/projects/33god/2026-12-04/atlas-drift/atlas-drift.md'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/atlas-drift/atlas-drift.md",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "duplicate": {
+          "ok": true,
+          "status": "ok",
+          "detail": "URL='https://s3.delo.sh/projects/33god/2026-12-04/atlas-drift/atlas-drift.md'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/atlas-drift/atlas-drift.md",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "superseded": {
+          "ok": true,
+          "status": "ok",
+          "detail": "URL='https://s3.delo.sh/projects/33god/2026-12-04/atlas-drift/atlas-drift.md'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/atlas-drift/atlas-drift.md",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "pending": {
+          "ok": true,
+          "status": "ok",
+          "detail": "URL='https://s3.delo.sh/projects/33god/2026-12-04/atlas-drift/atlas-drift.md'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/atlas-drift/atlas-drift.md",
+          "spool": 1,
+          "seconds": 0.1
+        },
+        "failed": {
+          "ok": true,
+          "status": "ok",
+          "detail": "URL='', stderr mand_id\": \"86b9c7a5-df4b-4c50-8e49-20e1c7ad491d\", \"entry_url\": \"https://s3.delo.sh/projects/33god/2026-12-04/atlas-drift/atlas-drift.md\", \"error\": \"storage_unavailable: MinIO is down\", \"error_code\": \"storage_unavailable\", \"retryable\": true}",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "rejected": {
+          "ok": true,
+          "status": "ok",
+          "detail": "URL='', stderr command_id\": \"69a145e2-1cb2-4d2f-bd63-9fb55b1b54b8\", \"entry_url\": \"https://s3.delo.sh/projects/33god/2026-12-04/atlas-drift/atlas-drift.md\", \"error\": \"credential_file: refused by policy\", \"error_code\": \"credential_file\", \"retryable\": false}",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        }
+      },
+      "ok": true
+    },
+    {
+      "caller": "factory-forge.sh",
+      "where": "33god-platform/scripts/factory-forge.sh",
+      "parse": "tail -1 + case https://*",
+      "states": {
+        "published": {
+          "ok": true,
+          "status": "ok",
+          "detail": "SHOWCASE_URL='https://s3.delo.sh/projects/33god/2026-12-04/factory-forge-compat-asset/index.html'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/factory-forge-compat-asset/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "duplicate": {
+          "ok": true,
+          "status": "ok",
+          "detail": "SHOWCASE_URL='https://s3.delo.sh/projects/33god/2026-12-04/factory-forge-compat-asset/index.html'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/factory-forge-compat-asset/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "superseded": {
+          "ok": true,
+          "status": "ok",
+          "detail": "SHOWCASE_URL='https://s3.delo.sh/projects/33god/2026-12-04/factory-forge-compat-asset/index.html'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/factory-forge-compat-asset/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "pending": {
+          "ok": true,
+          "status": "ok",
+          "detail": "SHOWCASE_URL='https://s3.delo.sh/projects/33god/2026-12-04/factory-forge-compat-asset/index.html'",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/factory-forge-compat-asset/index.html",
+          "spool": 1,
+          "seconds": 0.1
+        },
+        "failed": {
+          "ok": true,
+          "status": "ok",
+          "detail": "SHOWCASE_URL='', note 'showcase not published: ==> /home/delorenj/.claude/tmp/artifact-caller-compat-em1leh97/work-c2-failed/run/publish.err <='",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "rejected": {
+          "ok": true,
+          "status": "ok",
+          "detail": "SHOWCASE_URL='', note 'showcase not published: ==> /home/delorenj/.claude/tmp/artifact-caller-compat-em1leh97/work-c2-rejected/run/publish.err '",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        }
+      },
+      "ok": true
+    },
+    {
+      "caller": "waybill",
+      "where": "33god-platform/waybill/waybill/publish.py publish()",
+      "parse": "JSON receipt ok is True + entry_url",
+      "states": {
+        "published": {
+          "ok": true,
+          "status": "ok",
+          "detail": "json_url='https://s3.delo.sh/projects/33god/2026-12-04/compat-waybill/wb_COMPAT.waybill.json' state=published",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/compat-waybill/wb_COMPAT.waybill.json",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "duplicate": {
+          "ok": true,
+          "status": "ok",
+          "detail": "json_url='https://s3.delo.sh/projects/33god/2026-12-04/compat-waybill/wb_COMPAT.waybill.json' state=duplicate",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/compat-waybill/wb_COMPAT.waybill.json",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "superseded": {
+          "ok": true,
+          "status": "ok",
+          "detail": "json_url='https://s3.delo.sh/projects/33god/2026-12-04/compat-waybill/wb_COMPAT.waybill.json' state=superseded",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/compat-waybill/wb_COMPAT.waybill.json",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "pending": {
+          "ok": true,
+          "status": "ok",
+          "detail": "json_url='https://s3.delo.sh/projects/33god/2026-12-04/compat-waybill/wb_COMPAT.waybill.json' state=pending",
+          "url": "https://s3.delo.sh/projects/33god/2026-12-04/compat-waybill/wb_COMPAT.waybill.json",
+          "spool": 1,
+          "seconds": 0.1
+        },
+        "failed": {
+          "ok": true,
+          "status": "ok",
+          "detail": "RuntimeError: publish.py exited 1: {\"ok\": false, \"state\": \"failed\", \"command_id\": \"994a3d95-9fef-4928-8428-836e0e3f0970\", \"entry_url\": \"https://s3.delo.sh/projects/33god/2026-12-04/compat-waybill/wb_COMPAT.waybill.json\", \"error\": \"storage_unavailable: MinIO is down\", \"error_code\": \"storage_unavailable\", \"retryable\": true}",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "rejected": {
+          "ok": true,
+          "status": "ok",
+          "detail": "RuntimeError: publish.py exited 1: {\"ok\": false, \"state\": \"rejected\", \"command_id\": \"2e7d59c8-aa97-423e-a9a8-72547cde5301\", \"entry_url\": \"https://s3.delo.sh/projects/33god/2026-12-04/compat-waybill/wb_COMPAT.waybill.json\", \"error\": \"credential_file: refused by policy\", \"error_code\": \"credential_file\", \"retryable\": false}",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        }
+      },
+      "ok": true
+    },
+    {
+      "caller": "asks.py",
+      "where": "skillex/all-skills/asks-ledger/scripts/asks.py cmd_publish",
+      "parse": "exit code + last stdout line",
+      "states": {
+        "published": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, url 'https://s3.delo.sh/projects/p/2026-01-01/t/index.html', saved 'https://s3.delo.sh/projects/p/2026-01-01/t/index.html'",
+          "url": "https://s3.delo.sh/projects/p/2026-01-01/t/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "duplicate": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, url 'https://s3.delo.sh/projects/p/2026-01-01/t/index.html', saved 'https://s3.delo.sh/projects/p/2026-01-01/t/index.html'",
+          "url": "https://s3.delo.sh/projects/p/2026-01-01/t/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "superseded": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, url 'https://s3.delo.sh/projects/p/2026-01-01/t/index.html', saved 'https://s3.delo.sh/projects/p/2026-01-01/t/index.html'",
+          "url": "https://s3.delo.sh/projects/p/2026-01-01/t/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "pending": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, url 'https://s3.delo.sh/projects/p/2026-01-01/t/index.html', saved 'https://s3.delo.sh/projects/p/2026-01-01/t/index.html'",
+          "url": "https://s3.delo.sh/projects/p/2026-01-01/t/index.html",
+          "spool": 1,
+          "seconds": 0.2
+        },
+        "failed": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 1, url '', saved 'None', stderr e\": \"failed\", \"command_id\": \"66db8d87-0deb-4070-a67b-c696127ea9bc\", \"entry_url\": \"https://s3.delo.sh/projects/p/2026-01-01/t/index.html\", \"error\": \"storage_unavailable: MinIO is down\", \"error_code\": \"storage_unavailable\", \"retryable\": true}",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "rejected": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 1, url '', saved 'None', stderr te\": \"rejected\", \"command_id\": \"50c930e8-c1c4-40d0-9485-48f124ac1c21\", \"entry_url\": \"https://s3.delo.sh/projects/p/2026-01-01/t/index.html\", \"error\": \"credential_file: refused by policy\", \"error_code\": \"credential_file\", \"retryable\": false}",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        }
+      },
+      "ok": true
+    },
+    {
+      "caller": "holocene reviews.ts",
+      "where": "holocene/apps/api/src/reviews.ts defaultPublisher",
+      "parse": "JSON.parse(lines before last), ok, entry_url === last line",
+      "states": {
+        "published": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/bloodbank/2026-12-04/compat-review/index.html'",
+          "url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/compat-review/index.html",
+          "spool": 0,
+          "seconds": 0.2
+        },
+        "duplicate": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/bloodbank/2026-12-04/compat-review/index.html'",
+          "url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/compat-review/index.html",
+          "spool": 0,
+          "seconds": 0.2
+        },
+        "superseded": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/bloodbank/2026-12-04/compat-review/index.html'",
+          "url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/compat-review/index.html",
+          "spool": 0,
+          "seconds": 0.2
+        },
+        "pending": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/bloodbank/2026-12-04/compat-review/index.html'",
+          "url": "https://s3.delo.sh/projects/bloodbank/2026-12-04/compat-review/index.html",
+          "spool": 1,
+          "seconds": 0.2
+        },
+        "failed": {
+          "ok": true,
+          "status": "ok",
+          "detail": "Command failed: /usr/bin/python3 /home/delorenj/.claude/tmp/artifact-caller-compat-em1leh97/home-c5-failed/.agents/skills/artifacts/scripts/publish.py /home/delorenj/.claude/tmp/artifact-caller-compat-em1leh97/work-c5-failed/page --project bloodbank --name compat-review --entry index.html --no-index",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.2
+        },
+        "rejected": {
+          "ok": true,
+          "status": "ok",
+          "detail": "Command failed: /usr/bin/python3 /home/delorenj/.claude/tmp/artifact-caller-compat-em1leh97/home-c5-rejected/.agents/skills/artifacts/scripts/publish.py /home/delorenj/.claude/tmp/artifact-caller-compat-em1leh97/work-c5-rejected/page --project bloodbank --name compat-review --entry index.html --no-i",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.2
+        }
+      },
+      "ok": true
+    },
+    {
+      "caller": "tolt build.mjs",
+      "where": "tolt/tools/owner-desk/build.mjs",
+      "parse": "execFileSync exit code only",
+      "states": {
+        "published": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, last stdout line 'https://s3.delo.sh/projects/tolt/2026-11-19/jarad-desk/index.html'",
+          "url": "https://s3.delo.sh/projects/tolt/2026-11-19/jarad-desk/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "duplicate": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, last stdout line 'https://s3.delo.sh/projects/tolt/2026-11-19/jarad-desk/index.html'",
+          "url": "https://s3.delo.sh/projects/tolt/2026-11-19/jarad-desk/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "superseded": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, last stdout line 'https://s3.delo.sh/projects/tolt/2026-11-19/jarad-desk/index.html'",
+          "url": "https://s3.delo.sh/projects/tolt/2026-11-19/jarad-desk/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "pending": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, last stdout line 'https://s3.delo.sh/projects/tolt/2026-11-19/jarad-desk/index.html'",
+          "url": "https://s3.delo.sh/projects/tolt/2026-11-19/jarad-desk/index.html",
+          "spool": 1,
+          "seconds": 0.1
+        },
+        "failed": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 1, last stdout line '', stderr ) |     at main (file:///home/delorenj/.claude/tmp/artifact-caller-compat-em1leh97/work-c6-failed/tools/owner-desk/build.mjs:129:3) { |   status: 1, |   signal: null, |   output: [ null, null, null ], |   pid: 737575, |   stdout: null, |   stderr: null | }",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "rejected": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 1, last stdout line '', stderr     at main (file:///home/delorenj/.claude/tmp/artifact-caller-compat-em1leh97/work-c6-rejected/tools/owner-desk/build.mjs:129:3) { |   status: 1, |   signal: null, |   output: [ null, null, null ], |   pid: 737661, |   stdout: null, |   stderr: null | }",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        }
+      },
+      "ok": true
+    },
+    {
+      "caller": "GIB match_two_device",
+      "where": "green-in-between/native/tools/qa/match_two_device.py default_publish",
+      "parse": "last line startswith PUBLISH_URL + exit code",
+      "states": {
+        "published": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html'",
+          "url": "https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "duplicate": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html'",
+          "url": "https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "superseded": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html'",
+          "url": "https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "pending": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html'",
+          "url": "https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html",
+          "spool": 1,
+          "seconds": 0.1
+        },
+        "failed": {
+          "ok": true,
+          "status": "ok",
+          "detail": "LiveStop: publish.py exit 1: {\"ok\": false, \"state\": \"failed\", \"command_id\": \"d0df2b4d-3c60-4b26-a0f2-565d3eec0230\", \"entry_url\": \"https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html\", \"error\": \"storage_unavailable: MinIO is down\", \"error_code\": \"storage_unavailable\", \"retryable\": tru",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "rejected": {
+          "ok": true,
+          "status": "ok",
+          "detail": "LiveStop: publish.py exit 1: {\"ok\": false, \"state\": \"rejected\", \"command_id\": \"ab355a55-cb02-4b71-884b-3e0430be3e89\", \"entry_url\": \"https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html\", \"error\": \"credential_file: refused by policy\", \"error_code\": \"credential_file\", \"retryable\": false",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        }
+      },
+      "ok": true
+    },
+    {
+      "caller": "GIB android_novice",
+      "where": "green-in-between/native/tools/qa/android_novice.py real_publish",
+      "parse": "last line startswith URL + exit code",
+      "states": {
+        "published": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html'",
+          "url": "https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "duplicate": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html'",
+          "url": "https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "superseded": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html'",
+          "url": "https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "pending": {
+          "ok": true,
+          "status": "ok",
+          "detail": "url='https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html'",
+          "url": "https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html",
+          "spool": 1,
+          "seconds": 0.1
+        },
+        "failed": {
+          "ok": true,
+          "status": "ok",
+          "detail": "Prerequisite: publish-failed: publish.py exit 1: {\"ok\": false, \"state\": \"failed\", \"command_id\": \"fec6b379-e573-4927-bfc7-e122ab03cb37\", \"entry_url\": \"https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html\", \"error\": \"storage_unavailable: MinIO is down\", \"error_code\": \"storage_unavailable\", ",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "rejected": {
+          "ok": true,
+          "status": "ok",
+          "detail": "Prerequisite: publish-failed: publish.py exit 1: {\"ok\": false, \"state\": \"rejected\", \"command_id\": \"70cfb62d-c60f-4838-a396-2d9c6b6edeb1\", \"entry_url\": \"https://s3.delo.sh/projects/green-in-between/2026-12-04/compat-run/index.html\", \"error\": \"credential_file: refused by policy\", \"error_code\": \"credential_file\", \"r",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        }
+      },
+      "ok": true
+    },
+    {
+      "caller": "starship install.sh",
+      "where": "~/.config/zshyzsh/starship/install.sh --publish",
+      "parse": "set -e exit code only (share)",
+      "states": {
+        "published": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, continued past publish: True",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "duplicate": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, continued past publish: True",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "superseded": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, continued past publish: True",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "pending": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 0, continued past publish: True",
+          "url": "",
+          "spool": 1,
+          "seconds": 0.1
+        },
+        "failed": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 1, continued past publish: False, stderr  \"command_id\": \"c2ddee75-97ea-48fb-a553-564b0a4f7881\", \"entry_url\": \"https://s3.delo.sh/share/<share-token>/starship-install/install.sh\", \"error\": \"storage_unavailable: MinIO is down\", \"error_code\": \"storage_unavailable\", \"retryable\": true}",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        },
+        "rejected": {
+          "ok": true,
+          "status": "ok",
+          "detail": "exit 1, continued past publish: False, stderr d\", \"command_id\": \"b4ec30ba-4f54-4643-b4e7-275ac552bec4\", \"entry_url\": \"https://s3.delo.sh/share/<share-token>/starship-install/install.sh\", \"error\": \"credential_file: refused by policy\", \"error_code\": \"credential_file\", \"retryable\": false}",
+          "url": "",
+          "spool": 0,
+          "seconds": 0.1
+        }
+      },
+      "ok": true
+    }
+  ],
+  "ok": true
+}
