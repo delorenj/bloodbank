@@ -2,15 +2,22 @@
 title: 'Story 4.1: Projector consumes project.artifact.published'
 type: 'feature'
 created: '2026-12-05'
-status: 'in-progress'
+status: 'in-review'
 baseline_revision: '142d4fe980bceac377d996ff6c77fafc8a079c1b'
-review_loop_iteration: 0
+review_loop_iteration: 1
 followup_review_recommended: false
 context:
   - '{project-root}/_bmad-output/implementation-artifacts/epic-4-context.md'
   - '{project-root}/docs/event-naming.md'
 warnings: ['oversized']
-deferred: []
+deferred:
+  - summary: >-
+      A republish of the same name and url_date with different bytes mixes versions in one vault folder (old index.html kept, new bytes at index-<sha8>.html, relative links resolve to the old siblings).
+    evidence: |-
+      The no-clobber and deterministic -<sha8> rules apply unchanged by epic AC3 and AD-16, so the sink never replaces its own earlier projection. The created input has always behaved this way for revisions. Owner decision needed: keep it, use a whole-folder <name>-<manifest8> sibling when any file conflicts, or let the sink replace files it wrote itself (tracked in projections).
+    location: >-
+      services/artifact-vault-projector/main.py Projector.commit_published / VaultWriter.write
+    severity: medium
 ---
 
 <intent-contract>
@@ -64,7 +71,7 @@ deferred: []
   - L115-116 `EVENTS_STREAM`, `PROJECTOR_SUBJECT` (created subject) -- add `PUBLISHED_SUBJECT = "bloodbank.evt.project.artifact.published"` and `PUBLISHED_TYPE = "bloodbank.project.artifact.published"`.
   - L118-151 `_SCHEMA` -- reuse `projections` (`revision` = 1 for published rows) and `holds` as-is; no migration.
   - L224 `event_date_folder` -- reuse for `published_at`.
-  - L239 `safe_filename`, L156 `_SAFE_NAME_RE` -- reuse for each path segment / the artifact name (do NOT fall back to "artifact" for a published folder; unsafe = `unsafe-path` hold).
+  - L239 `safe_filename`, L156 `_SAFE_NAME_RE` -- created input only. Do NOT use `_SAFE_NAME_RE` for the published input (it refuses `_static/`, `_next/` and non-ASCII names that artifact-service legitimately publishes, and its `$` lets a trailing newline through). Published manifest segments and the artifact name use the **published safe-segment rule** in Design Notes; unsafe = `unsafe-path` hold, never a fallback to "artifact".
   - L258-473 `VaultWriter` -- `write()` handles one file with no-clobber and `-<sha8>`; `_ensure_dir_walk` mkdirs with O_NOFOLLOW. Today an existing DIRECTORY at a file's final name raises `MappingError` (L363-374 `_read_file_via_fd`), and an existing FILE at a dir component raises ENOTDIR -> both must become the deterministic-sibling outcome (symlinks stay refused).
   - L620-838 `Projector.__init__` / `handle` -- `handle` becomes a dispatcher on `type`: created -> existing logic (keep verbatim behavior), published -> new path. `reproject_iter` (L939) and `--hold-retry` (≈L1286) call `handle(envelope)` with stored envelopes, so published holds re-project through the same dispatcher. `held_slugs` uses `$.data.project.slug`, which the published fact also has.
   - L1015-1206 `Runtime` -- `connect()` creates one pull sub on `PROJECTOR_SUBJECT`; `_handle` acks/naks by result kind and rejects any subject/type other than created (L1152); `run()` fetches from `self._sub`. Needs N subscriptions.
@@ -82,11 +89,21 @@ deferred: []
 
 **Execution:**
 - `services/artifact-vault-projector/main.py` -- add the published input: constants; a `Fetcher` seam (`fetch(url, max_bytes) -> bytes`, raising `FetchError(permanent: bool)`; default urllib implementation, anonymous, timeout `ARTIFACT_VAULT_FETCH_TIMEOUT_S` default 30, base `ARTIFACT_VAULT_PROJECTS_BASE_URL` default `https://s3.delo.sh/projects`); split published handling into a quick sync prepare (dedupe, validate, pointer-only/defer, mapping/holds, path safety, target folder), a fetch phase that touches no state, and a sync commit (write all files, then record one row); `handle()` composes all three for sync callers; VaultWriter dir/file conflict -> deterministic sibling; Runtime holds one pull sub per enabled input (`ARTIFACT_VAULT_INPUTS`, default `created,published`; published durable `ARTIFACT_VAULT_PUBLISHED_DURABLE` default `bloodbank-artifact-vault-published`, DeliverPolicy NEW unless `ARTIFACT_VAULT_BACKFILL=1`, ack_wait 300), runs the fetch phase via `asyncio.to_thread`, accepts the matching subject/type pairs, and `--once` exits only when every sub is idle; update module docstring, `--plan` rules and argparse description.
-- `services/artifact-vault-projector/test_published.py` -- new tests (pytest-runnable, fake fetcher, tmp vault) covering every matrix row, the URL builder against the fixture's `entry_url`, `url_date` vs `published_at` (America/New_York day rollover), held-then-mapped re-projection, and Runtime routing with fake msgs (published msg acked on projected/held/deferred, nak on transient error; created msg still routed to the old path).
+- `services/artifact-vault-projector/main.py` (review loop 1 amendments, on top of the above):
+  - Published safe-segment rule (Design Notes) replaces `_SAFE_NAME_RE` for manifest segments and the artifact name.
+  - Hold superseding: when `reproject_iter` / its async twin / `--hold-retry` re-handle a held envelope and the result is a different durable terminal state (`held` with another `hold_kind`, or `deadletter`), resolve the original hold with `{"superseded_by": <new kind>}`, so a fact never has two unresolved holds and a mapped slug stops being rescheduled.
+  - Retry exhaustion (published input only): naks back off, `delay = min(5 * 2**(num_delivered-1), 300)` from `msg.metadata.num_delivered`; when a published message's result is `error` and `num_delivered >= 10` (the consumer's `max_deliver`), record a durable hold `retry-exhausted` (reason = the error detail; no secrets) and ack. `--hold-retry` re-handles `retry-exhausted` holds like `fetch-mismatch`. Created-input behavior is unchanged.
+  - `UrllibFetcher.fetch`: one `except` arm for the transient family (no duplicate arms).
+- `services/artifact-vault-projector/test_published.py` -- new tests (pytest-runnable, fake fetcher, tmp vault) covering every matrix row, the URL builder against the fixture's `entry_url`, `url_date` vs `published_at` (America/New_York day rollover), held-then-mapped re-projection, and Runtime routing with fake msgs (published msg acked on projected/held/deferred, nak on transient error; created msg still routed to the old path). Review loop 1 additions:
+  - `RuntimeConnectTests`: fake `nats.connect` + fake js recording `consumer_info` (raise not-found) and the `config` handed to `pull_subscribe`; assert per input `durable_name`, `filter_subject`, `ack_wait` (created 30, published 300) and `deliver_policy` (NEW by default, ALL with `backfill=True`); `inputs=("created",)` creates only the created durable; empty inputs raise `ValueError`.
+  - Safe-segment rule: `_static/app.css`, `_next/x.js` and a non-ASCII file name are fetched and written; a segment with a newline or other control character, a backslash, `.`/`..`/empty, or a leading `.` is an `unsafe-path` deadletter with nothing written.
+  - Hold superseding: unmapped -> mapped -> fetch-mismatch leaves exactly one unresolved hold (`fetch-mismatch`) and the slug is no longer in `held_slugs()`.
+  - Retry exhaustion: a transient error at `num_delivered` 1 naks with delay 5, at 3 with 20; at 10 it records one `retry-exhausted` hold and acks; `--hold-retry` re-projects it once the fetcher succeeds. FakeMsg carries `metadata.num_delivered`.
+  - No unused imports.
 - `.bmad-loop/policy.toml` -- add a `[verify]` command running `cd services/artifact-vault-projector && /home/delorenj/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m pytest -q -p no:cacheprovider .` so these tests gate the loop.
 - `ops/systemd/artifact-vault-projector/artifact-vault-projector.service` -- document the two inputs and new env knobs (commented defaults); no behavioral change needed.
 - `~/code/skillex/all-skills/artifact-service/SKILL.md` and `~/code/33GOD/33god-platform/components/artifact-service.yaml` -- record 4.1 status (vault sink consumes the fact for `minio-projects`; notes pending 4.2). Commit and push those repos (`git -C <repo> commit -- <paths>`; bump the skillex gitlink in its parent if that is the existing practice).
-- Live proof -- from this clone, with the production mapping, vault root and state DB and `ARTIFACT_VAULT_INPUTS=published`, run `main.py --once` (creates the durable), publish a small page through the service with `publish.py` under a mapped project, run `main.py --once` again, and paste the commands, output and the resulting vault folder listing (+ sha256 of a file vs the fact) into this spec under the Auto Run Result. Evidence files go under `ops/live/evidence/artifact-service-4-1/`.
+- Live proof -- from this clone, with the production mapping, vault root and state DB and `ARTIFACT_VAULT_INPUTS=published`, run `main.py --once` (creates the durable, or reuses the existing `bloodbank-artifact-vault-published` one), publish a small page through the service with `publish.py` under a mapped project, run `main.py --once` again, and paste the commands, output and the resulting vault folder listing (+ sha256 of a file vs the fact) into this spec under the Auto Run Result. Evidence files go under `ops/live/evidence/artifact-service-4-1/`. Review loop 1: re-run it with a fresh name (e.g. `vault-sink-proof-4-1b`) whose folder includes a `_static/app.css` file, and capture the **full, unabridged** `main.py --status` JSON output (no grep, no trailing empty headers) into the evidence; replace the attempt-1 evidence files rather than appending fragments.
 
 **Acceptance Criteria:**
 - Given the projector is running with default env, when a `project.artifact.published` fact for a mapped `minio-projects` artifact arrives, then its files appear byte-identical under `<mapped Projects/<Name>>/<url_date>/<name>/` and `--status` counts the projection.
@@ -95,7 +112,64 @@ deferred: []
 
 ## Spec Change Log
 
+### 2026-12-05 — review loop 1 (bad_spec)
+- **Triggering findings:** (1) the Code Map told the implementer to reuse `_SAFE_NAME_RE` for published segments, so `_static/`, `_next/` and non-ASCII names that artifact-service legitimately publishes were dead-lettered, while a trailing newline slipped through `$` (blind hunter, edge-case hunter, intent auditor); (2) transient errors only naked with a fixed 5 s delay, so an outage longer than ~50 s exhausted `max_deliver=10` and lost the fact with no hold (edge-case hunter); (3) re-projecting a held fact into a different terminal state left the original hold unresolved (edge-case hunter, verification-gap); (4) nothing asserted the `ConsumerConfig` each input's durable is created with (verification-gap); (5) the live-proof evidence was trimmed and lacked the `--status` output (blind hunter, verification-gap).
+- **Amended:** Code Map `_SAFE_NAME_RE` bullet; Tasks: a review-loop-1 amendment block for `main.py`, added test cases for `test_published.py`, and the live-proof re-run requirement; Design Notes: the published safe-segment rule and the `retry-exhausted` rationale. The intent-contract was not touched.
+- **Known-bad state avoided:** real site folders permanently dead-lettered; control characters in vault file names; facts silently lost after a MinIO outage of about a minute; facts with two unresolved holds that keep `--status` red and re-fetch on every resolver sweep; a regressed durable filter or deliver policy passing every test.
+- **KEEP (attempt 1 worked; re-derive from it, do not start over):** apply `_bmad-output/implementation-artifacts/spec-4-1-attempt-1.patch` first (`git apply`). It holds the whole attempt-1 code: the prepare/fetch/commit split with `PublishedPlan`/`FetchOutcome`, the `Fetcher` seam and `UrllibFetcher`, `object_url` mirroring `contract.entry_url`, `VaultWriter._walk` with `subst_from`/`subst_token` for file/folder clashes, `handle_async` and `reproject_aiter`, one `_pump` per input under `asyncio.gather`, `parse_inputs`, the `--plan` rules and docstring, the unit comments, the `policy.toml` verify line, and the 41 tests in `test_published.py`. Then make only the amendments above. Attempt 1's doc commits in skillex (946e334, gitlink b540e55) and 33god-platform (c8d9d88) already landed; update them only if the amendments change what they say. The `bloodbank-artifact-vault-published` durable already exists in production (NEW policy, drained up to the attempt-1 proof fact).
+- **Baseline note:** the original story baseline was `142d4fe980bceac377d996ff6c77fafc8a079c1b`. Attempt 1 was commit `8a2089b`, and its code was reverted in the commit that records this entry.
 ## Review Triage Log
+
+### 2026-12-05 — Review pass
+- verdicts: 46 findings — high 0, medium 10, low 28, false 8, maybe-false 0
+- attempt-1 patch saved at `_bmad-output/implementation-artifacts/spec-4-1-attempt-1.patch` (route: bad_spec loopback 1)
+- findings:
+  - `[false]` `[reject]` Repeated `--hold-retry` adds duplicate holds — `add_hold` ids are uuid5(`kind:event_id`) with `ON CONFLICT DO NOTHING`, so the same kind for the same fact never adds a row. The cross-kind case is real and logged separately (superseded holds).
+  - `[false]` `[reject]` No `seen` re-check between prepare and commit crashes on the PK — `ProjectorState.record` is `INSERT OR IGNORE`, so a second commit of the same fact is a no-op, not an exception.
+  - `[low]` `[reject]` `ack_wait` 300 s vs a batch of 8 handled serially — needs a slow multi-file fetch over 300 s on LAN MinIO; a redelivered copy then dedupes on `seen`. Rare and harmless, and the fix adds heartbeat machinery.
+  - `[low]` `[reject]` Commit-phase file writes run on the loop thread — this is the chosen design (Design Notes), and the created input does the same; local writes of at most 64 MiB are short.
+  - `[medium]` `[bad_spec]` The `unsafe-path` rule (`_SAFE_NAME_RE`) dead-letters `_next/`, `_static/` and non-ASCII names the service accepts — amended: published safe-segment rule in Design Notes, Code Map bullet replaced, tests added.
+  - `[medium]` `[defer]` A republish under the same name and date mixes versions in one folder (`index.html` old, `index-<sha8>.html` new) — real, but it is the pre-existing no-clobber/`-<sha8>` rule the epic says must apply unchanged, and the created input has always behaved this way for revisions. Deferred for an owner decision.
+  - `[low]` `[reject]` A short body without Content-Length and silent redirects — MinIO always sends Content-Length, so http.client raises IncompleteRead (transient). A wrong-bytes redirect fails the sha check. Recoverable with `--hold-retry`.
+  - `[false]` `[reject]` The 60 s live criterion is not shown — that criterion belongs to story 4.3's AC. Story 4.1's DoD is "a real publish produces the folder in the vault", which the live proof shows.
+  - `[low]` `[bad_spec]` Live-proof evidence is hand-trimmed: `--status` is missing or grepped — folded into the amended live-proof task (full unabridged `--status`, evidence replaced).
+  - `[false]` `[reject]` Docs not finished: the skillex gitlink was uncommitted and the logs were empty — the gitlink was committed and pushed in this run (skillex b540e55), and the logs are filled by this review.
+  - `[low]` `[reject]` The fetch URL is rebuilt from config instead of `entry_url` — the default equals the service's `DEFAULT_PUBLIC_BASE`, and drift surfaces as retryable `fetch-mismatch` holds. The `url_date or date_folder` part is false: `url_date` is schema-required for `minio-projects`.
+  - `[medium]` `[bad_spec]` `Runtime.connect` and `_subscribe` untested (blind hunter test gap) — same root as the verification-gap finding; `RuntimeConnectTests` added to Tasks.
+  - `[low]` `[reject]` `--plan` and `--status` output untested — informational output; a regression is visible on first use.
+  - `[low]` `[reject]` "Sibling folder at any depth" untested — an in-fact file/folder clash needs a manifest that holds both `a` and `a/b`, which the service's duplicate checks make unlikely.
+  - `[low]` `[reject]` No test for a nested symlink or a repeated failing `--hold-retry` — the symlink refusal is pre-existing `_walk` behavior, tested on the created path; a repeated failing retry is idempotent (the hold id is stable).
+  - `[low]` `[reject]` The `published_at` fallback test patches `validate_envelope` — the fallback is unreachable for `minio-projects` until 4.2, so a direct unit test is the right size.
+  - `[low]` `[reject]` `except (ContractViolation, Exception)` is redundant — it mirrors the created path verbatim and has no behavioral effect.
+  - `[low]` `[bad_spec]` `UrllibFetcher.fetch` has two identical `except` arms — folded into the amendment block (one arm).
+  - `[low]` `[reject]` `existing = b""` sentinel in `VaultWriter.write` — it works, and the alternative restructures tested code for style only.
+  - `[low]` `[reject]` `_ensure_dir_walk` is now a one-line wrapper — the existing callers keep their name; no harm.
+  - `[low]` `[bad_spec]` Unused `import copy` in `test_published.py` — folded ("no unused imports").
+  - `[low]` `[reject]` Code Map line numbers are stale — the fix would only edit this spec.
+  - `[low]` `[reject]` `deferred` facts have no counter — story 4.2 replaces deferral with notes on the next story; 4.3's parity leg measures the gap.
+  - `[low]` `[reject]` Rolling back with `ARTIFACT_VAULT_INPUTS=created` leaves the published durable accumulating — the stream's 7-day `max_age` bounds it, and re-enabling resumes from it, which is the intended rollback.
+  - `[medium]` `[bad_spec]` Transient errors exhaust `max_deliver` in about 50 s and the fact is lost with no hold — amended: exponential nak backoff plus a durable `retry-exhausted` hold on the last delivery.
+  - `[low]` `[reject]` A transient 403 is treated as permanent — anonymous MinIO 403 means a policy denial, which is not transient, and the hold is retryable with `--hold-retry`.
+  - `[medium]` `[bad_spec]` `_SAFE_NAME_RE.match` lets a trailing newline through `$` — same root as the safe-name finding; the new rule rejects every control character.
+  - `[low]` `[reject]` A regular file at the date-folder component naks forever — a pre-existing created-path behavior; a file named `YYYY-MM-DD` in a project dir is not a realistic state. The new `retry-exhausted` hold makes it visible anyway.
+  - `[low]` `[reject]` The deterministic sibling name is itself a directory — it needs a directory literally named `<stem>-<sha8><suffix>`; not met in practice.
+  - `[medium]` `[bad_spec]` Re-projecting a held fact into a different terminal state leaves the original hold unresolved — amended: hold superseding.
+  - `[low]` `[reject]` An exception mid `reproject_iter` or `--hold-retry` aborts the loop — the pre-existing iterator behavior. The Runtime caller logs and contains it, and a CLI failure is loud.
+  - `[low]` `[reject]` An invalid `ARTIFACT_VAULT_FETCH_TIMEOUT_S` crashes startup — a loud failure on bad operator config is correct behavior. `0` is an operator error with an obvious log.
+  - `[low]` `[reject]` Redirects are followed off-host — the sha256 check makes any foreign bytes a `fetch-mismatch`; the only exposure is an anonymous GET to a host MinIO redirected to.
+  - `[low]` `[reject]` The NATS connection leaks when the second subscribe fails — the process exits and systemd restarts it; nothing persistent leaks.
+  - `[false]` `[reject]` One failing pump hangs the process — `asyncio.gather` propagates the first exception out of `run()`, `asyncio.run` cancels the rest and the unit restarts, the same as the single-pump code before.
+  - `[low]` `[reject]` Pointer-only facts are deferred before the mapping check, so unmapped videos are not held — notes and their mapping are story 4.2's scope (the intent excludes notes from 4.1), and 4.3 backfill covers facts without a row.
+  - `[medium]` `[bad_spec]` `_next` and dotfile site folders are dead-lettered for good (edge-case hunter) — same root as the safe-name finding. Hidden segments stay unsafe by the intent-contract.
+  - `[low]` `[reject]` A write error after N-1 files leaves a partial folder with no row — replay is idempotent, and the new `retry-exhausted` hold makes the final failure visible. Rare (symlink or race).
+  - `[medium]` `[bad_spec]` `Runtime.connect` / `_subscribe` `ConsumerConfig` not asserted (verification-gap, pre-verified) — `RuntimeConnectTests` added to Tasks.
+  - `[medium]` `[bad_spec]` unmapped -> mapped -> fetch-mismatch leaves the unmapped hold (verification-gap other) — same root as hold superseding.
+  - `[low]` `[bad_spec]` The evidence `--status` is empty or grepped (verification-gap other) — same as the blind hunter's evidence finding.
+  - `[low]` `[reject]` Projector tests run only through the bmad-loop `[verify]`, with no mise or CI task — the repo's existing pattern for this service; not caused by the story.
+  - `[false]` `[reject]` The live proof is not the production daemon (intent auditor) — loop stories prove from the clone by convention. `ops/systemd/redeploy-landed.py` restarts the unit when the epic lands, so no human step is owed.
+  - `[false]` `[reject]` No `operator_actions` (intent auditor) — nothing in 4.1 needs a human; the deploy is the landing script's job.
+  - `[false]` `[reject]` The skillex gitlink is uncommitted (intent auditor) — committed and pushed (b540e55).
+  - `[medium]` `[bad_spec]` `_next` and non-ASCII names are dead-lettered (intent auditor) — same root as the safe-name finding.
 
 ## Design Notes
 
@@ -104,6 +178,10 @@ Why prepare/fetch/commit: the repo bans sync I/O in event handlers and the state
 Why `deferred` (ack, no row) for pointer-only facts: 4.2 adds the note on the same branch, and 4.3's backfill re-projects every fact without a row, so nothing is lost; a hold would turn `--status` red for every video.
 
 Why `fetch-mismatch` is a hold, not a nak: a location republished with other bytes, or deleted, never matches again; retrying only burns `max_deliver` and hides the gap. The hold keeps the envelope for a later `--hold-retry` style replay.
+
+**Published safe-segment rule** (manifest path segments and `data.artifact.name`): a segment is unsafe when it is empty, `.` or `..`, starts with `.`, is longer than 200 characters, or contains `/` (name only), `\` or any character whose `unicodedata.category` starts with `C` (control, format, surrogate, private, unassigned; this covers `\n`, `\x00`, `\t`). Everything else is accepted, including a leading `_`, spaces and non-ASCII letters. This mirrors what artifact-service accepts on the command (`core/validate.py` `_create_safe_path`: no control character, no backslash, no empty/`.`/`..` segment) plus the contract's "hidden is unsafe" row, so a fact the service published is only refused for a reason the vault really cannot hold.
+
+Why `retry-exhausted`: JetStream stops redelivering after `max_deliver` without moving the message anywhere, so a MinIO outage longer than the nak budget would otherwise lose the fact to the vault silently with `--status` green. Exponential nak delays stretch the budget to roughly 25 minutes, and the final failure becomes a visible, retryable hold. A write failure after some files landed takes the same path; replay is safe because every file write is idempotent.
 
 ## Verification
 
@@ -116,100 +194,3 @@ Why `fetch-mismatch` is a hold, not a nak: a location republished with other byt
 
 **Manual checks:**
 - Live proof transcript present in this file; the vault folder listing shows the published files under the mapped project and date.
-
-## Auto Run Result
-
-**Status:** implemented; all verification commands green; live proof captured (evidence files under `ops/live/evidence/artifact-service-4-1/`).
-
-### What changed
-
-- `services/artifact-vault-projector/main.py`: second input on `bloodbank.evt.project.artifact.published` (durable `bloodbank-artifact-vault-published`, DeliverPolicy NEW unless `ARTIFACT_VAULT_BACKFILL=1`, ack_wait 300). `Projector.handle()` is now a dispatcher; published facts go prepare (sync: dedupe, canonical validation, pointer-only `deferred`, mapping and `missing-target` holds, `unsafe-path` deadletter, plan) -> fetch (worker thread, no state: anonymous bounded GET through the `Fetcher` seam, length + sha256 against the fact for EVERY file before any write) -> commit (sync: all writes, then one `projections` row keyed by the fact id, `vault_path` = the folder). Sha/length mismatch or 403/404/410 -> durable `fetch-mismatch` hold; timeout/5xx -> `error` (nak). `VaultWriter` file/folder clashes between the two inputs resolve to the deterministic `-<sha8>` sibling instead of an error (symlinks still refused). `Runtime` holds one pull sub per input (`ARTIFACT_VAULT_INPUTS`), one pump task each, `--once` exits when every input is idle. `--hold-retry` also re-fetches `fetch-mismatch` holds; Runtime re-projection of held published facts fetches off the loop thread.
-- `services/artifact-vault-projector/test_published.py`: 41 tests (every matrix row, URL builder vs the fixture's `entry_url`, `url_date` vs `published_at` NY rollover, held-then-mapped, runtime routing with fake msgs, real `UrllibFetcher` against a loopback server).
-- `.bmad-loop/policy.toml`: the projector pytest command joins `[verify]`.
-- `ops/systemd/artifact-vault-projector/artifact-vault-projector.service`: two inputs and new env knobs documented (comments only).
-- Docs: `~/code/skillex/all-skills/artifact-service/SKILL.md` (pushed to delorenj/skills, commit 946e334) and `~/code/33GOD/33god-platform/components/artifact-service.yaml` (pushed, c8d9d88 rebased). The skillex gitlink bump is NOT committed: skillex's lefthook pre-commit fails to stash around other dirty files there; not bypassed.
-
-### Verification
-
-- projector `pytest`: 73 passed (32 existing + 41 new); sidecar `test_sidecar.py`: 184 passed; `mise run smoketest:schemas`: pass; agent-hooks tests: 505 passed, 1 deselected; `test_artifact_parity.py`: 49 OK; `test_redeploy_landed.py`: OK.
-- Live proof (production mapping, vault root `~/code/DeLoDocs`, production state DB, `ARTIFACT_VAULT_INPUTS=published`, `ARTIFACT_VAULT_RESOLVE=off` so the proof run could not touch the 63 pre-existing unmapped holds):
-
-```
-$ ARTIFACT_VAULT_INPUTS=published ARTIFACT_VAULT_RESOLVE=off python3 services/artifact-vault-projector/main.py --once   # creates the durable (DeliverPolicy.NEW)
-2026-12-05 02:23:36,221 [artifact-vault-projector] INFO connecting nats://127.0.0.1:4222 inputs=published created=bloodbank-artifact-vault-projector@bloodbank.evt.project.artifact.created published=bloodbank-artifact-vault-published@bloodba
-2026-12-05 02:23:36,226 [artifact-vault-projector] INFO subscribed; projecting
-rc=0
-```
-
-```
-$ publish.py /tmp/proof41 --name vault-sink-proof-4-1 --project bb
-{
-  "project": "bb",
-  "project_source": "--project",
-  "date": "2026-12-05",
-  "name": "vault-sink-proof-4-1",
-  "files": 2,
-  "entry_url": "https://s3.delo.sh/projects/bb/2026-12-05/vault-sink-proof-4-1/index.html",
-  "verified": 2,
-  "ok": true,
-  "state": "published",
-  "command_id": "7dc07c54-8407-497c-9c3d-85b1ac8431c3",
-  "idempotency_key": "da1967d2-26f6-58f5-b443-959073ec4b2a",
-  "event_ids": [
-    "da1967d2-26f6-58f5-b443-959073ec4b2a"
-  ],
-  "date_index_url": "https://s3.delo.sh/projects/bb/2026-12-05/index-<hub-token>.html",
-  "project_index_url": "https://s3.delo.sh/projects/bb/index-<hub-token>.html"
-}
-https://s3.delo.sh/projects/bb/2026-12-05/vault-sink-proof-4-1/index.html
-rc=0
-```
-
-```
-$ ARTIFACT_VAULT_INPUTS=published ARTIFACT_VAULT_RESOLVE=off python3 services/artifact-vault-projector/main.py --once
-2026-12-05 02:23:49,578 [artifact-vault-projector] INFO connecting nats://127.0.0.1:4222 inputs=published created=bloodbank-artifact-vault-projector@bloodbank.evt.project.artifact.created published=bloodbank-artifact-vault-published@bloodba
-2026-12-05 02:23:49,579 [artifact-vault-projector] INFO subscribed; projecting
-2026-12-05 02:23:49,646 [artifact-vault-projector] INFO projection kind=projected :: written: 2 files at Projects/Bloodbank/2026-12-05/vault-sink-proof-4-1 (2 written)
-rc=0
-```
-
-```
-$ find /home/delorenj/code/DeLoDocs/Projects/Bloodbank/2026-12-05/vault-sink-proof-4-1 -type f | sort
-./assets/style.css
-./index.html
-
-$ sha256sum (vault) vs sha256 in the published fact (Candystore-free: from the projections row + the bytes the fact names)
-f6a586fbe7ec04962f384e1c99a9ce60efb8068abe4118f3527774490b04e013  index.html
-ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78  assets/style.css
---- anonymous https GET of the same objects:
-index.html f6a586fbe7ec04962f384e1c99a9ce60efb8068abe4118f3527774490b04e013  -
-assets/style.css ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78  -
-
-$ sqlite3 state projections row
-('da1967d2-26f6-58f5-b443-959073ec4b2a', '3f38af49-fe36-547a-9c60-74bc4f81aceb', 1, 'bb', '/home/delorenj/code/DeLoDocs/Projects/Bloodbank/2026-12-05/vault-sink-proof-4-1')
-
-$ main.py --status (projections for bb; exit 1 is the pre-existing 63 unmapped holds)
-```
-
-```
-$ the fact itself, read back from JetStream (BLOODBANK_EVENTS, last msg on bloodbank.evt.project.artifact.published for this id) and compared with the vault files
-fact id da1967d2-26f6-58f5-b443-959073ec4b2a host minio-projects url_date 2026-12-05 origin.basis artifact_service stream seq 14446541
-assets/style.css   fact sha256 ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78  bytes 29  | vault sha256 ba789a2cc83d9609ed2e428e4bbe36241f4e256750dd7cf4f29534744d9ebf78 bytes 29 | match=True
-index.html         fact sha256 f6a586fbe7ec04962f384e1c99a9ce60efb8068abe4118f3527774490b04e013  bytes 153  | vault sha256 f6a586fbe7ec04962f384e1c99a9ce60efb8068abe4118f3527774490b04e013 bytes 153 | match=True
-
-$ main.py --status (exit 1 = the 63 pre-existing unmapped holds, unrelated)
-    "bb": "Projects/Bloodbank",
-    "bb": 104,
-  "unresolved_holds": 63,
-  "unresolved_hold_kinds": [
-```
-
-- Proof read: a real publish through artifact-service (`state: published`, fact `da1967d2-...`, `origin.basis artifact_service`) appeared in the vault at `Projects/Bloodbank/2026-12-05/vault-sink-proof-4-1/` within about 1 s of the drain, both files byte-identical (sha256 and length equal to the fact and to the anonymous https GET), one `projections` row (`event_id` = fact id).
-
-### Risk and follow-ups
-
-- The production projector service still runs the old code from `~/code/33GOD/bloodbank`; the published input goes live there only when this lands and `ops/systemd/redeploy-landed.py` restarts the unit. The `bloodbank-artifact-vault-published` durable already exists (created by the proof run, NEW policy) and was drained of the one proof fact only, so after the restart the service picks up from there; facts published between now and the restart are delivered then.
-- The proof artifact `vault-sink-proof-4-1` stays published (two tiny files) and in the vault.
-- Date folder fallback to `origin.published_at` is unreachable for `minio-projects` (contract requires `url_date`); it exists for pointer-only hosts in story 4.2 and is unit-tested directly.
-- Manifest path segments must pass `_SAFE_NAME_RE` (spec), so a published folder holding `_next/...` or non-ASCII file names is an `unsafe-path` deadletter rather than projected. That is by spec but will bite real site folders; worth a decision before 4.3's backfill.
-- The sibling-folder rule for in-fact directory/file clashes uses the manifest sha8 at any depth under the artifact folder.

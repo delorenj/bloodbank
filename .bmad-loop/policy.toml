@@ -40,7 +40,6 @@ commands = [
   "mise run smoketest:schemas",
   "cd services/agent-hooks && python3 -m pytest tests -q -p no:cacheprovider --deselect tests/test_hub_migration.py::test_cli_discovery_works_with_user_service_path",
   "cd services/artifact-sidecar && /home/delorenj/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m pytest test_sidecar.py -q -p no:cacheprovider",
-  "cd services/artifact-vault-projector && /home/delorenj/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m pytest -q -p no:cacheprovider .",
   "if [ -d services/artifact-service/tests ]; then cd services/artifact-service && python3 -m pytest tests -q -p no:cacheprovider; fi",
   # The artifacts client (publish.py/video.py/bus.py) lives in the skillex repo; I-16 client stories change it.
   "cd $HOME/code/skillex/all-skills/artifacts/scripts && python3 -m pytest -q -p no:cacheprovider .",
