@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from artifact_service import contract
+from artifact_service import pipeline as pipeline_mod
 from artifact_service.pipeline import MAX_DELIVER, Refusal, TransientError, nak_delay
 from conftest import (
     FIXTURES,
@@ -257,6 +258,27 @@ def test_digest_mismatch_is_rejected_and_nothing_written(r):
     assert last_reply(r)["data"]["error"]["code"] == "digest_mismatch"
     assert r.store.put_count == 0 and not r.store.objects and r.policy.calls == 0
     assert r.ledger.final_reply(env["command_id"]) is not None
+
+
+def test_a_fast_lane_artifact_over_the_byte_cap_is_rejected_before_any_fetch_or_write(r, monkeypatch):
+    """DW-17: the fast lane holds every file in memory, so one service-level cap covers every producer."""
+    assert pipeline_mod.FAST_LANE_MAX_BYTES == 1 << 30
+    monkeypatch.setattr(pipeline_mod, "FAST_LANE_MAX_BYTES", 100)
+    env = make_command(files={"index.html": "<p>ok</p>\n", "big.bin": b"\x00" * 200}, refs={"big.bin"})
+    # the ref is not staged: a fetch would answer staged_blob_missing (retryable), so too_large proves no fetch
+    outcome, delivery = r.deliver(env)
+    assert outcome.state == "rejected" and delivery.acked == 1
+    error = last_reply(r)["data"]["error"]
+    assert error["code"] == "too_large" and error["retryable"] is False
+    assert "video" in error["message"] and "split" in error["message"]
+    assert r.store.put_count == 0 and not r.store.objects and r.policy.calls == 0
+    assert r.ledger.final_reply(env["command_id"]) is not None
+
+
+def test_a_fast_lane_artifact_exactly_at_the_byte_cap_is_published(r, monkeypatch):
+    env = make_command(files={"index.html": "x" * 100})
+    monkeypatch.setattr(pipeline_mod, "FAST_LANE_MAX_BYTES", 100)
+    assert r.deliver(env)[0].state == "published"
 
 
 def test_length_mismatch_is_rejected(r):

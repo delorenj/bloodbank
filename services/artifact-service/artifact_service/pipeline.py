@@ -74,6 +74,7 @@ log = logging.getLogger("artifact_service")
 MAX_DELIVER = 20
 MAX_NAK_DELAY = 300
 LOCK_POLL_S = 10.0  # a worker waiting for a lock sends +WPI at least this often
+FAST_LANE_MAX_BYTES = 1 << 30  # DW-17: the fast lane holds every file in memory; mirrored in skillex bus.py
 DISK_MESSAGE = "not enough free disk on the encoder to take this source; free space and resend"
 HEARTBEAT_S = 10.0  # +WPI cadence while a blocking port call (a staging download, a sink upload) runs
 
@@ -1188,6 +1189,12 @@ class Pipeline:
         return view.requested_at < contract.parse_time(head["watermark"])
 
     def _materialize(self, delivery: Delivery, view: CommandView) -> list[Material]:
+        if view.bytes_total > FAST_LANE_MAX_BYTES:  # before any fetch: the declared sizes are enough
+            raise Refusal(
+                "too_large",
+                f"this artifact is {view.bytes_total} bytes, over the {FAST_LANE_MAX_BYTES} byte limit: "
+                "publish larger media as a video or split the artifact",
+            )
         if any(f.ref for f in view.files) and self.ports.staging is None:
             raise _Failed("staging_unavailable", "the claim-check staging bucket is not available")
         items: list[Material] = []

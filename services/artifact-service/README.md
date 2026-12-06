@@ -214,7 +214,7 @@ policy source in the `~/docker` repo `stacks/persistence/minio/policies/`). The 
 (anonymous GET is 403), unversioned, ILM expiry 10 days; the service never deletes a staged blob, ILM is
 the only reaper. The pipeline re-hashes every byte it reads, and every file is materialized before the
 first write, so a bad or missing blob publishes nothing. Errors: wrong bytes are `rejected`
-`digest_mismatch` (permanent); a missing or vanished blob is `failed` `staged_blob_missing`,
+`digest_mismatch` (permanent); a page, share or private artifact whose declared bytes total over 1 GiB (`FAST_LANE_MAX_BYTES`) is `rejected` `too_large` before any fetch (publish larger media as a video, or split it); a missing or vanished blob is `failed` `staged_blob_missing`,
 `retryable: true`, not final (re-stage and resend); any other S3 error is transient (nak with backoff).
 `--fake-storage` wires no staging, so refs answer `failed` `staging_unavailable`. `ListBucket` is granted so
 a missing key is `NoSuchKey`, not a 403 that would burn 20 deliveries. Live proof (stages a 3 MiB blob with
