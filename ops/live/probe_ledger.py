@@ -183,6 +183,7 @@ class ProbeLedger:
             return self.receipts
         self._swept = True
         ids: list[str] = []
+        published: set[str] = set()  # ids whose bucket delete answered `deleted`: the artifact existed, so the vault can hold it
         for probe in self.probes:
             try:
                 receipt = self._delete(probe)
@@ -195,9 +196,17 @@ class ProbeLedger:
                 aid = self.artifact_id(probe)
                 if aid:
                     ids.append(aid)
+                    if receipt.get("state") == "deleted":
+                        published.add(aid)
         if self.vault and ids:
             try:
-                self.receipts.append({"kind": "vault", "ids": ids, **self._retire(ids)})
+                vault = {"kind": "vault", "ids": ids, **self._retire(ids)}
+                # A deleted artifact the projector had not projected by `vault_wait` may still be projected later and
+                # then stays in the vault: that is not clean (`absent` ones were never published, nothing to wait for).
+                left = [i for i in vault.get("never_projected", []) if i in published]
+                vault["unretired"] = left
+                vault["clean"] = bool(vault.get("ok")) and not left
+                self.receipts.append(vault)
             except Exception as exc:  # noqa: BLE001
                 self.receipts.append({"kind": "vault", "ids": ids, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
         for r in self.receipts:
@@ -205,7 +214,8 @@ class ProbeLedger:
         return self.receipts
 
     def all_clean(self) -> bool:
-        """True when every bucket delete answered deleted/absent and the vault retire (if any) ran."""
+        """True when every bucket delete answered deleted/absent and the vault retire ran for every artifact that was
+        deleted (an artifact the projector never projected within `vault_wait` is reported in `unretired`, not clean)."""
         return bool(self.receipts) and all(r.get("clean", r.get("ok", False)) for r in self.receipts)
 
     def __enter__(self) -> "ProbeLedger":

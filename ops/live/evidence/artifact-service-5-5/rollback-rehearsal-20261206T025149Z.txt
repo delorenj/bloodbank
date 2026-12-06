@@ -1,0 +1,55 @@
+== DW-53 rollback rehearsal 2026-12-06T02:51:49Z, throwaway MinIO only
+repo: /tmp/bb-rep-ops  before-state: /tmp/bb-rep-ops/_bmad-output/implementation-artifacts/spec-5-5-before
+container minio-rollback-rehearsal on http://127.0.0.1:33223
+seeded: 17 policies, 9 users, 5 service accounts
+PASS  pre-lock: big-chungus delo (root) puts into projects/
+PASS  pre-lock: Mac delo (M1PBXV) puts into projects/
+PASS  pre-lock: ship-board user present with policy ship-board-rw
+-- lock
+PASS  locked: big-chungus delo is refused a put into projects/
+PASS  locked: big-chungus delo is refused a put into share/
+PASS  locked: big-chungus delo is refused a put into artifact-private/
+PASS  locked: the disabled M1PBXV key on the Mac is refused
+extracted step 1: 7 lines
+extracted step 2: 6 lines
+extracted step 3: 2 lines
+extracted step 4: 11 lines
+extracted step 5: 7 lines
+extracted step 6: 8 lines
+PASS  step 1 (rebind the root aliases) runs
+PASS  step 1 restarts hot-master and comfyui-s3-mirror (stub saw it, no real restart)
+PASS  after step 1: delo is root again and can administer (admin info)
+PASS  step 2 (re-enable M1PBXV, rebind the Mac) runs
+PASS  step 3 (drop agent-general) runs
+PASS  step 4 (re-enable both Cloudflare tokens) runs
+PASS  step 5 (agent-pad compose and s3.env) runs
+PASS  restored: big-chungus delo puts into projects/
+PASS  restored: big-chungus delodrive puts into projects/
+PASS  restored: big-chungus deloroot puts into share/
+PASS  restored: the Mac's delo (M1PBXV, rebound over ssh) puts into projects/
+PASS  restored: M1PBXV is enabled
+PASS  step 3 removed the agent-general user
+PASS  the Mac's alias holds the M1PBXV key again
+PASS  ROLLBACK step 7: a throwaway projects/ key is removed again
+PASS  step 4: both Cloudflare PUT bodies are valid, active, named for the two saved tokens
+PASS  step 5: compose.yml equals the saved agent-pad-compose.yml.before
+PASS  step 5: s3.env holds the root pair, mode 600
+PASS  step 5 brings agent-pad-upload up (stub saw it)
+    docker stub: docker restart hot-master comfyui-s3-mirror
+    docker stub: docker compose up -d agent-pad-upload
+-- ROLLBACK.md step 6 (verbatim, cd redirected to a scratch worktree of /home/delorenj/code/skillex/all-skills)
+PASS  step 6: the client revert applies and compiles (14 files changed, 1613 insertions(+), 513 deletions(-))
+    note: later client commits the revert may have dropped (ROLLBACK.md step 6 re-apply list):
+      c68e0f2 ci: skill-tests workflow on the repo runner (DW-12); publish.py tolerates a too-long argument on Python 3.12
+      e9278fb artifacts: refuse a non-video artifact over 1 GiB before spooling or staging (DW-17)
+      73dc0a7 artifacts: NoStorageWrites AST scan covers every non-test client script (backfill_events.py, receipt_fixture.py included)
+      f5ce68d artifacts: review fixes (stale BOM/disabled/event wording, five readers, R2 backfill shape test)
+PASS  step 6: the legacy ARTIFACTS_VIA_SERVICE switch is back in publish.py (0 -> 8 references)
+-- re-lock
+PASS  re-locked: big-chungus delo is refused a put into projects/
+PASS  re-locked: big-chungus delo is refused a put into share/
+PASS  re-locked: the disabled M1PBXV key on the Mac is refused
+PASS  re-locked: M1PBXV is disabled
+== 32 checks, 0 failed
+-- cleanup
+removed container minio-rollback-rehearsal

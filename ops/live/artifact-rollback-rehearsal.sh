@@ -267,6 +267,8 @@ if [ -f "$TMP/steps/step6.sh" ] && git -C "$SKILLEX_ALL_SKILLS_REPO" worktree ad
   if ( cd "$BEFORE" && SKILLEX_ALL_SKILLS="$TMP/revert" bash -eo pipefail "$TMP/steps/step6-nocommit.sh" ) >"$TMP/step6.out" 2>&1; then
     after_n="$(grep -c ARTIFACTS_VIA_SERVICE "$TMP/revert/artifacts/scripts/publish.py")"
     pass "step 6: the client revert applies and compiles ($(git -C "$TMP/revert" diff --cached --stat | tail -1 | sed 's/^ *//'))"
+    # -X theirs also drops later code fixes inside conflicting hunks (the doc says so); the step's own `git log` names the commits to re-apply
+    echo "    note: later client commits the revert may have dropped (ROLLBACK.md step 6 re-apply list):"; sed 's/^/      /' "$TMP/step6.out" | grep -E '^      [0-9a-f]{7,} ' | head -12
     [ "$after_n" -gt "$before_n" ] && pass "step 6: the legacy ARTIFACTS_VIA_SERVICE switch is back in publish.py ($before_n -> $after_n references)" || fail "step 6: ARTIFACTS_VIA_SERVICE did not come back"
   else
     sed 's/^/    /' "$TMP/step6.out" | head -12

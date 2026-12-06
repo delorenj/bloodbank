@@ -98,13 +98,19 @@ docker compose up -d agent-pad-upload
 
 Steps 1-5 already restore every writer; this step brings the retired client write path back. A plain `git revert` of the story's
 commits no longer applies (later commits edited the same files: the rehearsal's first run conflicted in `artifact-service/SKILL.md`
-for the client and in five files here), so revert with `-X theirs` and expect only doc hunks to differ.
+for the client and in five files here), so revert with `-X theirs`. `-X theirs` resolves every conflicting hunk to the pre-story
+text, so it also drops any later code fix that landed inside such a hunk (rehearsed against skillex all-skills 283092e: 14 files
+change, 1613 insertions and 513 deletions, and the DW-17 pre-stat 1 GiB refusal in `publish.py` and `bus.py` disappears). It is
+not only doc hunks. The block below lists the later commits to re-apply by hand after the revert.
 
 ```bash
 # skillex all-skills (the artifacts client): newest first. ARTIFACTS_VIA_SERVICE=0 and the root-alias publish path return.
 cd "${SKILLEX_ALL_SKILLS:-$HOME/code/skillex/all-skills}"
 git revert --no-commit -X theirs f5ce68d 26fddff
 (cd artifacts/scripts && python3 -m py_compile publish.py video.py bus.py)
+# later client fixes the revert may have dropped: re-apply each one that is still wanted (git cherry-pick --no-commit -X theirs <sha>
+# is wrong here, it would re-take the story's own text; copy the fix's hunks by hand from `git show <sha> -- artifacts/scripts`)
+git log --oneline 26fddff..HEAD -- artifacts/scripts | grep -v '^f5ce68d'   # f5ce68d is reverted above
 git commit -m "artifacts: roll back the story 5.5 lock (legacy storage-write path)"
 ```
 

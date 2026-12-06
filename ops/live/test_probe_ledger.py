@@ -142,6 +142,26 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(len(vault["never_projected"]), 1)
         self.assertEqual(vault["retired"], [])
         self.assertFalse([c for c in run.calls if "--apply" in c])
+        # DW-38 review: a deleted probe the vault has not caught up with is not clean (a later projection would leave it there)
+        self.assertEqual(vault["unretired"], vault["never_projected"])
+        self.assertFalse(vault["clean"])
+        self.assertFalse(led.all_clean())
+
+    def test_a_never_published_probe_the_projector_never_saw_is_still_clean(self):
+        run = FakeRun(states={"p": "absent"}, unknown_polls=99)
+        led = ledger(run, vault_wait=0.0)
+        led.page("p", project="bloodbank", date="2026-12-04")
+        led.sweep()
+        vault = led.receipts[-1]
+        self.assertEqual((len(vault["never_projected"]), vault["unretired"]), (1, []))
+        self.assertTrue(led.all_clean())
+
+    def test_a_fully_retired_sweep_is_clean(self):
+        led = ledger(FakeRun())
+        led.page("p", project="bloodbank", date="2026-12-04")
+        led.sweep()
+        self.assertEqual(led.receipts[-1]["unretired"], [])
+        self.assertTrue(led.all_clean())
 
     def test_the_sweep_polls_until_the_projector_has_the_artifact(self):
         run = FakeRun(unknown_polls=2)
@@ -162,28 +182,47 @@ class VaultTests(unittest.TestCase):
 
 
 class EveryProofCleansUpTests(unittest.TestCase):
-    """The guard: a new ops/live proof that publishes must clean up too."""
+    """The guard: a new ops/live script that publishes must clean up too, whatever it is called (DW-38 review: the old guard
+    globbed `*proof*.py` and missed artifact-service-command-probe.py)."""
 
     PUBLISHES = re.compile(r"publish\.py|video\.py|project\.artifact\.create|artifact\.create\b|r2-video|gallery")
 
-    # name: (why it needs no ledger, the in-process marker the file must contain to prove it)
+    # name: (why it needs no ledger, the marker the file must contain to prove it)
     PUBLISHES_NOTHING = {
         "artifact-service-video-encode-proof.py": ("encodes in-process into a LocalVideoSink; no command reaches the bus", "LocalVideoSink"),
         "artifact-service-gallery-proof.py": ("drives the Pipeline in-process over a RecordingBus; its R2 objects are removed by its own "
                                               "remove_token cleanup (finally block); no fact reaches the vault", "RecordingBus"),
         "artifact-service-r2-publish-proof.py": ("same as the gallery proof: in-process Pipeline, RecordingBus, own R2 cleanup", "RecordingBus"),
+        "artifact-parity.py": ("the reconciler: read-only against every source (`mc ls`, `video.py --list`, sqlite)", "READ-ONLY"),
+        "artifact-live-probe.py": ("retired by story 5.2; main() raises SystemExit before anything is sent", "is retired by story 5.2"),
+        "artifact-caller-compat.py": ("runs the real callers against a scratch HOME; its --live mode publishes the real atlas hubs, a "
+                                      "showcase and a waybill, which are real content, not probes", "scratch HOME"),
+        "artifact-rollback-rehearsal.sh": ("rehearses ROLLBACK.md against a throwaway MinIO container; the live MinIO and R2 are never touched",
+                                           "throwaway"),
+        "mac-artifact-client-setup.sh": ("installs the client's mc alias on the Mac; it only mentions publish.py in a comment", "mc"),
     }
 
-    def test_every_proof_script_opens_a_probe_ledger_or_is_listed_as_publishing_nothing(self):
+    @staticmethod
+    def _scripts():
+        return sorted(p for p in HERE.glob("*") if p.suffix in (".py", ".sh") and not p.name.startswith("test_") and p.name != "probe_ledger.py")
+
+    def test_every_publishing_script_opens_a_probe_ledger_or_is_listed_as_publishing_nothing(self):
         missing = []
-        for path in sorted(HERE.glob("*proof*.py")):
+        for path in self._scripts():
             text = path.read_text()
+            if not (self.PUBLISHES.search(text) or "proof" in path.name):
+                continue
             if "ProbeLedger" in text and "probe_ledger" in text and re.search(r"LEDGER\.sweep\b", text):
                 continue
             if path.name in self.PUBLISHES_NOTHING:
                 continue
             missing.append(path.name)
-        self.assertEqual(missing, [], "these proofs publish without a ProbeLedger sweep; wire one in (see probe_ledger.py)")
+        self.assertEqual(missing, [], "these scripts publish without a ProbeLedger sweep; wire one in (see probe_ledger.py)")
+
+    def test_the_command_probe_is_covered_by_name(self):
+        text = (HERE / "artifact-service-command-probe.py").read_text()
+        self.assertIn("LEDGER.page(", text)
+        self.assertRegex(text, r"LEDGER\.sweep\b")
 
     def test_the_exemptions_really_publish_through_nothing_live(self):
         for name, (_why, marker) in self.PUBLISHES_NOTHING.items():

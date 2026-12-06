@@ -29,13 +29,16 @@ from pathlib import Path
 import nats
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(REPO / "services" / "artifact-service"))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the probe removes the page it published)
 from artifact_service.contract import project_artifact_manifest_sha256  # noqa: E402
 
 REPLY_SUBJECT = "bloodbank.rpy.project.artifact.create"
 FACT_SUBJECT = "bloodbank.evt.project.artifact.published"
 COMMAND_SUBJECT = "bloodbank.cmd.project.artifact.create"
 TERMINAL = {"published", "duplicate", "superseded", "rejected", "failed"}
+LEDGER = ProbeLedger(at_exit=True)
 ACTOR = {"type": "service", "agent_id": "bloodbank.skill.artifacts", "cli": None, "provider": None, "model": None}
 
 
@@ -130,7 +133,10 @@ async def probe(args: argparse.Namespace) -> int:
         await nc.subscribe(REPLY_SUBJECT, cb=on_reply)
         await nc.flush()
 
-        ids = emit(build_data(args.name, uuid.uuid4().hex), command_id, args.host, args.port)
+        data = build_data(args.name, uuid.uuid4().hex)
+        # registered before the send: the sweep deletes through the service, and `absent` (nothing published) is clean
+        LEDGER.page(args.name, project=data["project"]["slug"], date=data["artifact"]["url_date"])
+        ids = emit(data, command_id, args.host, args.port)
         print(f"command_id      {ids['command_id']}")
         print(f"idempotency_key {ids['idempotency_key']}")
         print(f"subject         {ids['subject']}")
@@ -170,6 +176,8 @@ async def probe(args: argparse.Namespace) -> int:
                     check("fact basis artifact_service", fact["data"]["origin"]["basis"] == "artifact_service")
     finally:
         await nc.close()
+        LEDGER.sweep()
+    check("cleanup: the probe page is deleted through the service and retired from the vault", LEDGER.all_clean())
     return 0 if all(ok for _, ok in checks) else 1
 
 
