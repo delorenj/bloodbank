@@ -4,7 +4,8 @@ location: services/agent-hooks/core/validate.py project_artifact_location; skill
 source_spec: `spec-1-1-contract.md`
 severity: medium
 reason: maybe-false: test_old_share_id_formula_is_refused pins the refusal, and backfill_events.py now re-derives different ids. Settle by counting bloodbank.project.artifact.published facts with data.artifact.host minio-share in Candystore; if any exist, add a legacy-id replay path or re-derive them once. (declared severity: medium (unverified))
-status: open
+evidence: Candystore holds 9 bloodbank.project.artifact.published facts with data.artifact.host minio-share from producer artifacts-skill (2026-11-19 to 2026-12-04 15:40Z; ids acf52629, 196b64fa, a3cd1126, 67533a40, 089f85dd, 49ea837d, 08ec8464, ea6ca7fe, d4545d0e); all 9 fail validate.assert_contract on artifact_id (old formula). Re-backfill is safe: skillex backfill_events.py candystore_locations()/already_held skips a minio-share location by 'share:'+sha256(token), so the old ids are never re-derived into duplicates. The vault projector's dead letters for them are acknowledged in ops/live/parity-acknowledged.json (vault_facts, 9 'legacy share id (pre-DW-1 formula)' rows, story 4.3). New minio-share facts come from artifact-service under the new formula and pass. Do not re-emit them (duplicates).
+status: open (deferred 2026-12-06, settled and accepted: the 9 historic facts stay; nothing replays Candystore through assert_contract, and a legacy-id path would loosen the id contract for 9 immutable past events)
 
 ### DW-2: The artifact_service fact's lineage to its command (correlationid, origin.tool/machine/agent, actor.agent_id) is documented in 11.4 but asserted by no test or validator rule.
 origin: spec-deferred e4cb2c7306ce
@@ -12,7 +13,8 @@ location: services/agent-hooks/tests/test_project_artifact_published.py; docs/ev
 source_spec: `spec-1-1-contract.md`
 severity: medium
 reason: A single envelope cannot see its command; editing the service fact fixture's correlationid, origin.machine or actor.agent_id still passes both gates. Land a cross-fixture test with the story that builds the service emitter (epic 2).
-status: open
+resolution: One lineage assertion, assert_fact_lineage(fact, command) in services/artifact-service/tests/conftest.py: correlationid carried over from the command, causationid == command_id, origin.basis artifact_service, origin.tool/machine/agent equal to the command's, actor == contract.SERVICE_ACTOR (agent_id bloodbank.service.artifact-service). with_distinct_lineage(env) gives a command a correlationid that differs from its command_id (every builder sets them equal, which is too weak a probe) and a non-fixture machine and agent; origin is no part of either idempotency key. tests/test_fact_lineage.py (10 tests) runs it on every fact kind the service emits: published on minio-projects, minio-share, minio-private, r2-video video and gallery, and deleted on the three MinIO hosts and r2-video (the delete's lineage, not the create's). Mutation-checked: building the fact correlationid from command_id fails 9 of 10, hardcoding origin.machine fails 5.
+status: resolved 2026-12-06 (dw-bus: services/artifact-service/tests/test_fact_lineage.py + conftest with_distinct_lineage/assert_fact_lineage)
 
 ### DW-3: test_sync_coexistence.py (sync.py vs project-notebook hook coexistence) runs in no CI job and no mise task, so it only executes when invoked by hand.
 origin: spec-deferred 48af7f8d2014
@@ -36,7 +38,8 @@ location: candybar executor (consumer candybar-executor-invoke on BLOODBANK_COMM
 source_spec: `spec-1-3-bus-runtime-and-retention.md`
 severity: medium
 reason: Seen in ops/live/evidence/artifact-service-1-3/stream-report-after.json (pre-existing, not caused by story 1.3). Either the consumer is stuck or its guard does not fire. Settle it by reading the candybar-executor-invoke consumer's num_pending, num_ack_pending, num_redelivered and last-delivered sequence in /jsz?consumers=1 and checking the candybar executor's logs. (declared severity: medium (unverified))
-status: open
+evidence: Live /jsz 2026-12-06T01:38Z: candybar-executor-invoke (filter bloodbank.cmd.cron.candybar.invoke, ack_wait 1h) num_pending 0, num_ack_pending 0, num_redelivered 0, delivered stream_seq 635587 = ack_floor 635587 = stream last_seq 635587. The stream held no cron.candybar.invoke message; the 19 old ones seen on 12-04 were consumed (workqueue removes on ack) or aged out. The DW-7 stranded check in command-stream-report.py --strict would report any invoke left behind its ack floor.
+status: resolved 2026-12-06 (stale: the consumer is current, not stuck)
 
 ### DW-6: Unreadable `deferred:` items in spec-1-3-bus-runtime-and-retention.md
 origin: spec-deferred-malformed f0c6fd34f7a1
@@ -44,7 +47,7 @@ location: n/a
 source_spec: `spec-1-3-bus-runtime-and-retention.md`
 severity: low
 reason: The dev session recorded deferred findings the orchestrator could not parse, so they were NOT filed as entries: item 1: not a mapping (got str). Read `spec-1-3-bus-runtime-and-retention.md`'s frontmatter and re-file them by hand.
-status: open
+status: resolved 2026-12-06 (spec-1-3 item 1 re-filed by hand as DW-57; items 2 to 4 were mappings, already filed as DW-5, DW-7, DW-8)
 
 ### DW-7: BLOODBANK_COMMANDS holds 61 bloodbank.cmd.audio.task.start messages (oldest about 23 h) that no durable filters, and the AD-9 audit covers durables only, not orphan subjects.
 origin: spec-deferred 22a8ac8654d0
@@ -52,7 +55,10 @@ location: BLOODBANK_COMMANDS subject bloodbank.cmd.audio.task.start (producer un
 source_spec: `spec-1-3-bus-runtime-and-retention.md`
 severity: low
 reason: ops/live/evidence/artifact-service-1-3/stream-report-before.json and stream-report-after.json list the subject; none of the ten audited durables filters it (pilot-harvest-worker takes audio.harvest.start and audio.harvest.publish). Pre-existing, not caused by story 1.3. Harmless at max_age 1d; any future raise toward 7d, or a new durable with deliver_policy all bound to it, would replay a week of stale commands. Settle it by finding the producer of audio.task.start and deciding whether it needs a consumer.
-status: open
+resolution: Producer found: wax (HeyMa components/wax src/wax/events.py emit_ep_command, source //big-chungus/wax). Wax issues the command and immediately mirrors it as bloodbank.evt.audio.task.requested (same command_id), because Candystore ingests events only; nobody was ever meant to consume the command, so it is orphan by design and needs no consumer. The audit gap is closed for every subject: command-stream-report.py now lists the stream's consumers and reports an `audit` section, `orphans` (a bloodbank.cmd.> subject no durable filters, exact or wildcard; a filterless durable takes all) and `stranded` (a message matching a durable but at or below its ack floor, i.e. skipped; a durable gaining a filter does not rewind). Replies (bloodbank.rpy.>) are unacked by design and not audited. ORPHAN_BY_DESIGN holds reviewed orphans (only audio.task.start, with its reason); `--strict` exits 1 on anything else. The README AD-9 section says a max_age raise needs a clean --strict run first. Removed from the stream: exactly two messages, deleted by sequence with $JS.API.STREAM.MSG.DELETE on 2026-12-06 ~01:44Z: seq 624521 (command_id d36fe508-aa9c-432a-9f1e-8a893bd96be4) and seq 624549 (a40bb433-e799-4963-8ac2-99b4f67f5bef), both bloodbank.cmd.project.artifact.delete for r2-video name `clip`, project all-skills, 2026-12-05 12:25:50Z and 12:28:00Z, stranded below bloodbank-artifact-service's ack floor 634729 because they arrived before the durable gained its delete filter. Neither is in the service ledger (by command_id or idempotency_key); they were delete-proof probes, and later proof runs (12:37Z, 12:53Z, 13:09Z) re-sent publish/delete/absent cycles under new ids. The 21 audio.task.start messages were NOT purged (they expire within 24 h and wax refills the subject).
+evidence: live `command-stream-report.py --strict` after the delete, 2026-12-06T01:44:28Z: exit 0, orphans [audio.task.start 21 messages, by_design], stranded [], unexplained 0. Before it: stranded [project.artifact.delete 2 messages, consumer bloodbank-artifact-service], unexplained 1, exit 1.
+follow-up: optional, the wax owner's call: publish the mirror only as the event, which removes the ~100/day dead commands.
+status: resolved 2026-12-06 (dw-bus: ops/live/command-stream-report.py audit + --strict, ops/live/test_command_stream_report.py in [verify], compose/nats/README.md AD-9 section)
 
 ### DW-8: .github/workflows/ci.yml does not run the services/artifact-service test suite; only the bmad-loop policy verify step does.
 origin: spec-deferred 4010d6292c09
@@ -116,7 +122,8 @@ location: services/artifact-service/artifact_service/pipeline.py (`_is_out_of_or
 source_spec: `spec-1-2-ledger-outbox-pipeline.md`
 severity: low
 reason: The stream is never recreated in normal operation (a purge keeps the sequence; `max_age` expiry does not reset it), and the failure is loud (`superseded` replies for fresh publishes). If the stream is ever deleted and recreated, clear the column first: `sqlite3 <ledger> "UPDATE location SET head_seq = NULL"`. Not worth storing a stream identity today.
-status: open
+evidence: pipeline.py _is_out_of_order returns True only when the delivery sequence is below head_seq AND view.requested_at <= the location watermark; a fresh publish after a stream recreate has a newer requested_at than every stored watermark, so it is applied, not answered superseded. Residual: a tie or older-clock command in the same second after a recreate. The stream has not been recreated (live created 2026-08-28T00:00:31Z; compose/nats init.sh only adds streams). Keep the recovery note (`UPDATE location SET head_seq = NULL`) if the stream is ever deleted.
+status: resolved 2026-12-06 (stale: the intent-first rule replaced seq-alone ordering)
 
 ### DW-16: The in-flight guard still acks a redelivery of a command another worker is running; a worker that stalls past `ack_wait` inside a single S3 call (no `+WPI` can be sent mid-call) loses the original's nak.
 origin: epic 1 gate (finding: lock waits and prune loops sent no +WPI)
@@ -124,7 +131,8 @@ location: services/artifact-service/artifact_service/pipeline.py (`handle`), art
 source_spec: `spec-1-3-bus-runtime-and-retention.md`
 severity: low
 reason: The gate fixed the reachable causes (lock waits poll `+WPI` every 10 s, the prune loop sends one per delete, every put and verify already did). What remains is one blocking S3/https call or one hub rewrite (two lists and two puts, no progress inside) lasting over 120 s: boto3 is set to 5 s connect, 30 s read, 3 attempts per call. The client spool recovers such a command (resend after at least 10 minutes). Revisit with a heartbeat thread per running delivery if a 120 s stall is ever observed in the journal.
-status: open
+resolution: The heavy lane's heartbeat thread (_heartbeat, +WPI every HEARTBEAT_S 10 s) already wrapped downloads, uploads, video list/delete and purges. The page path's per-object loops (_write store.put, _verify verifier.sha256, _prune list_keys/delete) and the hub rewrite (two lists and two puts inside one hubs.rewrite call) now run under one heartbeat each, so a single stalled S3/https call keeps sending progress and cannot outlive ack_wait. The in-flight guard's ack semantics are unchanged. tests/test_heartbeat.py blocks each call for 15 heartbeat periods and requires >= 5 progress calls during it (all 5 fail on the old code), and checks no heartbeat thread outlives the command. No stall had been observed: 3 days of bloodbank-artifact-service journal had no in-flight/redelivery/exhaust/dead-letter line.
+status: resolved 2026-12-06 (dw-bus: pipeline.py _write/_verify/_prune/_rewrite_hubs, tests/test_heartbeat.py)
 
 ### DW-17: The pipeline holds every materialized file in memory before the first write, so a command with many or very large staged refs can exhaust service memory.
 origin: spec-deferred 66db11277080
@@ -172,7 +180,7 @@ location: services/artifact-service/artifact_service/pipeline.py (`_answer_error
 source_spec: `spec-2-1-staging-bucket-and-ref-reads.md`
 severity: low
 reason: The gate fixed the cause (the proof restages and resends its ghost) and gave parity a reviewed, git-tracked acknowledgment file for the one row that cannot be resent (`ops/live/parity-acknowledged.json`, shown as `acknowledged_non_final`, never a miss). A service-side expire/dismiss command (a final row written through the ledger) was NOT built: it would be a new operator command and state with one known user, and AD-7 keeps `failed` retryable on purpose. Build it if a second orphan ever appears outside a test.
-status: open
+status: open (deferred 2026-12-06: trigger not fired; the only non-final row is still the acknowledged 2.1 proof ghost f300247b-f1ea-47ea-a0ef-e668b51c3b9b; live parity command leg 2026-12-06T01:41Z OK, missing 0/282, dead_letters 0, spool_pending 0. Revisit only if a second non-test orphan shows up as non_final)
 
 ### DW-23: `redeploy-landed.py` `WATCH` is a hand-kept map from unit name to imported trees, so a new service that imports a sibling tree is invisible until someone adds its row.
 origin: epic 2 gate (finding: a validator-only landing never restarted artifact-service)
@@ -459,3 +467,10 @@ evidence: Before (72 h to 2026-12-05): 27 nested requested events, 25 distinct i
 left open: an id-less call with no enclosing call (the MCP bridge) still gets the collision-prone input-hash fallback; any still-old Hermes process emitting old-shape nested rows after the cutoff counts as a miss.
 status: resolved
 
+### DW-57: No staleness guard in the hermes-gateway durables, so BLOODBANK_COMMANDS.max_age cannot rise to 7d (AD-9).
+origin: spec-1-3-bus-runtime-and-retention.md deferred item 1 (re-filed by hand from DW-6)
+location: 33god-platform/aperture/groups/g3/hermes/vendor/hermes-gateway/bloodbank_hermes_gateway/adapter.py (_handle_broker_message, ~line 975)
+source_spec: `spec-1-3-bus-runtime-and-retention.md`
+severity: low
+reason: The AD-9 audit (compose/nats/README.md) marks bloodbank-hermes-gateway, -feedback and -interactive unsafe at 7d: each runs (or answers) a full agent turn with no check on the envelope `time`; the adapter's only refusal is the stale-durable semantics check (~line 681). Skipping a command whose envelope time is older than 24 h would make all three safe. max_age stays 1d live (streams.json) and the client spool carries artifacts past one day, so this only matters if the owner wants 7d. Belongs to the hermes-gateway owner; a raise also needs a clean `ops/live/command-stream-report.py --strict` run (DW-7) and a re-judged candybar-steward reaper guard.
+status: open (deferred to the hermes-gateway owner)

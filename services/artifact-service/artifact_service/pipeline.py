@@ -1211,31 +1211,38 @@ class Pipeline:
         except (binascii.Error, ValueError):
             raise Refusal("digest_mismatch", f"files[{index}] inline data cannot be decoded") from None
 
+    # The page path's per-object calls (put, verify, list, delete) each block on one S3/https request;
+    # one heartbeat per loop keeps +WPI flowing while any single call stalls (DW-16), on top of the
+    # progress sent before each object.
+
     def _write(self, delivery: Delivery, view: CommandView, items: list[Material]) -> None:
-        for item in items:
-            delivery.progress()
-            self.ports.store.put(
-                view.host,
-                view.prefix + item.file.path,
-                item.data,
-                contract.content_type_for(item.file.media_type),
-            )
+        with _heartbeat(delivery):
+            for item in items:
+                delivery.progress()
+                self.ports.store.put(
+                    view.host,
+                    view.prefix + item.file.path,
+                    item.data,
+                    contract.content_type_for(item.file.media_type),
+                )
 
     def _verify(self, delivery: Delivery, view: CommandView) -> None:
-        for spec in view.files:
-            delivery.progress()
-            got = self.ports.verifier.sha256(view.host, view.prefix + spec.path)
-            if got != spec.sha256:
-                raise TransientError("an object did not verify after write")
+        with _heartbeat(delivery):
+            for spec in view.files:
+                delivery.progress()
+                got = self.ports.verifier.sha256(view.host, view.prefix + spec.path)
+                if got != spec.sha256:
+                    raise TransientError("an object did not verify after write")
 
     def _prune(self, delivery: Delivery, view: CommandView) -> None:
         delivery.progress()
         keep = {view.prefix + f.path for f in view.files}
-        for key in self.ports.store.list_keys(view.host, view.prefix):
-            # Only this location's own prefix (trailing "/"): a sibling name is never touched.
-            if key.startswith(view.prefix) and key not in keep:
-                delivery.progress()
-                self.ports.store.delete(view.host, key)
+        with _heartbeat(delivery):
+            for key in self.ports.store.list_keys(view.host, view.prefix):
+                # Only this location's own prefix (trailing "/"): a sibling name is never touched.
+                if key.startswith(view.prefix) and key not in keep:
+                    delivery.progress()
+                    self.ports.store.delete(view.host, key)
 
     def _rewrite_hubs(self, delivery: Delivery, view: "CommandView | DeleteView") -> dict | None:
         hubs = self.ports.hubs
@@ -1246,7 +1253,8 @@ class Pipeline:
         self._acquire(lock, delivery)
         try:
             try:
-                result = hubs.rewrite(view)
+                with _heartbeat(delivery):  # two lists and two puts inside one call (DW-16)
+                    result = hubs.rewrite(view)
             except Exception as exc:  # best effort: the artifact is already stored and verified
                 log.warning("hub rewrite failed for %s (%s)", view.command_id, type(exc).__name__)
                 return None

@@ -6,9 +6,17 @@ Messages are read with ``$JS.API.STREAM.MSG.GET`` by sequence (``next_by_subj`` 
 deleted gaps a workqueue leaves). The script never creates a consumer, never acks, never
 publishes, and never prints a message body. Reusable by any BLOODBANK_COMMANDS owner.
 
+The ``audit`` section (DW-7) covers what the AD-9 durable audit cannot see: messages no consumer
+will ever read. An ``orphan`` is a cmd subject in the stream that no durable filters (exact or
+wildcard); a ``stranded`` message matches a durable but sits at or below its ack floor, so it was
+skipped (typically a filter added after it arrived: a durable gaining a filter does not rewind)
+and will only age out. Replies (``bloodbank.rpy.>``) are unacked by design and never audited.
+``ORPHAN_BY_DESIGN`` lists orphan subjects with a reviewed reason; they stay listed but quiet.
+``--strict`` exits 1 when anything else is orphaned or stranded.
+
 Needs nats-py (the mise python has it).
 
-  python3 ops/live/command-stream-report.py [--out report.json] [--nats nats://127.0.0.1:4222]
+  python3 ops/live/command-stream-report.py [--out report.json] [--nats nats://127.0.0.1:4222] [--strict]
 """
 from __future__ import annotations
 
@@ -19,10 +27,56 @@ import json
 import sys
 from datetime import datetime, timezone
 
-import nats
-
 STREAM = "BLOODBANK_COMMANDS"
 CONFIG_KEYS = ("subjects", "retention", "max_age", "max_msgs", "max_bytes", "discard", "duplicate_window")
+
+# Reviewed orphan subjects: published on purpose with no consumer. Add a row only with the producer
+# and why nobody consumes it; anything not listed here is reported as unexplained.
+ORPHAN_BY_DESIGN = {
+    "bloodbank.cmd.audio.task.start": (
+        "wax traceability mirror (HeyMa wax src/wax/events.py emit_ep_command): wax issues the command and "
+        "immediately emits its evt twin bloodbank.evt.audio.task.requested, which Candystore ingests as the "
+        "record; nothing was ever meant to consume the command (DW-7, 2026-12-06)"
+    ),
+}
+
+
+def subject_matches(pattern: str, subject: str) -> bool:
+    """NATS subject match: ``*`` is one token, a trailing ``>`` is one or more tokens."""
+    pat, sub = pattern.split("."), subject.split(".")
+    for i, tok in enumerate(pat):
+        if tok == ">":
+            return len(sub) > i
+        if i >= len(sub) or (tok != "*" and tok != sub[i]):
+            return False
+    return len(pat) == len(sub)
+
+
+def _filters(info: dict) -> list[str]:
+    cfg = info.get("config") or {}
+    many = cfg.get("filter_subjects") or []
+    one = cfg.get("filter_subject")
+    return list(many) + ([one] if one else [])
+
+
+def audit(seqs: dict[str, list[int]], consumers: list[dict], allow: dict[str, str] = ORPHAN_BY_DESIGN) -> dict:
+    """Orphan and stranded cmd messages. ``seqs`` maps subject -> stream sequences present; ``consumers``
+    are ``$JS.API.CONSUMER.LIST`` entries. A consumer with no filter takes every subject."""
+    orphans, stranded = [], []
+    for subject in sorted(seqs):
+        if not subject.startswith("bloodbank.cmd."):
+            continue
+        owners = [c for c in consumers if not _filters(c) or any(subject_matches(f, subject) for f in _filters(c))]
+        if not owners:
+            orphans.append({"subject": subject, "messages": len(seqs[subject]), "by_design": allow.get(subject)})
+            continue
+        for c in owners:
+            floor = int(((c.get("ack_floor") or {}).get("stream_seq")) or 0)
+            behind = sorted(q for q in seqs[subject] if q <= floor)
+            if behind:
+                stranded.append({"subject": subject, "consumer": c.get("name"), "messages": len(behind), "seqs": behind})
+    unexplained = sum(1 for o in orphans if not o["by_design"]) + len(stranded)
+    return {"orphans": orphans, "stranded": stranded, "unexplained": unexplained}
 
 
 def _parse(ts: str) -> datetime:
@@ -60,7 +114,21 @@ class Bucket:
         }
 
 
+async def _consumers(nc) -> list[dict]:
+    out: list[dict] = []
+    while True:
+        page = await _api(nc, f"$JS.API.CONSUMER.LIST.{STREAM}", {"offset": len(out)})
+        if "error" in page:
+            raise SystemExit(f"consumer list failed: {page['error'].get('description')}")
+        batch = page.get("consumers") or []
+        out.extend(batch)
+        if not batch or len(out) >= int(page.get("total") or 0):
+            return out
+
+
 async def report(url: str) -> dict:
+    import nats
+
     nc = await nats.connect(url, name="command-stream-report", connect_timeout=5, max_reconnect_attempts=1)
     try:
         info = await _api(nc, f"$JS.API.STREAM.INFO.{STREAM}")
@@ -68,6 +136,7 @@ async def report(url: str) -> dict:
             raise SystemExit(f"stream info failed: {info['error'].get('description')}")
         now = datetime.now(timezone.utc)
         by_subject: dict[str, Bucket] = {}
+        seqs: dict[str, list[int]] = {}
         cursor = info["state"]["first_seq"]
         last = info["state"]["last_seq"]
         while cursor <= last:
@@ -81,6 +150,7 @@ async def report(url: str) -> dict:
                 break  # published after the snapshot: keep the counts consistent with state
             size = len(base64.b64decode(msg.get("data") or "")) + len(base64.b64decode(msg.get("hdrs") or ""))
             by_subject.setdefault(msg["subject"], Bucket()).add(size, _parse(msg["time"]))
+            seqs.setdefault(msg["subject"], []).append(msg["seq"])
             cursor = msg["seq"] + 1
         kinds: dict[str, Bucket] = {}
         for subject, bucket in by_subject.items():
@@ -95,6 +165,9 @@ async def report(url: str) -> dict:
         total_bytes = sum(b.bytes for b in by_subject.values())
         rpy = kinds.get("rpy")
         state = info["state"]
+        found = audit(seqs, await _consumers(nc))
+        for row in found["orphans"] + found["stranded"]:
+            row["oldest_age_s"] = by_subject[row["subject"]].doc(now)["oldest_age_s"]
         return {
             "captured_at": now.isoformat().replace("+00:00", "Z"),
             "stream": STREAM,
@@ -110,6 +183,7 @@ async def report(url: str) -> dict:
             },
             "kinds": {k: b.doc(now) for k, b in sorted(kinds.items())},
             "subjects": {s: b.doc(now) for s, b in sorted(by_subject.items())},
+            "audit": found,
         }
     finally:
         await nc.close()
@@ -119,6 +193,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--nats", default="nats://127.0.0.1:4222")
     ap.add_argument("--out", help="also write the JSON here")
+    ap.add_argument("--strict", action="store_true", help="exit 1 when a cmd message is orphaned (not by design) or stranded")
     args = ap.parse_args()
     doc = asyncio.run(report(args.nats))
     text = json.dumps(doc, indent=2) + "\n"
@@ -126,6 +201,9 @@ def main() -> int:
         with open(args.out, "w", encoding="utf-8") as handle:
             handle.write(text)
     sys.stdout.write(text)
+    if args.strict and doc["audit"]["unexplained"]:
+        print(f"command-stream-report: {doc['audit']['unexplained']} unexplained orphan/stranded subject(s)", file=sys.stderr)
+        return 1
     return 0
 
 

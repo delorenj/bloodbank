@@ -52,6 +52,8 @@ commands = [
   "python3 -m unittest discover -s ops/live -p 'test_artifact_parity.py'",
   "python3 -m unittest discover -s ops/live -p 'test_live_gate.py'",
   "python3 -m unittest discover -s ops/live -p 'test_artifact_writer_inventory.py'",
+  # BLOODBANK_COMMANDS orphan/stranded audit (DW-7)
+  "python3 -m unittest discover -s ops/live -p 'test_command_stream_report.py'",
   "python3 ops/live/artifact-writer-inventory.py --strict >/dev/null",
   "cd services/artifact-sidecar && /home/delorenj/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m pytest test_broker.py -q -p no:cacheprovider",
 ]

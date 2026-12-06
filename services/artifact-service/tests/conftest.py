@@ -880,3 +880,34 @@ def assert_wire_valid(bus: FakeBus) -> None:
         validate_envelope(doc)
     for doc in bus.fact_docs():
         validate_envelope(doc)
+
+
+# --------------------------------------------------------------------------- fact lineage (DW-2)
+
+LINEAGE_MACHINE = "lineage-probe-host"
+LINEAGE_AGENT = {"cli": "codex", "session_id": "11111111-2222-4333-8444-555555555555", "agent_name": "lineage-probe"}
+
+
+def with_distinct_lineage(env: dict) -> dict:
+    """The command with a correlationid that differs from its command_id and a non-fixture machine and
+    agent, so a fact that copies any lineage field from the wrong place (the fixture, the command id,
+    the reply) fails assert_fact_lineage. Origin is no part of either idempotency key."""
+    env = copy.deepcopy(env)
+    env["correlationid"] = str(uuid.uuid4())
+    env["data"]["origin"]["machine"] = LINEAGE_MACHINE
+    env["data"]["origin"]["agent"] = copy.deepcopy(LINEAGE_AGENT)
+    return env
+
+
+def assert_fact_lineage(fact: dict, command: dict) -> None:
+    """A service fact names its command (docs/event-naming.md 11.4): correlationid carried over,
+    causationid the command id, origin tool/machine/agent the command's, actor the service."""
+    assert fact["correlationid"] == command["correlationid"], "fact correlationid is not the command's"
+    assert fact["causationid"] == command["command_id"], "fact causationid is not the command id"
+    origin, sent = fact["data"]["origin"], command["data"]["origin"]
+    assert origin["basis"] == "artifact_service"
+    assert origin["tool"] == sent["tool"]
+    assert origin["machine"] == sent["machine"]
+    assert origin.get("agent") == sent.get("agent")
+    assert fact["actor"] == contract.SERVICE_ACTOR
+    assert fact["actor"]["agent_id"] == "bloodbank.service.artifact-service"

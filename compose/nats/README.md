@@ -43,8 +43,23 @@ durables were audited read-only on 2026-12-04 (code evidence per row is in
 
 **Outcome: `max_age` stays `1d`, in this file and live.** Three rows are unsafe. The fix is a
 staleness guard in the hermes-gateway (skip a command whose envelope `time` is older than 24 h),
-which belongs to that service, not here (deferred). Until it lands the client spool alone carries
+which belongs to that service, not here (deferred: DW-57). Until it lands the client spool alone carries
 artifacts across an outage; nothing else changes.
+
+**Orphan and stranded subjects (DW-7).** The durable table above only judges messages some durable
+will read. `ops/live/command-stream-report.py --strict` also audits the messages nobody will read:
+an *orphan* is a `bloodbank.cmd.>` subject in the stream that no durable filters (exact or
+wildcard), a *stranded* message matches a durable but sits at or below its ack floor. A durable
+that gains a filter does **not** rewind: messages on the new subject that arrived before the change
+stay stranded until `max_age` (two `project.artifact.delete` commands, seq 624521 and 624549, from
+2026-12-05 12:25Z were stranded this way when `bloodbank-artifact-service` gained its delete filter;
+they were delete-proof probes that later proof runs re-sent under new command ids, and both were
+deleted from the stream by sequence on 2026-12-06). Replies (`bloodbank.rpy.>`) are unacked by design and are not audited. Reviewed
+orphans live in the script's `ORPHAN_BY_DESIGN` (today only `bloodbank.cmd.audio.task.start`:
+wax's traceability mirror, whose `bloodbank.evt.audio.task.requested` twin is the record); any
+other orphan or any stranded message makes `--strict` exit 1. Raising `max_age` toward 7d needs a
+clean `--strict` run first, or a week of orphans would wait for the first durable bound to them
+with deliver policy `all`.
 
 Reply cost, measured live (2026-12-04, `ops/live/command-stream-report.py`): a `published`
 reply is about 1.4 KiB of payload. Replies share this workqueue stream and nothing acks them, so
