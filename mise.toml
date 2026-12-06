@@ -233,6 +233,10 @@ run = "python3 -m unittest discover -s ops/live -p 'test_*.py'"
 description = "Real-broker suite of the artifact sidecar command path (needs docker: starts a nats:2.11-alpine container, ~65 s). Not in hosted CI by design"
 run = "cd services/artifact-sidecar && python3 -m pytest test_broker.py -q -p no:cacheprovider"
 
+[tasks."test:ops-gates"]
+description = "Every hermetic ops gate suite in one task: ops/live, ops/systemd (redeploy-landed) and the gate-wiring guard. Chained into smoketest:ops and run by the ops-gate-tests CI job"
+run = "mise run test:live-ops && python3 -m unittest discover -s ops/systemd -p 'test_*.py' && mise run test:gate-wiring"
+
 [tasks."test:gate-wiring"]
 description = "Guard: every artifact-path suite is reachable from a mise task, the bmad-loop [verify] list and ci.yml"
 run = "python3 -m unittest discover -s ops -p 'test_gate_wiring.py'"
@@ -421,7 +425,7 @@ run = "bash ops/smoketest/smoketest-hermes-runtime-hygiene.sh"
 
 [tasks."smoketest:ops"]
 description = "Run consolidated local operator reliability smoke checks (fail-fast)"
-run = "mise run smoketest:repo-health-cleanup && mise run smoketest:bmad-closeout-scaffold && mise run smoketest:bmad-closeout-loop && mise run smoketest:bmad-merge-pr-safe && mise run smoketest:bmad-merge-pr-preflight-guard && mise run smoketest:bmad-retrigger-pr-checks && mise run smoketest:bmad-github-body-safety && mise run smoketest:bmad-closeout-cleanup-summary && mise run smoketest:bmad-closeout-artifact-summary && mise run smoketest:bmad-repo-health-retry && mise run smoketest:bmad-repo-health-helper-availability && mise run smoketest:bmad-repo-health-idle-gate && mise run smoketest:bmad-repo-health-pilot-step-autoheal && mise run smoketest:bmad-gh-readonly-status && mise run smoketest:bmad-preflight-strict-clean && mise run smoketest:bmad-reconcile-main-divergence && mise run smoketest:bmad-primary-recovery-check && mise run smoketest:bmad-align-main-with-backup && mise run smoketest:bmad-recovery-artifact-cleanup && mise run smoketest:bmad-reconcile-submodule-drift && mise run smoketest:hermes-runtime-hygiene"
+run = "mise run smoketest:repo-health-cleanup && mise run smoketest:bmad-closeout-scaffold && mise run smoketest:bmad-closeout-loop && mise run smoketest:bmad-merge-pr-safe && mise run smoketest:bmad-merge-pr-preflight-guard && mise run smoketest:bmad-retrigger-pr-checks && mise run smoketest:bmad-github-body-safety && mise run smoketest:bmad-closeout-cleanup-summary && mise run smoketest:bmad-closeout-artifact-summary && mise run smoketest:bmad-repo-health-retry && mise run smoketest:bmad-repo-health-helper-availability && mise run smoketest:bmad-repo-health-idle-gate && mise run smoketest:bmad-repo-health-pilot-step-autoheal && mise run smoketest:bmad-gh-readonly-status && mise run smoketest:bmad-preflight-strict-clean && mise run smoketest:bmad-reconcile-main-divergence && mise run smoketest:bmad-primary-recovery-check && mise run smoketest:bmad-align-main-with-backup && mise run smoketest:bmad-recovery-artifact-cleanup && mise run smoketest:bmad-reconcile-submodule-drift && mise run smoketest:hermes-runtime-hygiene && mise run test:ops-gates"
 
 [tasks.logs]
 description = "Tail every Bloodbank container"

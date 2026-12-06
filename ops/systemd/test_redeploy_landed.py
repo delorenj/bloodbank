@@ -737,6 +737,41 @@ class WatchCoverage(unittest.TestCase):
         self.assertEqual([g[0] for g in rl.unwatched(str(root), str(d), "x.service", {})],
                          ["services/agent-hooks/core"])
 
+    def test_aliased_parenthesised_and_continued_core_imports_are_all_seen(self):
+        both = ["schemas", "services/agent-hooks/core"]
+        for source in ("from core import validate as v\n",
+                       "from core import (\n    validate,\n)\n",
+                       "from core import (\n    nats_publish as np,\n    validate as v,\n)\n",
+                       "from core.validate import (\n    validate_envelope,\n)\n",
+                       "import core.validate as v\n",
+                       "from core import \\\n    validate\n",
+                       "def f():\n    from core import validate as v\n"):
+            root = self.fake_repo()
+            d = self.service(root, "svc", source)
+            self.assertEqual([g[0] for g in rl.unwatched(str(root), str(d), "x.service", {})], both, source)
+
+    def test_a_parenthesised_core_import_of_a_module_without_validate_is_core_only(self):
+        root = self.fake_repo()
+        d = self.service(root, "svc", "from core import (\n    nats_publish,\n)\n")
+        self.assertEqual([g[0] for g in rl.unwatched(str(root), str(d), "x.service", {})],
+                         ["services/agent-hooks/core"])
+
+    def test_a_core_module_reaches_validate_through_an_aliased_or_parenthesised_relative_import(self):
+        for body in ("from .validate import validate_envelope as v\n",
+                     "from . import (\n    validate,\n)\n",
+                     "from . import validate as v\n"):
+            root = self.fake_repo()
+            (root / "services" / "agent-hooks" / "core" / "envelope.py").write_text(body)
+            d = self.service(root, "svc", "from core import envelope\n")
+            self.assertEqual([g[0] for g in rl.unwatched(str(root), str(d), "x.service", {})],
+                             ["schemas", "services/agent-hooks/core"], body)
+
+    def test_a_file_that_does_not_parse_still_gets_the_line_regex(self):
+        root = self.fake_repo()
+        d = self.service(root, "svc", "from core.validate import x\nthis is not python (\n")
+        self.assertEqual([g[0] for g in rl.unwatched(str(root), str(d), "x.service", {})],
+                         ["schemas", "services/agent-hooks/core"])
+
     def test_a_schemas_literal_is_a_schemas_dependency_without_core(self):
         root = self.fake_repo()
         d = self.service(root, "svc", 'return repo_root() / "schemas"\n')

@@ -192,6 +192,38 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider .
 
   # ---------------------------------------------------------------------------
+  # Ops gate suites (DW-19, DW-47) — ops/live (parity, live gate, writer inventory, caller compat, bb41),
+  # ops/systemd (redeploy-landed WATCH coverage) and the gate-wiring guard. They skip, not fail, what needs
+  # this machine (skillex checkout, live units): measured green on CPython 3.12 with an empty HOME and no
+  # skillex, 268 tests, ~1 minute. Same suites as `mise run test:live-ops` / `test:gate-wiring`.
+  # ---------------------------------------------------------------------------
+  ops-gate-tests:
+    name: Ops gate suites (ops/live, ops/systemd, gate wiring)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test deps (pinned like services/artifact-service/pyproject.toml)
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest jsonschema==4.26.0 nats-py==2.17.0 boto3==1.44.18
+
+      - name: ops/live suites
+        run: python -m unittest discover -s ops/live -p 'test_*.py'
+
+      - name: ops/systemd suites
+        run: python -m unittest discover -s ops/systemd -p 'test_*.py'
+
+      - name: Gate wiring guard
+        run: python -m unittest discover -s ops -p 'test_gate_wiring.py'
+
+  # ---------------------------------------------------------------------------
   # Smoke tests — boot the compose sandbox, run all four round-trips
   # ---------------------------------------------------------------------------
   smoke-tests:

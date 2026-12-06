@@ -70,18 +70,37 @@ class LoopVerifyList(unittest.TestCase):
         self.assertTrue(any("services/agent-hooks && python3 -m pytest tests " in c for c in VERIFY))
 
 
+def ci_job(name: str) -> str:
+    """Text of one top-level ci.yml job: from its key to the next 2-space key (or the end of the file)."""
+    m = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:\n|\Z)", CI, re.S | re.M)
+    assert m is not None, f"ci.yml has no {name} job"
+    return m.group(1)
+
+
 class Ci(unittest.TestCase):
     def test_ci_runs_the_service_suites_on_python_312_or_newer(self):
         # services/artifact-service/pyproject.toml requires >=3.12; the static-checks job pins 3.11 (DW-8).
         self.assertIn("services/artifact-service", CI)
-        job = CI.split("artifact-service-tests:", 1)
-        self.assertEqual(len(job), 2, "ci.yml has no artifact-service-tests job")
-        body = job[1].split("\n  smoke-tests:", 1)[0]
+        body = ci_job("artifact-service-tests")
         match = re.search(r'python-version:\s*"?([0-9.]+)"?', body)
         self.assertIsNotNone(match)
         self.assertGreaterEqual(tuple(int(p) for p in match.group(1).split(".")), (3, 12))
         self.assertIn("timeout-minutes: 15", body)
         self.assertIn("pytest tests", body)
+
+    def test_ci_runs_the_ops_gate_suites_on_push(self):
+        # DW-19 / DW-47: a suite that runs only in a bmad-loop [verify] or by hand guards nothing on a push.
+        body = ci_job("ops-gate-tests")
+        for needle in ("discover -s ops/live -p 'test_*.py'", "discover -s ops/systemd -p 'test_*.py'",
+                       "test_gate_wiring.py"):
+            self.assertIn(needle, body)
+        self.assertIn("ubuntu-latest", body)  # bloodbank is public: hosted runners are free
+
+    def test_the_ops_gates_task_chains_the_same_suites_into_smoketest_ops(self):
+        run = task_run("test:ops-gates")
+        for needle in ("test:live-ops", "discover -s ops/systemd", "test:gate-wiring"):
+            self.assertIn(needle, run)
+        self.assertIn("mise run test:ops-gates", task_run("smoketest:ops"))
 
 
 if __name__ == "__main__":

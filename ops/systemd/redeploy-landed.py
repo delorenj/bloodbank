@@ -40,6 +40,7 @@ when a restart failed and 2 when systemd cannot be queried. Stdlib only. The dec
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import re
 import subprocess
@@ -115,13 +116,46 @@ def _source_files(tree: Path):
                 yield Path(dirpath) / fn
 
 
-def _core_modules(text: str) -> set:
+def _imported_core_names(text: str, relative: bool) -> set:
+    """Module names under agent-hooks `core` that `text` imports: `from core.x import y`, `import core.x`,
+    `from core import x as y` and the parenthesised multi-line form (relative=False), or the in-package
+    `from .x import y` / `from . import x` (relative=True). Parsed with ast, so aliases, parentheses,
+    continuation lines and `import core.x as c` all resolve; a file that does not parse falls back to a
+    line regex (best effort)."""
     mods = set()
-    for line in text.splitlines():
-        m = _CORE_ABS.match(line)
-        if m:
-            mods.update(g.strip() for grp in m.groups() if grp for g in grp.split(","))
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        for line in text.splitlines():
+            m = (_CORE_REL if relative else _CORE_ABS).match(line)
+            if m:
+                mods.update(g.strip() for grp in m.groups() if grp for g in grp.split(","))
+        return mods
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            head = (node.module or "").split(".")
+            if relative:
+                if node.level != 1:
+                    continue
+                if node.module:
+                    mods.add(head[0])
+                else:
+                    mods.update(a.name for a in node.names)
+            elif node.level == 0 and head[0] == "core":
+                if len(head) > 1:
+                    mods.add(head[1])
+                else:
+                    mods.update(a.name for a in node.names if a.name != "*")
+        elif isinstance(node, ast.Import) and not relative:
+            for a in node.names:
+                parts = a.name.split(".")
+                if parts[0] == "core" and len(parts) > 1:
+                    mods.add(parts[1])
     return mods
+
+
+def _core_modules(text: str) -> set:
+    return _imported_core_names(text, relative=False)
 
 
 def _core_closure(core: Path, mods: set) -> set:
@@ -135,10 +169,7 @@ def _core_closure(core: Path, mods: set) -> set:
         path = core / f"{mod}.py"
         if not path.is_file():
             continue
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            m = _CORE_REL.match(line)
-            if m:
-                todo.update(g.strip() for grp in m.groups() if grp for g in grp.split(","))
+        todo.update(_imported_core_names(path.read_text(encoding="utf-8", errors="replace"), relative=True))
     return seen
 
 
