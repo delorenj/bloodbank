@@ -82,7 +82,7 @@ location: services/artifact-service/artifact_service/policy.py:37-38
 source_spec: `spec-1-5-policy-hubs-metrics.md`
 severity: low
 reason: Pre-existing: publish.py REFUSE_FILES / KEY_MATERIAL (lines 61-62) have the same gaps today, and story 1.5 AC1 requires the service to behave exactly like the legacy path (moved, not copied; parity-tested). Widening the rules is a policy change: make it once in artifact_service/policy.py (append to DEFAULT_RULES or widen the patterns with re.IGNORECASE and a PGP alternative) and either mirror it in publish.py with the parity tests updated, or land it after story 5.5 deletes the legacy copy.
-status: resolved (f01b96f, 2026-12-05: REFUSE_FILES is case-insensitive and adds .p12 .pfx .jks .keystore .ppk .kdbx .netrc; KEY_MATERIAL adds armored PGP private key blocks and the PuTTY .ppk header; policy.py is the only copy since 5.5, tests in test_policy.py incl. near-miss negatives)
+status: resolved (34cead6, 2026-12-05: REFUSE_FILES is case-insensitive and adds .p12 .pfx .jks .keystore .ppk .kdbx .netrc; KEY_MATERIAL adds armored PGP private key blocks and the PuTTY .ppk header; policy.py is the only copy since 5.5, tests in test_policy.py incl. near-miss negatives)
 
 ### DW-11: Hub page hrefs are HTML-escaped but not URL-quoted, so an entry path containing '#', '?', '%' or a space yields a broken link (the reply's index URLs are quoted, the page links are not).
 origin: spec-deferred 4acabb1233d7
@@ -90,7 +90,7 @@ location: services/artifact-service/artifact_service/hubs.py:render_day
 source_spec: `spec-1-5-policy-hubs-metrics.md`
 severity: low
 reason: Pre-existing: publish.py build_indexes renders the same href (html.escape only), and story 1.5 AC2 requires byte-identical hub output to the legacy path (golden fixture plus live parity). Artifact names are slug-safe (^[a-z0-9][a-z0-9._-]*$) but entry paths are only safe_path. Fix in hubs.render_day by quoting name/entry in the href, deliberately regenerating tests/fixtures/hubs/*.html, once parity with the legacy renderer no longer binds (story 5.5) or with publish.py changed in the same commit.
-status: resolved (0dcffc9, 2026-12-05: render_day quotes name and entry (entry keeps '/') then html-escapes; the legacy renderer is gone since 5.5; golden day pages regenerated deliberately because `café` and the notes row are not quote-safe; new test with 'a b#c?.html')
+status: resolved (6b4c48e, 2026-12-05: render_day quotes name and entry (entry keeps '/') then html-escapes; the legacy renderer is gone since 5.5; golden day pages regenerated deliberately because `café` and the notes row are not quote-safe; new test with 'a b#c?.html')
 
 ### DW-12: The artifacts client suite (artifacts/scripts: test_publish_service.py, test_bus.py) was gated only by bloodbank's bmad-loop [verify]; nothing in the skills repo ran it.
 origin: spec-1-6 `deferred:` item 1 (a bare string the orchestrator could not parse; re-filed by hand in the epic 1 gate)
@@ -140,7 +140,7 @@ location: services/artifact-service/artifact_service/pipeline.py:493
 source_spec: `spec-2-1-staging-bucket-and-ref-reads.md`
 severity: medium
 reason: Pipeline._materialize builds a list of Material(bytes) for every file before _write (pipeline.py L493-509, L397-402); this predates story 2.1, but refs now let a command carry far more than 512 KiB. 2000 files at the schema's per-file maximum is unbounded. Matters for epic 3 video; settle it with a cumulative materialized-bytes cap or streaming writes when the heavy lane lands.
-status: resolved (c975795, 2026-12-05: one `FAST_LANE_MAX_BYTES` = 1 GiB in pipeline.py, checked against the declared bytes_total at the top of `_materialize` before any fetch: rejected `too_large`, non-retryable, nothing written; skillex bus.py mirrors it (`check_fast_lane_bytes`, skills e9278fb) and publish.py refuses on stat before spooling. Streaming writes were not needed)
+status: resolved (d72d5b4, 2026-12-05: one `FAST_LANE_MAX_BYTES` = 1 GiB in pipeline.py, checked against the declared bytes_total at the top of `_materialize` before any fetch: rejected `too_large`, non-retryable, nothing written; skillex bus.py mirrors it (`check_fast_lane_bytes`, skills e9278fb) and publish.py refuses on stat before spooling. Streaming writes were not needed)
 
 ### DW-18: The share link lint misses some internal links: non-UTF-8 text, text types outside SHARE_LINT_EXT (.xml, .csv, .yaml, .map, .webmanifest, .ipynb) and files over 5 MB.
 origin: spec-deferred 95c5ca65f81c
@@ -148,7 +148,7 @@ location: services/artifact-service/artifact_service/policy.py:48 (INTERNAL_LINK
 source_spec: `spec-2-3-share-through-the-service.md`
 severity: medium
 reason: (Multi-label hosts fixed at the epic 2 gate: legacy parity was no reason to wait, story 2.3's review had already changed both copies together, and the service lint is the only enforcement on the default path.) Verified on the regex: at `b` the lookbehind (?<![\w.-]) fails after a dot, and from `a` the run [\w-]+ cannot cross `.b`, so a.b.delo.sh has no hit. The regex, extension list and 5 MB limit are publish.py's legacy lint, copied by design (spec Always: parity-tested; matrix row "Lint scope": legacy parity), so the gap predates this story and lives in both copies. Fixing it changes both copies and the parity test together.
-status: resolved (f01b96f, 2026-12-05: the lint covers .xml .csv .tsv .yaml .yml .toml .map .webmanifest .ipynb plus any text/*, *json or *xml media type, the 5 MB skip is gone (a 20 MB word run still lints in linear time, tested), and UTF-16/32 text is read when a BOM says so, the UTF-8 reading always runs too; BOM-less UTF-16 is still not detected)
+status: resolved (34cead6, 2026-12-05: the lint covers .xml .csv .tsv .yaml .yml .toml .map .webmanifest .ipynb plus any text/*, *json or *xml media type, the 5 MB skip is gone (a 20 MB word run still lints in linear time, tested), and UTF-16/32 text is read when a BOM says so, the UTF-8 reading always runs too; BOM-less UTF-16 is still not detected)
 
 ### DW-19: The ops/live harness tests (test_artifact_caller_compat.py, like the sibling test_artifact_parity.py and test_bb41_consumer_retirement.py) run in no mise task or CI step, so the anchor-drift and
 origin: spec-deferred 936a0ebc43d6
@@ -277,7 +277,7 @@ location: services/artifact-vault-projector/test_published.py TwoInputTests (add
 source_spec: `spec-4-1-projector-consumes-published.md`
 severity: low
 reason: VaultWriter._walk substitutes every component from subst_from on (index >= subst_from), and commit_published passes subst_from = len(project_parts) + 1. TwoInputTests plants a clash only at the artifact folder itself; a regression to index == subst_from would pass every test and turn a nested clash into MappingError -> retry-exhausted hold. Review pass 2 verification-gap layer.
-status: resolved (dd95a74, 2026-12-05: TwoInputTests case with a human file at <folder>/assets; asserts projected, the file untouched, assets-<artifact_id[:8]>/style.css written, replay lands in the same sibling; mutation-checked: `index == subst_from` at main.py:856 fails it)
+status: resolved (d26caf2, 2026-12-05: TwoInputTests case with a human file at <folder>/assets; asserts projected, the file untouched, assets-<artifact_id[:8]>/style.css written, replay lands in the same sibling; mutation-checked: `index == subst_from` at main.py:856 fails it)
 
 ### DW-35: The production unit bloodbank-artifact-vault-projector still runs the shared checkout's epic-3 code, so the published durable has no consumer until epic 4 lands and the unit restarts.
 origin: spec-deferred bfe2b9dcd5a4
@@ -389,7 +389,7 @@ location: ops/live/artifact-parity.py (leg_published coverage)
 source_spec: `spec-5-6-parity-and-live-status.md`
 severity: low
 reason: A direct rewrite needs a write path that no longer exists since 5.5 (the lock refuses it), so the mask needs a refused write plus a later ledger touch. The fix needs a ledger column the service does not carry, which is a schema change for a case the lock already closes. Revisit if the ledger gains pruning.
-status: resolved (ec588c0, 2026-12-05: read_service_locations ignores duplicate/superseded/rejected/absent ledger rows when taking the newest time per artifact_id; failed stays. No schema change: ledger.state already tells writes from non-writes, so the 'needs a ledger column' reason was wrong. Tests in test_artifact_parity.py; live read-only run unchanged at 23 expected, 0 missing)
+status: resolved (f61efcf, 2026-12-05: read_service_locations ignores duplicate/superseded/rejected/absent ledger rows when taking the newest time per artifact_id; failed stays. No schema change: ledger.state already tells writes from non-writes, so the 'needs a ledger column' reason was wrong. Tests in test_artifact_parity.py; live read-only run unchanged at 23 expected, 0 missing)
 
 ### DW-49: No soak stall signal: nothing alerts when the zero streak stays at 0 for N days.
 origin: spec-deferred (spec-5-6 frontmatter item 3, re-filed at the epic 5 gate)
