@@ -170,6 +170,7 @@ from artifact_lib import (
 )
 from sidecar import SidecarState  # state-db conventions shared for perms
 import adopt as adopt_mod
+import retire as retire_mod
 import backfill as backfill_mod
 import fact_history
 import resolver
@@ -258,6 +259,7 @@ CREATE TABLE IF NOT EXISTS vault_files (
 CREATE INDEX IF NOT EXISTS idx_vault_files_folder ON vault_files(folder, artifact_id);
 """
 
+RETIRED_PREFIX = retire_mod.RETIRED_PREFIX  # DW-38: a retired artifact's projection rows read `retired:<old path>`
 RESOLVABLE_HOLDS = ("unmapped", "missing-target")
 # Where an unmapped slug lands when nothing better is found (the resolver held it, or Jev held it
 # again with unchanged evidence): <DEFAULT_LANDING>/<slug>, recorded as a resolution (decider
@@ -1262,6 +1264,27 @@ class ProjectorState:
                         (new, folder, old),
                     )
         return n
+
+    def projections_of(self, artifact_id: str) -> list[dict[str, Any]]:
+        cur = self._db.execute(
+            "SELECT * FROM projections WHERE artifact_id = ? ORDER BY projected_at, event_id", (artifact_id,)
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+    def owned_files_of(self, artifact_id: str) -> list[dict[str, Any]]:
+        cur = self._db.execute("SELECT * FROM vault_files WHERE artifact_id = ? ORDER BY vault_path", (artifact_id,))
+        return [dict(r) for r in cur.fetchall()]
+
+    def retire_artifact(self, artifact_id: str, prefix: str) -> dict[str, int]:
+        """DW-38. Tombstone the artifact's projection rows (the event ids stay 'seen', so a replay or a backfill of
+        the old facts projects nothing; the old path stays readable after the prefix) and drop its ownership rows."""
+        with self._db:
+            n = self._db.execute(
+                "UPDATE projections SET vault_path = ? || vault_path WHERE artifact_id = ? AND substr(vault_path, 1, ?) != ?",
+                (prefix, artifact_id, len(prefix), prefix),
+            ).rowcount
+            m = self._db.execute("DELETE FROM vault_files WHERE artifact_id = ?", (artifact_id,)).rowcount
+        return {"projections": n, "vault_files": m}
 
     def repoint_projections(self, artifact_id: str, old: str, new: str) -> int:
         """Point ONE artifact's projection rows from folder `old` to `new` (a split of a folder two artifacts
@@ -2606,6 +2629,21 @@ def run_adopt_ownership(projector: Projector, args: argparse.Namespace) -> int:
     return 0
 
 
+def run_retire(projector: Projector, args: argparse.Namespace) -> int:
+    """--retire ARTIFACT_ID...: take probe artifacts out of the vault (the sink's own untouched files, its pointer
+    note, its ownership rows; projection rows stay as a tombstone). Dry run unless --apply. One JSON document on
+    stdout; exit 2 for a malformed id or an id the projector never projected (a typo must not read as done)."""
+    try:
+        job = retire_mod.Retirement(projector, list(args.retire), apply=getattr(args, "apply", False), log=log.info,
+                                    note_identity=pointer_note_identity, untouched=untouched_since_written)
+    except retire_mod.RetireError as exc:
+        print(f"retire refused: {exc}", file=sys.stderr)
+        return 2
+    report = job.run()
+    print(json.dumps(report, indent=2))
+    return 2 if any(e["status"] == "unknown" for e in report["artifacts"]) else 0
+
+
 async def amain(args: argparse.Namespace) -> int:
     try:
         mapping = load_mapping(args.mapping or _env("ARTIFACT_VAULT_MAPPING", ""))
@@ -2665,6 +2703,8 @@ async def amain(args: argparse.Namespace) -> int:
             return run_backfill(projector, args)
         if getattr(args, "adopt_ownership", False):
             return run_adopt_ownership(projector, args)
+        if getattr(args, "retire", None):
+            return run_retire(projector, args)
         if getattr(args, "resolve", None) is not None:
             # Dry run unless --apply: show what the resolver would do per held slug.
             registry = resolver.fetch_registry(_env("ARTIFACT_VAULT_REGISTRY_URL", resolver.DEFAULT_REGISTRY_URL))
@@ -2845,6 +2885,12 @@ def main() -> int:
         "--adopt-ownership", action="store_true",
         help=("record ownership of the files the sink wrote before ownership rows existed (a file equal to one of "
               "its artifact's own fact revisions), collapse their -<sha8> siblings; dry run unless --apply"),
+    )
+    parser.add_argument(
+        "--retire", nargs="+", metavar="ARTIFACT_ID",
+        help=("DW-38: remove a probe artifact from the vault: the files the sink wrote and nobody edited, its "
+              "pointer note while it is still the sink's own, its ownership rows (projection rows stay as a "
+              "tombstone so a replay does not bring it back); dry run unless --apply"),
     )
     parser.add_argument("--split", action="store_true",
                         help="with --adopt-ownership: divide folders two artifacts share, one folder per artifact")

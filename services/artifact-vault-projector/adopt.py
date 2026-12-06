@@ -34,6 +34,7 @@ from typing import Any, Callable
 
 import fact_history
 import vault_moves
+from retire import RETIRED_PREFIX
 
 _SIBLING_RE = re.compile(r"^(?P<stem>.+)-(?P<sha8>[0-9a-f]{8})(?P<suffix>\.[^.]*)?$")
 _FRONT_FOLDER_RE = re.compile(r"^vault_folder:.*$", re.M)
@@ -184,6 +185,8 @@ class Adoption:
         out: dict[str, list[str]] = {}
         for r in rows:
             vp = r["vault_path"]
+            if vp.startswith(RETIRED_PREFIX):
+                continue  # DW-38: a retired artifact's tombstone row is not a folder
             if vp.endswith(".md") or not os.path.isdir(vp):
                 if not vp.endswith(".md") and not os.path.lexists(vp):
                     self.report["missing_folder"] += 1
