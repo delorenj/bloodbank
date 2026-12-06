@@ -78,12 +78,13 @@ class FakeSources(ap.Sources):
         sv.executescript(service_ledger._SCHEMA)  # the service's own tables (location + ledger for the audit)
         sv.executemany("insert into ledger (command_id, idempotency_key, state, final, reply_json, updated_at) "
                        "values (?,?,?,?,?,?)", [(i, i, "published", 1, "{}", iso(500)) for i in ledger])
-        # locations: (location, artifact_id, deleted); ledger_rows: (artifact_id, updated_at)
+        # locations: (location, artifact_id, deleted); ledger_rows: (artifact_id, updated_at[, state="published"])
         sv.executemany("insert into location (location, artifact_id, head_key, head_meta_sha256, watermark, deleted) "
                        "values (?,?,'k','m','w',?)", locations)
         sv.executemany("insert into ledger (command_id, idempotency_key, artifact_id, state, final, reply_json, updated_at) "
                        "values (?,?,?,?,?,?,?)",
-                       [(f"cmd-{n}", f"key-{n}", aid, "published", 1, "{}", at) for n, (aid, at) in enumerate(ledger_rows)])
+                       [(f"cmd-{n}", f"key-{n}", aid, *(rest or ("published",)), 1, "{}", at)
+                        for n, (aid, at, *rest) in enumerate(ledger_rows)])
         sv.commit(); sv.close()
         v = sqlite3.connect(self.vault)
         v.executescript("""create table projections(event_id text primary key);
@@ -197,6 +198,34 @@ class PublishedLeg(PublishedHelpers):
         self.assertEqual(self.ids(leg), {"minio-projects:p/2026-12-04/stale#after-ledger"})
         self.assertEqual(leg["misses"][0]["class"], "write_after_ledger")
         self.assertEqual(leg["pending_in_grace"], 1)  # the rewrite inside grace
+
+    def test_a_later_non_write_ledger_row_cannot_cover_a_direct_rewrite(self):
+        """DW-48: a duplicate/superseded/rejected/absent answer bumps updated_at on the artifact id but writes
+        nothing, so it must not mask an object written after the last real write."""
+        for state in ("duplicate", "superseded", "rejected", "absent"):
+            with self.subTest(state=state):
+                src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/x/index.html", 120)],
+                                  locations=[("minio-projects|p|2026-12-04|x", "A", 0)],
+                                  ledger_rows=[("A", iso(300)), ("A", iso(100), state)])
+                leg = self.leg(src)
+                self.assertEqual(self.ids(leg), {"minio-projects:p/2026-12-04/x#after-ledger"})
+                self.assertEqual(leg["misses"][0]["class"], "write_after_ledger")
+
+    def test_a_later_failed_or_deleted_or_published_row_still_covers(self):
+        # failed may have written part of the artifact; published and deleted are writes
+        for state in ("failed", "published"):
+            with self.subTest(state=state):
+                src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/x/index.html", 120)],
+                                  locations=[("minio-projects|p|2026-12-04|x", "A", 0)],
+                                  ledger_rows=[("A", iso(300)), ("A", iso(100), state)])
+                self.assertEqual(self.leg(src)["missing"], 0)
+
+    def test_an_artifact_with_only_non_write_ledger_rows_has_no_write_evidence(self):
+        src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/x/index.html", 120)],
+                          locations=[("minio-projects|p|2026-12-04|x", "A", 0)],
+                          ledger_rows=[("A", iso(100), "duplicate")])
+        leg = self.leg(src)
+        self.assertEqual(leg["misses"][0]["class"], "direct_write")
 
     def test_the_newest_ledger_row_of_the_artifact_counts(self):
         src = FakeSources(self.tmp, mc=[self.row("p/2026-12-04/x/index.html", 120)],

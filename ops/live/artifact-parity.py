@@ -681,13 +681,21 @@ def load_cutover(path: Path) -> dt.datetime:
     return when
 
 
+NON_WRITE_STATES = ("duplicate", "superseded", "rejected", "absent")  # ledger states that write no object
+
+
 def read_service_locations(src: Sources, path: Path) -> tuple[dict, dict]:
     """({location: (artifact_id, deleted)}, {artifact_id: newest ledger updated_at or None}) from the service
-    sqlite (mode=ro). An artifact whose ledger times are all unparseable maps to None."""
+    sqlite (mode=ro). An artifact whose ledger times are all unparseable maps to None. Only rows that can have
+    written objects count (DW-48): a duplicate, superseded, rejected or absent answer touches updated_at but
+    writes nothing, so it cannot mask a later direct rewrite. `failed` stays (it may have written part)."""
     with contextlib.closing(src.sqlite_ro(path)) as conn:
         locations = {r[0]: (r[1], bool(r[2])) for r in conn.execute("select location, artifact_id, deleted from location")}
         ledger: dict = {}
-        for artifact_id, updated_at in conn.execute("select artifact_id, updated_at from ledger where artifact_id is not null"):
+        marks = ",".join("?" for _ in NON_WRITE_STATES)
+        for artifact_id, updated_at in conn.execute(
+                f"select artifact_id, updated_at from ledger where artifact_id is not null and state not in ({marks})",
+                NON_WRITE_STATES):
             when = parse_ts(updated_at)  # max in Python: SQL max() on text is only right for one timestamp format
             prev = ledger.get(artifact_id)
             ledger[artifact_id] = when if prev is None else (prev if when is None else max(prev, when))
