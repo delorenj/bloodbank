@@ -78,7 +78,20 @@ def test_the_day_page_rows_sort_newest_first_with_stable_ties_and_escape_names()
     assert names[0] == "café" and names[-1] == "untimed"
     assert "notes &lt;&amp;&gt; &quot;q&quot;" in text  # escaped
     assert "1 files</span>" in text  # a row with no time keeps the legacy "1 files"
-    assert '<a href="café/index.htm">' in text  # .htm entry when there is no index.html
+    assert '<a href="caf%C3%A9/index.htm">' in text  # .htm entry when there is no index.html (URL-quoted, DW-11)
+
+
+def test_a_hub_href_is_url_quoted_and_the_link_text_stays_plain():
+    """DW-11: an entry with a space, '#', '?' or '%' must not break the link."""
+    one = render_day("demo", "2026-12-04", HUB, [{"key": "n1/a b#c?.html", "lastModified": "2026-12-04T10:00:00Z"}]).decode()
+    assert '<a href="n1/a%20b%23c%3F.html">' in one and '<span class="n">n1</span>' in one
+    pct = render_day("demo", "2026-12-04", HUB, [{"key": "n1/100%.html"}]).decode()
+    assert '<a href="n1/100%25.html">' in pct
+    uni = render_day("demo", "2026-12-04", HUB, [{"key": "n2/dir/é&x.html"}]).decode()
+    assert '<a href="n2/dir/%C3%A9%26x.html">' in uni
+    # the name is quoted too, and an entry keeps its '/' separators
+    odd = render_day("demo", "2026-12-04", HUB, [{"key": "we ird/sub dir/p.html"}]).decode()
+    assert '<a href="we%20ird/sub%20dir/p.html">' in odd and '<span class="n">we ird</span>' in odd
 
 
 def test_render_equals_the_golden_pages_for_the_fixture_listings():
@@ -134,7 +147,7 @@ def test_rewrite_lists_renders_puts_day_then_project_and_returns_both_urls():
     ]
     day = store.get("minio-projects", f"demo/2026-12-04/{HUB}").decode()
     assert '<a href="atlas/index.html">' in day and '<a href="zeta/a.txt">' not in day  # zeta has a .html file
-    assert '<a href="zeta/note ü.html">' in day
+    assert '<a href="zeta/note%20%C3%BC.html">' in day  # URL-quoted (DW-11)
     assert "2 artifacts in demo" in day
     assert "alien" not in day
     project = store.get("minio-projects", f"demo/{HUB}").decode()

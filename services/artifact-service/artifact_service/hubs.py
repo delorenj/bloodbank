@@ -103,7 +103,8 @@ def render_day(project: str, day: str, hub: str, rows: list[Mapping[str, Any]]) 
         entry = entry or next((f for f in sorted(files) if f.endswith((".html", ".htm"))), sorted(files)[0])
         when = day_rows[name]["time"][11:16]
         meta = f"{len(files)} file{'s' if len(files) != 1 else ''} · {when}" if when else f"{len(files)} files"
-        items.append(f'<li><a href="{html.escape(name)}/{html.escape(entry)}"><span class="n">'
+        href = html.escape(urllib.parse.quote(name, safe="") + "/" + urllib.parse.quote(entry, safe="/"))
+        items.append(f'<li><a href="{href}"><span class="n">'
                      f'{html.escape(name)}</span><span class="m">{html.escape(meta)}</span></a></li>')
     return PAGE.format(title=f"{project} · {day}", heading=html.escape(day),
                        sub=f"{len(items)} artifact{'s' if len(items) != 1 else ''} in {html.escape(project)}",
