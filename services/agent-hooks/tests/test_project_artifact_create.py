@@ -1054,6 +1054,20 @@ class VideoContract(Gates):
 
         self.ok(self.mut(lean))
 
+    def test_caption_language_is_optional_bcp47_and_part_of_the_key(self):
+        """DW-28: video.captions.lang. Absent keeps today's key (the page says en/English); a tag moves it."""
+        base = video_cmd()
+        self.assertNotIn("lang", base["data"]["artifact"]["video"]["captions"])
+        fixture = load("command.video-lang")
+        self.ok(fixture)
+        self.assertEqual(fixture["data"]["artifact"]["video"]["captions"]["lang"], "pt-BR")
+        self.assertNotEqual(fixture["idempotency_key"], base["idempotency_key"])
+        for lang in ("en", "es", "fil", "pt-BR", "zh-Hant-TW", "sr-Latn-RS", "de-CH-1996", "en-x-private"):
+            with self.subTest(lang):
+                env = self.mut(lambda e, lang=lang: e["data"]["artifact"]["video"]["captions"].update(lang=lang))
+                self.ok(env)
+                self.assertNotEqual(env["idempotency_key"], base["idempotency_key"])
+
     def test_poster_by_frame_time(self):
         for at in (0, 12.5, 86400):
             with self.subTest(at=at):
@@ -1174,6 +1188,17 @@ class VideoContract(Gates):
             "captions empty": lambda e: video(e).update(captions={}),
             "captions extra": lambda e: video(e)["captions"].update(surprise=1),
             "captions ref shape": lambda e: video(e).update(captions={"ref": "nope"}),
+            "captions lang empty": lambda e: video(e)["captions"].update(lang=""),
+            "captions lang one letter": lambda e: video(e)["captions"].update(lang="e"),
+            "captions lang digits": lambda e: video(e)["captions"].update(lang="12"),
+            "captions lang underscore": lambda e: video(e)["captions"].update(lang="pt_BR"),
+            "captions lang space": lambda e: video(e)["captions"].update(lang="en US"),
+            "captions lang trailing dash": lambda e: video(e)["captions"].update(lang="en-"),
+            "captions lang quote": lambda e: video(e)["captions"].update(lang='en"><b'),
+            "captions lang subtag 9": lambda e: video(e)["captions"].update(lang="en-abcdefghi"),
+            "captions lang 36": lambda e: video(e)["captions"].update(lang="en-" + "-".join(["abcd"] * 7)[:33]),
+            "captions lang null": lambda e: video(e)["captions"].update(lang=None),
+            "captions lang number": lambda e: video(e)["captions"].update(lang=5),
         }
         for label, fn in cases.items():
             with self.subTest(label):

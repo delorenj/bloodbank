@@ -629,3 +629,30 @@ def test_a_real_two_clip_gallery_is_encoded_published_and_every_item_decodes(tmp
     assert doc["items"][0]["sha256"] != doc["items"][1]["sha256"]
     assert r.work_dirs() == []
     assert_wire_valid(r.bus)
+
+
+# ---------------------------------------------------------------- disk (DW-29)
+
+
+def test_a_gallery_item_that_would_outgrow_the_disk_is_refused_before_ffmpeg_writes(g):
+    from artifact_service.video import output_bytes_bound
+    g.runner.source_probe = probe_json(duration=1800.0, kbps=200, size=45_000_000)
+    need = output_bytes_bound({"duration": 1800.0, "bytes": 45_000_000}, transcode=True) + (1 << 30)
+    g.free[0] = need - 1
+    env = make_gallery_command(g)
+    outcome, _ = g.deliver(env)
+    assert (outcome.state, outcome.code) == ("failed", "insufficient_disk")
+    assert g.runner.encodes() == [] and g.work_dirs() == [] and not g.vsink.objects
+    g.free[0] = need
+    assert g.deliver(env)[0].state == "published"
+
+
+def test_a_gallery_that_runs_out_of_disk_mid_encode_answers_insufficient_disk_and_cleans_up(g):
+    from artifact_service.video import RunResult
+    g.runner.overrides.append(
+        (lambda a: "libx264" in a, RunResult(1, "", "Error writing trailer: No space left on device"))
+    )
+    env = make_gallery_command(g)
+    outcome, _ = g.deliver(env)
+    assert (outcome.state, outcome.code) == ("failed", "insufficient_disk")
+    assert g.ledger.row(env["command_id"])["final"] == 0 and g.work_dirs() == [] and not g.vsink.objects

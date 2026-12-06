@@ -31,6 +31,8 @@ from artifact_service.video import (
     ToolNotFound,
     VideoEncoder,
     Workspace,
+    caption_label,
+    output_bytes_bound,
     render_page,
 )
 from conftest import (
@@ -524,9 +526,91 @@ def test_low_disk_answers_failed_insufficient_disk_without_fetching_anything(v):
     assert v.ledger.row(env["command_id"])["final"] == 0
     assert "stage" not in v.log and v.work_dirs() == []
 
-    v.free[0] = 2 * total + (1 << 30)  # exactly enough
+    # exactly enough: the early check (2 x inputs) and, after the probe, the 12 s clip's output bound
+    v.free[0] = max(2 * total, output_bytes_bound({"duration": 12.0, "bytes": 48_000_000}, transcode=True)) + (1 << 30)
     outcome, _ = v.deliver(env)  # the client resends the same command after space frees
     assert outcome.state == "published"
+
+
+# DW-29: the output can be larger than the input, so the space check is repeated after the probe.
+
+RESERVE = 1 << 30
+
+
+def bound(duration, bytes_=1000, transcode=True):
+    return output_bytes_bound({"duration": duration, "bytes": bytes_}, transcode=transcode)
+
+
+def test_the_output_bound_is_maxrate_times_duration_for_a_transcode_and_the_source_for_a_remux():
+    # (8 Mbit + 160 kbit) / 8 = 1_020_000 bytes/s, +10 % container headroom
+    assert bound(3600) == int(3600 * 1_020_000 * 1.1)
+    assert bound(3600, bytes_=10**12) == bound(3600)  # a transcode never depends on the source size
+    assert bound(3600, bytes_=123_456, transcode=False) == 123_456
+    assert bound(0, bytes_=500) == 1000  # unknown duration: twice the source
+
+
+def test_a_low_bitrate_source_that_would_outgrow_the_disk_is_refused_before_ffmpeg_writes(v):
+    v.runner.source_probe = probe_json(duration=3600.0, kbps=300, size=135_000_000)  # 135 MB, hevc: transcodes
+    env = make_video_command(v)
+    need = bound(3600) + RESERVE
+    v.free[0] = need - 1  # the early check (2 x ~50 KB + reserve) passes, the output does not fit
+    outcome, delivery = v.deliver(env)
+    assert (outcome.state, outcome.code) == ("failed", "insufficient_disk")
+    assert terminal(v)["data"]["error"]["retryable"] is True
+    assert v.runner.encodes() == [] and v.work_dirs() == []  # no ffmpeg write, workspace removed
+    assert v.ledger.row(env["command_id"])["final"] == 0 and delivery.acked == 1 and not delivery.naks
+    assert not v.vsink.objects
+
+    v.free[0] = need  # exactly enough: the client's resend runs
+    assert v.deliver(env)[0].state == "published"
+    assert len(v.runner.encodes()) == 1
+
+
+def test_a_remux_is_bounded_by_the_source_size(v):
+    v.runner.source_probe = probe_json(
+        vcodec="h264", pix_fmt="yuv420p", width=1920, height=1080, kbps=4000, duration=60.0, size=7_000_000_000
+    )
+    env = make_video_command(v)
+    v.free[0] = 7_000_000_000 + RESERVE - 1
+    outcome, _ = v.deliver(env)
+    assert (outcome.state, outcome.code) == ("failed", "insufficient_disk") and v.work_dirs() == []
+    assert not any("copy" in c for c in v.runner.calls)
+    v.free[0] = 7_000_000_000 + RESERVE
+    assert v.deliver(env)[0].state == "published"
+
+
+def test_an_audiogram_is_checked_after_the_probe_too(v):
+    v.runner.source_probe = probe_json(audio_only=True, acodec="mp3", duration=7200.0, kbps=64, size=57_600_000)
+    env = make_video_command(v)
+    v.free[0] = bound(7200) + RESERVE - 1
+    outcome, _ = v.deliver(env)
+    assert (outcome.state, outcome.code) == ("failed", "insufficient_disk") and v.work_dirs() == []
+    assert v.runner.encodes() == []
+
+
+def test_a_short_clip_on_a_roomy_disk_is_not_slowed_or_refused(v):
+    outcome, _ = v.deliver(make_video_command(v))  # 12 s, ~13 MB bound, 10 TB free
+    assert outcome.state == "published"
+
+
+def test_a_failed_space_check_does_not_start_ffmpeg_for_the_poster_or_captions_either(v):
+    v.runner.source_probe = probe_json(duration=3600.0, kbps=300, size=135_000_000)
+    v.free[0] = bound(3600)  # short by the reserve
+    v.deliver(make_video_command(v))
+    assert [c for c in v.runner.calls if c[0] == "ffmpeg" or c[:2] == [HEAVY, "ffmpeg"]] == []
+
+
+def test_require_room_is_the_one_check_and_the_reserve_is_injectable(tmp_path):
+    enc = VideoEncoder(tmp_path / "w", runner=None, reserve_bytes=5, free_bytes=lambda p: 20)
+    enc.require_room(15)
+    with pytest.raises(NoSpace):
+        enc.require_room(16)
+
+
+def test_the_encoder_command_line_takes_its_rate_from_the_constants_the_bound_uses(v):
+    v.deliver(make_video_command(v))
+    (encode,) = v.runner.encodes()
+    assert encode[encode.index("-maxrate") + 1] == "8M" and encode[encode.index("-b:a") + 1] == "160k"
 
 
 def test_the_reserve_is_injectable(tmp_path):
@@ -1091,6 +1175,50 @@ def test_page_robots_noindex_unless_indexable_and_text_is_escaped():
     assert "A &lt;b&gt;" in html and "<b>" not in html.split("<title>")[1].split("</title>")[0]
     assert "<track" not in page_text(captions=None)
     assert "<p>d &amp; e</p>" in html
+
+
+def test_captions_default_to_english_when_the_command_names_no_language():
+    assert 'srclang="en" label="English" default>' in page_text()
+
+
+def test_the_caption_language_tags_the_track_and_labels_the_menu():
+    html = page_text(caption_lang="pt-BR")
+    assert 'srclang="pt-BR" label="Portuguese (pt-BR)" default>' in html
+    assert 'srclang="es" label="Spanish" default>' in page_text(caption_lang="es")
+    assert 'srclang="tlh" label="tlh" default>' in page_text(caption_lang="tlh")  # not in the table: the tag
+    assert "<track" not in page_text(captions=None, caption_lang="es")  # no captions file, no track
+
+
+def test_a_hostile_language_value_cannot_break_out_of_the_attribute():
+    html = page_text(caption_lang='en"><script>x</script>')  # the validator refuses it; the page escapes anyway
+    assert "<script>x" not in html and "&quot;&gt;&lt;script&gt;" in html
+
+
+def test_caption_label_table():
+    assert [caption_label(t) for t in (None, "en", "EN", "en-US", "zh-Hant", "fil")] == [
+        "English", "English", "English", "English (en-US)", "Chinese (zh-Hant)", "fil",
+    ]
+
+
+def test_a_command_with_a_caption_language_publishes_a_page_with_that_track(v):
+    outcome, _ = v.deliver(make_video_command(v, captions_lang="es"))
+    assert outcome.state == "published"
+    page = v.vsink.objects[TOKEN_PREFIX + NAME][0].decode()
+    assert 'srclang="es" label="Spanish" default>' in page and "English" not in page
+
+
+def test_a_command_without_a_caption_language_still_publishes_english_captions(v):
+    v.deliver(make_video_command(v))
+    page = v.vsink.objects[TOKEN_PREFIX + NAME][0].decode()
+    assert 'srclang="en" label="English" default>' in page
+
+
+def test_the_caption_language_moves_the_idempotency_key_so_a_relabel_republishes(v):
+    a, b = make_video_command(v), make_video_command(v, captions_lang="de")
+    assert a["idempotency_key"] != b["idempotency_key"]
+    assert v.deliver(a)[0].state == "published"
+    assert v.deliver(b)[0].state == "published"  # not `duplicate`: the page changed
+    assert 'srclang="de" label="German"' in v.vsink.objects[TOKEN_PREFIX + NAME][0].decode()
 
 
 def test_the_published_page_is_the_rendered_page_with_this_commands_urls(v):

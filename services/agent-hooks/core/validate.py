@@ -987,6 +987,10 @@ _CREATE_VIDEO_ENCODE_MODES = frozenset({"auto", "always", "never"})
 _CREATE_VIDEO_TOKEN_SOURCES = frozenset({"existing", "minted", "explicit"})
 _CREATE_VIDEO_TOKEN_RE = re.compile(r"[0-9a-f]{16,64}")
 _CREATE_VIDEO_MAX_AT_SECONDS = 86400
+# BCP-47 language tag of the caption file (video.captions.lang): a 2-3 letter language, then up to
+# seven subtags of 1-8 alphanumerics (script, region, variants, extensions). Shape only, not the registry.
+_CREATE_CAPTION_LANG_RE = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,7}")
+_CREATE_CAPTION_LANG_MAX = 35
 _CREATE_GALLERY_MIN_ITEMS = 2
 _CREATE_GALLERY_MAX_ITEMS = 26
 _CREATE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
@@ -1478,10 +1482,15 @@ def _create_video_shape(artifact: dict, kind: str, entry: str, files: list) -> N
         else:
             _create_number(poster["at_seconds"], f"{where}.poster.at_seconds", lo=0, hi=_CREATE_VIDEO_MAX_AT_SECONDS)
     if "captions" in video:
-        captions = _create_keys(video["captions"], {"ref"}, f"{where}.captions")
+        captions = _create_keys(video["captions"], {"ref", "lang"}, f"{where}.captions")
         captions_ref = captions.get("ref")
         if not isinstance(captions_ref, str) or not _CREATE_REF_RE.fullmatch(captions_ref):
             raise ContractViolation(f"project {where}.captions.ref must be 'sha256:' + sha256 hex")
+        if "lang" in captions:
+            _published_str(
+                captions["lang"], f"{where}.captions.lang", lo=2, hi=_CREATE_CAPTION_LANG_MAX,
+                pattern=_CREATE_CAPTION_LANG_RE,
+            )
 
     if kind == "video":
         if "items" in artifact:

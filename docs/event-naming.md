@@ -948,7 +948,7 @@ destination only subscribes to the fact.
 - **Video and gallery (story 3.1, AD-4a).** Kind `video` or `gallery` with
   audience `internal` has host `r2-video` (R2 behind `https://v.delo.sh/<token>/<name>`)
   and adds `artifact.video {title (1..300), description? (0..1000), poster?
-  {ref} | {at_seconds 0..86400}, captions? {ref}, indexable?, burn_title?,
+  {ref} | {at_seconds 0..86400}, captions? {ref, lang?}, indexable?, burn_title?,
   encode? auto|always|never, token (16-64 hex), token_source
   existing|minted|explicit}`; a gallery also carries `artifact.items[2..26]
   {path, label (1..120), notes? (0..1000)}`. Rules, all checked by both gates
@@ -961,7 +961,11 @@ destination only subscribes to the fact.
   `files[]` paths are exactly the `items[].path` set, unique, with `entry ==
   items[0].path` (stdlib-only), and its `video` has no `poster`, `captions` or
   `burn_title`. `token_source` is provenance: a rerun of an unchanged source
-  resolves `existing` where the first run `minted`.
+  resolves `existing` where the first run `minted`. `captions.lang` is the caption file's BCP-47
+  tag (2-3 letter language plus up to seven `-` subtags, at most 35 characters; shape only, not the
+  registry): the player page's `<track srclang>` and its menu label (`pt-BR` shows as `Portuguese
+  (pt-BR)`). Absent means `en`/`English`, and an absent `lang` leaves the key exactly as before
+  (a given one moves it, like every other option).
   `bb contract` and `bb emit --check` accept these. The live artifact-service
   serves both (stories 3.2 to 3.4): it encodes on the heavy lane, writes R2,
   purges the Cloudflare edge and answers with `entry_url`

@@ -82,6 +82,10 @@ AUDIO_ONLY_REASON = "audio-only source: rendered as an audiogram"
 DEFAULT_TIMEOUT_S = 7200.0
 TICK_S = 10.0  # a running subprocess reports progress at least this often
 RESERVE_BYTES = 1 << 30
+MAXRATE_MBIT = 8  # the transcode's -maxrate: the ceiling the output size estimate is built on
+AUDIO_KBPS = 160  # the transcode's -b:a
+SPACE_HEADROOM = 1.1  # container overhead on top of maxrate * duration
+DEFAULT_CAPTION_LANG = "en"
 FINISHED_TTL_S = 24 * 3600  # recover() drops a finished encode nobody picked up after this long
 DONE = "done.json"
 GALLERY_MANIFEST = "gallery.json"  # the item manifest a gallery publishes beside its page (story 3.4)
@@ -351,6 +355,21 @@ def _num(value: object) -> float:
         return 0.0
 
 
+def output_bytes_bound(info: dict, *, transcode: bool) -> int:
+    """An upper bound on the encoded file for a probed source (DW-29). A remux copies the streams, so
+    the output is the source's size. A transcode is capped by ``-maxrate`` plus the audio rate, so a
+    low-bitrate source can grow to ``duration * (maxrate + audio)``: that, plus container headroom.
+    An unknown duration cannot be bounded that way; it assumes twice the source."""
+    size = int(info.get("bytes") or 0)
+    if not transcode:
+        return size
+    duration = float(info.get("duration") or 0)
+    if duration <= 0:
+        return 2 * size
+    bits_per_s = MAXRATE_MBIT * 1_000_000 + AUDIO_KBPS * 1000
+    return int(duration * bits_per_s / 8 * SPACE_HEADROOM)
+
+
 def needs_encode(info: dict) -> list[str]:
     if info.get("audio_only"):
         return [AUDIO_ONLY_REASON]
@@ -540,12 +559,13 @@ class _Job:
             cmd = [
                 "ffmpeg", "-y", "-i", str(src), "-vf", ",".join(chain),
                 "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-profile:v", "high",
-                "-maxrate", "8M", "-bufsize", "16M", *colour,  # SDR keeps its own tags
-                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", *common, str(dst),
+                "-maxrate", f"{MAXRATE_MBIT}M", "-bufsize", f"{2 * MAXRATE_MBIT}M", *colour,  # SDR keeps its own tags
+                "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-ar", "48000", *common, str(dst),
             ]
         else:
             tag = ["-tag:v", "hvc1"] if info["vcodec"] == "hevc" else []  # Safari refuses hev1
             cmd = ["ffmpeg", "-y", "-i", str(src), "-c", "copy", *tag, *common, str(dst)]
+        self.encoder.require_room(output_bytes_bound(info, transcode=transcode))
         self.run(cmd, heavy=transcode)
         out = {"mode": "transcoded" if transcode else "remuxed", "reasons": reasons}
         if notes:
@@ -558,6 +578,7 @@ class _Job:
         if info["duration"] <= 0:
             raise MediaRejected("media_rejected", "the audio duration is unknown")
         dur = max(info["duration"], 0.1)
+        self.encoder.require_room(output_bytes_bound(info, transcode=True))
         band = 190
         if background:
             inputs = ["-loop", "1", "-framerate", "30", "-i", str(background)]
@@ -593,7 +614,7 @@ class _Job:
                 "-map", "[v]", "-map", f"0:{info['aindex']}", "-t", f"{dur:.3f}",
                 "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-profile:v", "high", "-r", "30",
                 "-pix_fmt", "yuv420p", "-color_range", "tv",  # a JPEG backdrop would otherwise leak yuvj420p
-                "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+                "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-ar", "48000",
                 "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4", str(dst),
             ],
             heavy=True,
@@ -680,6 +701,28 @@ def _quote(filename: str) -> str:
     return urllib.parse.quote(filename)
 
 
+# The track label a viewer sees in the captions menu: the language's own English name for the
+# common primary subtags, else the tag itself (a tag the table lacks still labels truthfully).
+CAPTION_LANG_NAMES = {
+    "ar": "Arabic", "bn": "Bengali", "cs": "Czech", "da": "Danish", "de": "German", "el": "Greek",
+    "en": "English", "es": "Spanish", "fa": "Persian", "fi": "Finnish", "fr": "French", "he": "Hebrew",
+    "hi": "Hindi", "hu": "Hungarian", "id": "Indonesian", "it": "Italian", "ja": "Japanese",
+    "ko": "Korean", "nl": "Dutch", "no": "Norwegian", "pl": "Polish", "pt": "Portuguese",
+    "ro": "Romanian", "ru": "Russian", "sv": "Swedish", "th": "Thai", "tr": "Turkish",
+    "uk": "Ukrainian", "vi": "Vietnamese", "zh": "Chinese",
+}
+
+
+def caption_label(lang: str | None) -> str:
+    """``en`` -> ``English``, ``pt-BR`` -> ``Portuguese (pt-BR)``, an unknown ``tlh`` -> ``tlh``."""
+    tag = lang or DEFAULT_CAPTION_LANG
+    primary = tag.split("-", 1)[0].lower()
+    name = CAPTION_LANG_NAMES.get(primary)
+    if name is None:
+        return tag
+    return name if "-" not in tag else f"{name} ({tag})"
+
+
 def render_page(
     *,
     url: str,
@@ -694,6 +737,7 @@ def render_page(
     pw: int,
     ph: int,
     indexable: bool,
+    caption_lang: str | None = None,
 ) -> bytes:
     """The player page. ``video``/``poster``/``captions`` are filenames under the token: the
     ``og:``/``twitter:`` tags (what crawlers read) are absolute under ``base`` (``<video_base>/<token>/``),
@@ -701,7 +745,7 @@ def render_page(
     bytes play from v.delo.sh, a local proof server or any static host."""
     e = html.escape
     track = (
-        f'\n<track kind="captions" src="{e(_quote(captions))}" srclang="en" label="English" default>'
+        f'\n<track kind="captions" src="{e(_quote(captions))}" srclang="{e(caption_lang or DEFAULT_CAPTION_LANG)}" label="{e(caption_label(caption_lang))}" default>'
         if captions
         else ""
     )
@@ -925,9 +969,19 @@ class VideoEncoder:
         return Workspace(self.work_root / key)
 
     def has_space(self, bytes_total: int) -> bool:
-        """Room for the staged inputs and an output of about the same size, plus the reserve."""
+        """The early check, before anything is fetched: room for the staged inputs and a same-size working
+        copy, plus the reserve. It cannot see the output, which can be larger than the input for a
+        low-bitrate source; ``require_room`` checks that once the probe knows the duration."""
         self.work_root.mkdir(parents=True, exist_ok=True)
         return self.free_bytes(self.work_root) >= 2 * int(bytes_total) + self.reserve_bytes
+
+    def require_room(self, output_bytes: int) -> None:
+        """The honest half of the disk check (DW-29): after the probe, with the staged inputs already on
+        disk, the free space must hold the encode's output bound plus the reserve. Raises ``NoSpace``,
+        which the pipeline answers ``insufficient_disk`` (failed, retryable, workspace removed), the
+        same answer an ENOSPC mid-encode gets."""
+        if self.free_bytes(self.work_root) < int(output_bytes) + self.reserve_bytes:
+            raise NoSpace("not enough free disk for the encoded output")
 
     def recover(self) -> None:
         """Startup sweep: first end any encoder child a previous run left behind (``kill_orphans``),
@@ -1073,6 +1127,7 @@ class VideoEncoder:
             pw=pw,
             ph=ph,
             indexable=bool(opts.get("indexable", False)),
+            caption_lang=(opts.get("captions") or {}).get("lang"),
         )
         outputs.append(_write_page(ws, name, page))
         details = {

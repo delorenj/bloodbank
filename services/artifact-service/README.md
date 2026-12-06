@@ -257,7 +257,7 @@ older than 24 h.
 | `rejected` | `media_timeout` | a tool outlived its timeout (default 7200 s per call): the same file would time out again |
 | `rejected` | `token_conflict` | the token's prefix already holds another name's page (the prune would delete that video) |
 | `rejected` | `digest_mismatch` | a staged blob does not match its declared sha256 and length |
-| `failed` (retryable, not final) | `insufficient_disk` | free space under the work root < 2 x source bytes + a 1 GiB reserve; nothing is fetched, the client resends once space frees |
+| `failed` (retryable, not final) | `insufficient_disk` | free space under the work root < 2 x source bytes + a 1 GiB reserve (nothing is fetched), or, after the probe, < the encode's output bound + the reserve: a transcode is bounded by `duration x (maxrate 8 Mbit/s + 160 kbit/s audio) x 1.1`, a remux by the source size, so a low-bitrate source that would grow is refused before ffmpeg writes; the client resends once space frees |
 | `failed` (retryable, not final) | `staged_blob_missing`, `staging_unavailable` | as for pages |
 
 Transient (nak with backoff, `failed` + dead letter at delivery 20): an ffmpeg that died by a signal (a negative

@@ -112,7 +112,7 @@ class CheckDerivesTheCommand(unittest.TestCase):
     def test_video_and_gallery_payloads_print_the_video_key(self):
         """Story 3.1: the key covers source manifest + options (AD-5), so bb-emit must derive the
         same one the validator demands, not the page/file formula."""
-        for name in ("command.video", "command.gallery"):
+        for name in ("command.video", "command.video-lang", "command.gallery"):
             with self.subTest(name):
                 cmd = fixture(name)
                 proc = run("--type", TYPE, data=cmd["data"])
@@ -132,6 +132,13 @@ class CheckDerivesTheCommand(unittest.TestCase):
         proc = run("--type", TYPE, data=rerun)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(printed(proc.stdout)["idempotency_key"], cmd["idempotency_key"])
+
+    def test_a_malformed_caption_language_fails_the_check(self):
+        data = json.loads(json.dumps(fixture("command.video-lang")["data"]))
+        data["artifact"]["video"]["captions"]["lang"] = "pt_BR"
+        proc = run("--type", TYPE, data=data)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("captions.lang", proc.stderr + proc.stdout)
 
     def test_an_external_video_fails_the_check(self):
         data = fixture("command.video")["data"]

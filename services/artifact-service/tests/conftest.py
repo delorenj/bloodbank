@@ -642,6 +642,7 @@ def make_video_command(
     indexable: bool = False,
     burn_title: bool = False,
     slug: str = "bloodbank",
+    captions_lang: str | None = None,
 ) -> dict:
     """A valid ``kind: video`` command (every file a staged ref), re-derived from the story 3.1
     fixture. With ``rig`` the blobs are staged so the pipeline can fetch them."""
@@ -674,6 +675,8 @@ def make_video_command(
         video["poster"] = {"at_seconds": at_seconds}
     if captions is not None:
         video["captions"] = {"ref": refs[captions_name]}
+        if captions_lang is not None:
+            video["captions"]["lang"] = captions_lang
     art["video"] = video
     art["files"] = entries
     art["entry"] = source_name
