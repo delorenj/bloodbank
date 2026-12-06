@@ -475,7 +475,7 @@ class FakeRunner:
         dst = Path(argv_t[-1])
         keyed = argv_t[:-1]
         if self.content_keyed:
-            keyed = [hashlib.sha256(Path(a).read_bytes()).hexdigest() if Path(a).is_file() else a for a in keyed]
+            keyed = [_content_key(a) for a in keyed]
         if dst.name == "video.mp4":
             if self.crash_encode and "libx264" in argv_t:
                 self.crash_encode = False
@@ -755,6 +755,17 @@ def manifest_keys(env: dict, host="minio-projects") -> list[str]:
 
 
 # --------------------------------------------------------------------------- rig
+
+
+def _content_key(arg: str) -> str:
+    """The sha256 of a file argument, else the argument itself. A filtergraph argument is not a path:
+    Python 3.12's Path.is_file() raises ENAMETOOLONG on one (3.14 returns False), which made the
+    audiogram test fail only on the 3.12 CI runner (DW-8)."""
+    try:
+        path = Path(arg)
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else arg
+    except OSError:
+        return arg
 
 
 class Rig:

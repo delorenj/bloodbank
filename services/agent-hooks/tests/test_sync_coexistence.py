@@ -105,6 +105,21 @@ def _foreign_projection(settings: dict) -> list[tuple[str, dict, list[dict]]]:
 
 
 class BloodbankProjectNotebookCoexistenceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Hermetic under unittest, pytest and CI alike (DW-3): the projector subprocess and
+        # SYNC.cmd_install both read the machine's hook-ownership file through BB_HOOK_OWNERSHIP.
+        # conftest.isolate_live_hook_hub covers pytest only; `unittest discover` loads no conftest,
+        # so an ambient file made the project-notebook hooks vanish after the projector reinstall.
+        # (DW-3 live: python3 -m unittest failed on a machine with a hub, pytest passed.)
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        patcher = mock.patch.dict(
+            os.environ,
+            {"BB_HOOK_OWNERSHIP": str(Path(scratch.name) / "absent-ownership.json")},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_changing_sync_preserves_project_notebook_and_second_sync_is_bytes_identical(
         self,
     ) -> None:

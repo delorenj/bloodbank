@@ -22,7 +22,7 @@ location: .github/workflows/ci.yml; mise.toml validate:agent-hooks
 source_spec: `spec-1-1-contract.md`
 severity: medium
 reason: Pre-existing: .github/workflows/ci.yml and mise validate:agent-hooks select test_attention*.py, test_asm.py, test_statekit.py and test_hotreload.py only. Wiring it in needs a skillex checkout (or SKILLEX_ALL_SKILLS) on the self-hosted runner.
-status: open
+status: resolved (gates group, 2026-12-05: test_sync_coexistence sets BB_HOOK_OWNERSHIP to an absent tmp path itself, so it is hermetic under unittest, pytest and CI (it failed deterministically under `python3 -m unittest` on this machine before); `mise run validate:agent-hooks` now runs it; ops/test_gate_wiring.py pins both; the bmad-loop verify list already ran it through the whole-directory agent-hooks pytest. Not a ci.yml step by design: the hosted runner cannot see the private skillex repo and a vendored project-notebook fixture would drift)
 
 ### DW-4: The dead-letter error text scrubs only the exact raw share token, so an adapter exception that percent-encodes or truncates a share storage key could leave a token fragment in the dead_letter row.
 origin: spec-deferred 866f71a6d4a5
@@ -66,7 +66,7 @@ location: .github/workflows/ci.yml
 source_spec: `spec-1-3-bus-runtime-and-retention.md`
 severity: low
 reason: Pre-existing CI scope (CI runs the attention tests only). The artifact-service suite is gated by .bmad-loop/policy.toml [verify] but a normal push to main never runs it.
-status: open
+status: resolved (gates group, 2026-12-05: ci.yml job artifact-service-tests on ubuntu-latest (bloodbank is PUBLIC), Python 3.12, runs the artifact-service suite and the vault-projector suite, 15 min cap; proven in a clean `env -i` 3.12 venv: 686 passed. The 3.12 run found a test-helper bug (Path.is_file ENAMETOOLONG on a filtergraph argument, tests/conftest.py _content_key) that 3.14 hid; fixed. test_sidecar (needs the machine's git config), test_broker (docker) and the skillex-backed suites stay out of hosted CI; ops/test_gate_wiring.py pins the job)
 
 ### DW-9: The unit template restarts every 5 s forever when `op run` itself fails (op-router down, a ref that no longer resolves), because that exit is not covered by RestartPreventExitStatus and there is no
 origin: spec-deferred 8752512a8248
@@ -98,7 +98,7 @@ location: ~/code/skillex/all-skills/artifacts/scripts
 source_spec: `spec-1-6-publish-py-via-service.md`
 severity: low
 reason: skillex pyproject `testpaths = ["tests"]` does not collect all-skills/artifacts/scripts, and all-skills has no CI. Settled in part: `mise run test:artifacts` in all-skills runs the suite (commit f5671d9 in delorenj/skills). Still open: nothing runs it automatically on a client-only commit (no CI or hook in that repo), and the orchestrator drops a bare-string `deferred:` item instead of filing it (a bmad-loop defect, not in this repo).
-status: open (task added, no automatic gate)
+status: resolved (gates group, 2026-12-05: delorenj/skills is private, so repo runner delonet-skls-r1 (~/actions-runner/skls1, online) plus .github/workflows/skill-tests.yml, a matrix with one row per skill suite (artifacts today: add a row and a path glob for the next), `mise run test:artifacts` on Python 3.12 from uv. The 3.12 run found a real client bug: publish.py is_video crashed on a name over 255 chars (Path.is_file raises there); fixed in the same skills commit. Inventory rows added to delonet-conventions/references/ci-runners.md. The bmad-loop bare-string `deferred:` drop is a bmad-loop defect, out of scope)
 
 ### DW-13: The installed unit's canonical WorkingDirectory/ExecStart (shared checkout) has never run; the live proof ran through the temporary loop-clone drop-in.
 origin: spec-deferred 7d03f6c4dbd6
@@ -106,7 +106,7 @@ location: ops/systemd/artifact-service/bloodbank-artifact-service.service
 source_spec: `spec-1-7-live-proof-and-finalized-skill.md`
 severity: medium
 reason: Unverified. The canonical unit differs from the proved one only in the two paths the drop-in overrode, and today it is a clean ConditionPathExists skip because epic 1 is not yet in ~/code/33GOD/bloodbank. Settle it after the orchestrator lands epic 1: pull the shared checkout, run `systemctl --user start bloodbank-artifact-service`, confirm `is-active`, and rerun `ops/live/artifact-service-e2e-proof.py` (that start also begins the owner's 1.7 soak gate). (declared severity: medium (unverified))
-status: open
+status: resolved (stale, gates group, 2026-12-05: the canonical unit has run from the shared checkout with no drop-in since 2026-12-05 17:27:39 EST: PID 1953505, cwd /home/delorenj/code/33GOD/bloodbank/services/artifact-service, DropInPaths empty, NRestarts 0, installed unit byte-identical to the repo file, journal shows commands published at 17:47, 18:02, 18:47, 19:35; epic 5 live proofs ran after the drop-in was gone)
 
 ### DW-14: The artifact-service skill says "Candybar runs it hourly" for artifact-parity.py, but the Candybar manifest is `enabled = false` and runs the 33GOD bloodbank submodule, whose ALL_LEGS has no `command`
 origin: spec-deferred 6861f1e33dcb
@@ -114,7 +114,7 @@ location: ~/code/skillex/all-skills/artifact-service/SKILL.md:129
 source_spec: `spec-1-7-live-proof-and-finalized-skill.md`
 severity: low
 reason: `~/code/33GOD/.candybars/artifact-parity.candybar.toml:24` reads `enabled = false`. The sentence was already in SKILL.md before story 1.7 (the 1.7 diff only appended the command-leg sentence after it), so the stale claim is pre-existing. Settle it when the parity Candybar is enabled after epic 1 lands in the shared checkout, or reword the sentence to "runs hourly once its Candybar is enabled".
-status: open
+status: resolved (stale, gates group, 2026-12-05: ~/code/33GOD/.candybars/artifact-parity.candybar.toml is `schedule = "7 * * * *"`, `enabled = true`; the 33GOD gitlink for bloodbank equals the shared HEAD and ops/live/artifact-parity.py ALL_LEGS includes `command`; artifact-parity.prom, last-report.json, state.json and streak.json were all rewritten at the 20:07 EST slot, so SKILL.md's "Candybar runs it hourly" is true. Unrelated, for the parity watch: the 20:07 run read artifact_parity_missing{leg="hook"} 6)
 
 ### DW-15: A recreated BLOODBANK_COMMANDS stream restarts its sequence at 1, so every location row's `head_seq` would then outrank new commands and they would be answered `superseded`.
 origin: epic 1 gate (AD-12 stream-sequence order)
@@ -156,7 +156,7 @@ location: mise.toml (unittest tasks), .github/workflows/ci.yml, ops/live/test_*.
 source_spec: `spec-2-4-caller-compatibility-sweep.md`
 severity: medium
 reason: mise.toml and .github/workflows/ci.yml discover only services/* and cli/tests; grep for test_artifact_caller_compat / ops/live finds no task. The gap is a convention of the whole ops/live directory, predating this story; close it for every ops/live test in one change.
-status: open
+status: resolved (gates group, 2026-12-05: `mise run test:live-ops` is one `unittest discover -s ops/live -p 'test_*.py'` (259 tests, ~35 s), so a new test_*.py is collected with no edit; the bmad-loop [verify] list swapped its three per-file lines for the same discover line, which now also runs test_artifact_caller_compat and test_bb41_consumer_retirement; ops/test_gate_wiring.py fails when either is dropped. Not in hosted CI: the anchor tests read this machine's checkout and skillex)
 
 ### DW-20: Unreadable `deferred:` items in spec-2-5-default-on.md
 origin: spec-deferred-malformed 4002870cc9a0
@@ -188,7 +188,7 @@ location: ops/systemd/redeploy-landed.py (`WATCH`)
 source_spec: `spec-2-5-default-on.md`
 severity: low
 reason: Rows cover the three artifact units (core.validate and the project schemas). A unit-file metadata line (`# redeploy-watch:`) was considered and rejected: the installed unit is a copy that would have to be re-installed to change what is watched, while the map ships with the checkout the redeploy runs from. `test_every_artifact_unit_that_imports_the_validator_watches_it_and_the_schemas` pins the current rows. Other bloodbank units (`bloodbank-http`, `agent-hooks-health`) run from the repo root, so their WorkingDirectory already covers what they import.
-status: open
+status: resolved (gates group, 2026-12-05: redeploy-landed.py `unwatched()` reads each unit's code for imports of agent-hooks `core` (and, through core.validate, the schemas tree it caches) and the dry run prints a `warn:` per WATCH row that is missing; a test runs it over every tracked *.service template, so a new unit that imports core fails a test instead of a landing. The guard found one live gap on its first run: hook-hub imports core.envelope -> core.validate and had no `schemas` row; added. The `# redeploy-watch:` unit metadata stays rejected)
 
 ### DW-24: The artifact-service ordering location for r2-video is the slug-scoped wire location, but the R2 URL (<token>/<name>) does not depend on the slug, so the same name published from two projects would
 origin: spec-deferred 387311efa6cb
@@ -317,7 +317,7 @@ location: services/artifact-sidecar/test_broker.py
 source_spec: `spec-5-2-sidecar-sends-commands.md`
 severity: medium
 reason: .bmad-loop/policy.toml [verify] runs test_sidecar.py and test_artifact_parity.py but not test_broker.py; smoketest-project-artifact-contracts.py loads only test_sidecar; no mise task or CI workflow names test_broker. Its assertions (Nats-Msg-Id == command_id on a real WorkQueue stream, no Bb-Resend on the first send, the reply over the core subscription, no durable on BLOODBANK_COMMANDS, crash-recovery resend) are protected only when someone runs it by hand. The gap predates story 5.2; the story moved more of the broker contract into this file.
-status: open
+status: resolved (gates group, 2026-12-05: `mise run test:sidecar-broker` (docker, ~65 s, the description says so); the policy.toml [verify] lines no longer hardcode /home/delorenj/.local/share/mise/installs/python/3.14.4/bin/python3.14 (they use python3, which is that interpreter on this machine's PATH); ops/test_gate_wiring.py fails on a hardcoded home interpreter or a dropped test_broker line. Deliberately not in hosted CI (docker NATS, flake for no gain))
 
 ### DW-40: An r2-video delete sent from a different project directory carries a deleted fact and reply whose artifact_id differs from the original published fact's.
 origin: spec-deferred 35d255af23df
@@ -381,7 +381,7 @@ location: mise.toml, .github/workflows/ci.yml, ops/live/
 source_spec: `spec-5-6-parity-and-live-status.md`
 severity: medium
 reason: mise.toml unittest discover entries cover only agent-hooks and cli/tests; .github/workflows/ci.yml has no ops/live step; spec-2-4 already records the same gap for ops/live. The unattended live gate (flip plus push) and the streak it reads are therefore guarded only by hand-run tests. Pre-existing for the whole ops/live tree; the fix is repo-wide wiring (a smoketest:live-ops task chained into smoketest:ops or CI, plus an automated promtool run).
-status: open (epic 5 gate: the artifact-parity, live-gate, writer-inventory and sidecar broker suites now run in the bmad-loop [verify] list in .bmad-loop/policy.toml; the repo-wide mise or CI step and the promtool run remain)
+status: resolved (gates group, 2026-12-05: (a) ops/live is covered by the DW-19 `test:live-ops` discover; (b) delorenj/monitoring (private) gained scripts/test-rules.sh / `mise run test:rules`: promtool check config plus test rules over every prometheus/tests/*.yml from the pinned prom/prometheus:v3.16.0 image (live is 3.16.0), workflow rules.yml on repo runner delonet-moni-r1 (online), tests/test_rules_gate.py. All four rule suites SUCCESS)
 
 ### DW-48: Parity audit coverage keys on max(ledger.updated_at) with no write-kind column, so a later non-write ledger transition can mask a direct rewrite and ledger pruning would cause false direct_write misses.
 origin: spec-deferred (spec-5-6 frontmatter item 2, re-filed at the epic 5 gate)
@@ -416,7 +416,7 @@ location: services/artifact-sidecar/main.py (--hold-dismiss-workdir), ops/bmad-l
 source_spec: `spec-5-6-parity-and-live-status.md`
 severity: medium
 reason: The sidecar leg read 31 holds, all captured from /home/delorenj/code/bloodbank-loop. `main.py --hold-dismiss-workdir DIR --apply` dismisses them and the landing hook now runs it after every landing, so new loop captures do not accumulate. The first dismissal runs from the shared checkout once this code lands there.
-status: open (task added, runs after the next landing)
+status: resolved (stale, gates group, 2026-12-05: the dismissal already ran: last-report.json sidecar leg at the 20:07 run reads status ok, unresolved_holds 0, captures_without_command 0; every artifact_hold_oldest_age_seconds{stage=sidecar_*} is 0; `main.py --hold-dismiss-workdir /home/delorenj/code/bloodbank-loop --dry-run` from the shared checkout matches 0; ops/bmad-loop-landed.sh runs it with --apply after every landing)
 
 ### DW-52: Install drift for the sidecar unit and no automatic unit-header refresh.
 origin: epic 5 gate
@@ -424,7 +424,7 @@ location: ops/systemd/artifact-sidecar/, ~/.config/systemd/user/bloodbank-artifa
 source_spec: `spec-5-5-lock-writes-retire-legacy.md`
 severity: low
 reason: The installed artifact-service and vault-projector units were refreshed from the repo at the gate (comment-only differences). The sidecar unit was not touched: restarting it is a separate change and redeploy-landed.py restarts on code, not on unit text, so a unit comment drifts until someone copies it. Add a unit-text compare to redeploy-landed.py's dry run.
-status: open
+status: resolved (gates group, 2026-12-05: redeploy-landed.py compares every unit that has a repo template (installed name = template name or bloodbank-<name>) with the installed text after undoing per-machine rendering (%h, checkout root, interpreter) and prints an advisory `drift:` line, directive differences first, then comment-only; it never restarts or fails. The installed sidecar unit reads as comment-only drift (30 lines); refresh it with `python3 ops/systemd/render-install.py --install --force` from the shared checkout plus daemon-reload after this lands, no restart needed)
 
 ### DW-53: spec-5-5-before/ROLLBACK.md is written but has never been exercised.
 origin: epic 5 gate

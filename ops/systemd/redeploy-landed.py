@@ -19,11 +19,14 @@ unit that runs code from the checkout, whatever it is named:
     was active. A bridge whose subtree has not landed is kept, with the reason printed;
   * "tracked code" is the code tree plus the sibling trees and files the unit imports at run time
     (`WATCH` below: artifact-service loads its wire contract from services/agent-hooks/core and the schemas,
-    hook-hub imports agent-hooks core), so a landing that touches only a dependency restarts it too, and a
+    hook-hub imports agent-hooks core; a unit that imports `core` or the schemas tree with no row prints
+    `warn:` in the dry run, and a test fails for any tracked unit template that does), so a landing that touches only a dependency restarts it too, and a
     half-edited dependency holds it as `dirty`;
   * a unit whose subtree in the shared checkout has tracked, uncommitted modifications (another agent's
     work in progress, an autostash) or whose checkout is mid-rebase is left alone (`dirty`): neither a
     restart nor a bridge retire runs onto half-edited code, and that is not a failure;
+  * the installed text of every unit that has a repo template is compared with it (comments aside, then
+    comments): a difference prints `drift:` and changes nothing (an install is the operator's act, DW-52);
   * a stopped or failed unit is NEVER started;
   * a restart that systemctl accepts but that does not read `active` within ~10 s is a failure (a crash loop).
 
@@ -67,7 +70,9 @@ WATCH = {
     # once the installed-inventory collector runs. No restart is needed for hooks.master.json and the
     # registries (reloaded on mtime), publish.py and every handler (a fresh process per hook), or
     # health/installed_inventory.py and sync.py (re-executed per collection).
-    "hook-hub.service": ("services/agent-hooks/core", "services/agent-hooks/codex_native.py",
+    # core.envelope imports core.validate, which loads and caches every schema once (lru_cache), so a schema
+    # landing needs a restart too: the DW-23 guard found this row missing.
+    "hook-hub.service": ("services/agent-hooks/core", "schemas", "services/agent-hooks/codex_native.py",
                          "services/agent-hooks/cli_paths.py"),
 }
 # target-watch (both units, WorkingDirectory services/target-watch): envelope.py puts services/agent-hooks on
@@ -81,7 +86,194 @@ WATCH["target-watch-sink.service"] = _TARGET_WATCH
 # services/agent-hooks/core changes: services/agent-hooks/core/hotreload.py. A restart would only repeat it.
 SELF_RELOADING = frozenset({"asm-orcapaint.service", "asm-tabpaint.service"})
 SHOW_PROPS = ("Id", "Type", "WorkingDirectory", "ExecStart", "ActiveState", "ActiveEnterTimestamp", "DropInPaths",
-              "NeedDaemonReload")
+              "NeedDaemonReload", "FragmentPath")
+
+
+# --- what a unit imports from OUTSIDE its code tree (DW-23) ----------------------------------------------
+# `WATCH` is hand-kept, so a service that starts importing a sibling tree stayed invisible until it ran stale
+# code for days (hook-hub, target-watch, both measured). `unwatched` reads the code instead: it finds the
+# sibling trees a code tree reaches (agent-hooks `core`, and the `schemas` tree that core.validate loads) and
+# says which no WATCH row addresses. Used by the dry-run (a `warn:` line per gap) and pinned over every
+# tracked unit template by test_redeploy_landed.py, so a new unit that imports core fails a test, not a landing.
+CORE_TREE = "services/agent-hooks/core"
+SCHEMAS_TREE = "schemas"
+_CORE_ABS = re.compile(r"^\s*(?:from\s+core\.(\w+)\s+import|import\s+core\.(\w+)|from\s+core\s+import\s+([\w, ]+))")
+_CORE_REL = re.compile(r"^\s*from\s+\.(\w+)\s+import|^\s*from\s+\.\s+import\s+([\w, ]+)")
+_SCHEMAS_LITERAL = re.compile(r"""["']schemas["']""")
+_SKIP_DIRS = frozenset({".venv", "venv", "node_modules", "__pycache__", "tests", ".git", "build", "dist"})
+
+
+def _source_files(tree: Path):
+    """Non-test *.py files under a code tree (a single file counts as a tree of one)."""
+    if tree.is_file():
+        yield tree
+        return
+    for dirpath, dirnames, filenames in os.walk(tree):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.endswith(".egg-info")]
+        for fn in filenames:
+            if fn.endswith(".py") and not fn.startswith("test_") and fn != "conftest.py":
+                yield Path(dirpath) / fn
+
+
+def _core_modules(text: str) -> set:
+    mods = set()
+    for line in text.splitlines():
+        m = _CORE_ABS.match(line)
+        if m:
+            mods.update(g.strip() for grp in m.groups() if grp for g in grp.split(","))
+    return mods
+
+
+def _core_closure(core: Path, mods: set) -> set:
+    """`mods` plus every core module they import (`from .validate import ...`), transitively."""
+    seen, todo = set(), set(mods)
+    while todo:
+        mod = todo.pop()
+        if mod in seen:
+            continue
+        seen.add(mod)
+        path = core / f"{mod}.py"
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = _CORE_REL.match(line)
+            if m:
+                todo.update(g.strip() for grp in m.groups() if grp for g in grp.split(","))
+    return seen
+
+
+def outside_trees(repo_root: str, tree: str) -> dict:
+    """{sibling tree relative to the repo root: one file that reaches it} for a unit code tree. Pure reads.
+
+    `services/agent-hooks/core` when the code does `from core.x import`, `import core.x` or
+    `from core import x` (and the tree has no `core` of its own); `schemas` when it names the schemas tree
+    or reaches core.validate, which loads and caches every schema (core/validate.py `_schemas_root`)."""
+    root, code = Path(repo_root), Path(tree)
+    out, mods, own_core = {}, set(), (code / "core").is_dir()
+    for path in _source_files(code):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rel = str(path.relative_to(code) if code.is_dir() else path.name)
+        found = set() if own_core else _core_modules(text)
+        if found:
+            mods |= found
+            out.setdefault(CORE_TREE, rel)
+        if any(_SCHEMAS_LITERAL.search(ln) for ln in text.splitlines() if not ln.lstrip().startswith("#")):
+            out.setdefault(SCHEMAS_TREE, rel)
+    if mods and "validate" in _core_closure(root / CORE_TREE, mods):
+        out.setdefault(SCHEMAS_TREE, out[CORE_TREE])
+    return out
+
+
+def _addressed(dep: str, rows) -> bool:
+    """A WATCH row addresses a dependency when it is the tree, an ancestor, or a deliberate narrower part."""
+    return any(dep == r or dep.startswith(r.rstrip("/") + "/") or r.startswith(dep.rstrip("/") + "/") for r in rows)
+
+
+def unwatched(repo_root: str, tree: str, unit_name: str, watch: dict | None = None) -> list:
+    """[(sibling tree, file that reaches it)] this unit imports from outside its code tree and no WATCH row
+    addresses, sorted. A dependency inside the unit's own code tree is its WorkingDirectory's job, not a row's."""
+    rows = (WATCH if watch is None else watch).get(unit_name, ())
+    root, code = Path(repo_root).resolve(), Path(tree).resolve()
+    gaps = []
+    for dep, via in sorted(outside_trees(str(root), str(code)).items()):
+        target = root / dep
+        if code == target or code in target.parents:
+            continue
+        if not _addressed(dep, rows):
+            gaps.append((dep, via))
+    return gaps
+
+
+def watch_warnings(units: list, shared: str, watch: dict | None = None) -> list:
+    """One `warn:` line per (unit, unwatched sibling tree) for the units that run the shared checkout. Pure
+    reads; advisory only (a gap never changes the plan, it tells the operator a WATCH row is missing)."""
+    out = []
+    for u in units:
+        tree = u.get("workdir") or ""
+        if not tree or not _under(tree, shared) or u.get("type") == "oneshot" or u.get("self_reloads"):
+            continue
+        for dep, via in unwatched(shared, tree, u["name"], watch):
+            out.append(f"warn: {u['name']} imports {dep} ({via}) from outside its code tree and WATCH has no row "
+                       f"for it: a landing that touches only {dep} will not restart it")
+    return out
+
+
+# --- installed unit text vs the repo template (DW-52) ---------------------------------------------------
+# NeedDaemonReload only fires when the unit file systemd loaded changed, and an installed unit is a COPY
+# (render-install.py), so a repo-side edit never reaches it: the sidecar unit sat without the story 5.2
+# comment block, and a changed directive would sit the same way. Advisory only: installing is the
+# operator's act (`python3 ops/systemd/render-install.py --install --force`).
+_INTERPRETER = re.compile(r"(?:^|/)python3(?:\.\d+)*$")
+
+
+def _normalized(text: str, home: str, roots) -> tuple:
+    """(directive lines, comment lines) of a unit with the per-machine rendering undone: %h expanded, the
+    checkout root and the interpreter replaced by placeholders. Section headers stay in the directive list."""
+    directives, comments = [], []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        line = line.replace("%h", home)
+        for root in sorted({r for r in (*roots, f"{home}/code/33GOD/bloodbank") if r}, key=len, reverse=True):
+            line = line.replace(root, "<repo>")
+        (comments if line.startswith(("#", ";")) else directives).append(line)
+    out = []
+    for line in directives:
+        if line.startswith("ExecStart="):
+            key, _, value = line.partition("=")
+            line = key + "=" + " ".join("<python>" if _INTERPRETER.search(t) else t for t in value.split())
+        out.append(line)
+    return out, comments
+
+
+def unit_drift(installed: str, template: str, home: str, roots=()) -> tuple:
+    """(directive lines that differ, comment lines that differ) between an installed unit and its repo
+    template, after undoing the per-machine rendering. (0, 0) is in sync. Pure."""
+    a_dir, a_com = _normalized(installed, home, roots)
+    b_dir, b_com = _normalized(template, home, roots)
+    d = len(set(a_dir) ^ set(b_dir)) + (0 if a_dir == b_dir or set(a_dir) != set(b_dir) else 1)
+    return d, len(set(a_com) ^ set(b_com)) + (0 if a_com == b_com or set(a_com) != set(b_com) else 1)
+
+
+def unit_templates(repo_root: str) -> dict:
+    """{installed unit name: template path} for every tracked *.service template in the checkout. A template
+    `x.service` installs as `x.service` or `bloodbank-x.service` (render-install.py), so both names map."""
+    root, out = Path(repo_root), {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and d != ".worktrees"]
+        for fn in filenames:
+            if fn.endswith(".service"):
+                path = Path(dirpath) / fn
+                out.setdefault(fn, path)
+                out.setdefault("bloodbank-" + fn, path)
+    return out
+
+
+def drift_warnings(units: list, repo_root: str, home: str, read=lambda p: Path(p).read_text(encoding="utf-8")) -> list:
+    """One `drift:` line per unit whose installed text differs from its repo template. Advisory only."""
+    templates, out = unit_templates(repo_root), []
+    for u in units:
+        template, fragment = templates.get(u["name"]), u.get("fragment") or ""
+        if template is None or not fragment:
+            continue
+        try:
+            if Path(fragment).resolve() == Path(template).resolve():
+                continue  # the installed unit is a link to the template
+            d, c = unit_drift(read(fragment), read(template), home, (repo_root,))
+        except OSError:
+            continue
+        rel = Path(template).relative_to(repo_root)
+        if d:
+            out.append(f"drift: {u['name']} installed unit differs from {rel} ({d} directive line(s)): "
+                       f"python3 ops/systemd/render-install.py --install --force, then daemon-reload and a restart")
+        elif c:
+            out.append(f"drift: {u['name']} installed unit has stale comments against {rel} ({c} line(s)); "
+                       f"no behaviour differs: render-install.py --install --force and daemon-reload, no restart")
+    return out
 
 
 def _under(path: str, root: str) -> bool:
@@ -240,6 +432,7 @@ class System:
             out.append({"name": name, "active": kv.get("ActiveState") == "active", "entered": entered,
                         "workdir": tree, "source": source, "type": kv.get("Type", ""),
                         "need_reload": kv.get("NeedDaemonReload") == "yes", "dropins": dropins,
+                        "fragment": kv.get("FragmentPath", ""),
                         "self_reloads": name in SELF_RELOADING,
                         "newest": self.newest_tracked(tree, name), "dirty": self.dirty(tree, name)})
         return sorted(out, key=lambda u: u["name"])
@@ -406,6 +599,8 @@ def main(argv: list | None = None) -> int:
         print(f"cannot query systemd --user: {exc}", file=sys.stderr)
         return 2
     steps = plan(units, {"shared": shared, "clone": clone, "landed": landed})
+    for line in (*watch_warnings(units, shared), *drift_warnings(units, shared, str(Path.home()))):
+        print(line)  # advisory (DW-23 a missing WATCH row, DW-52 unit text drift), never a failure
     if not steps:
         print("no --user unit runs code from the shared checkout or the clone")
         return 0

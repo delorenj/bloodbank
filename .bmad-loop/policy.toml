@@ -39,8 +39,8 @@ max_usage_relaunches = 3     # relaunch mode: uncharged usage relaunches per sto
 commands = [
   "mise run smoketest:schemas",
   "cd services/agent-hooks && python3 -m pytest tests -q -p no:cacheprovider --deselect tests/test_hub_migration.py::test_cli_discovery_works_with_user_service_path",
-  "cd services/artifact-sidecar && /home/delorenj/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m pytest test_sidecar.py -q -p no:cacheprovider",
-  "cd services/artifact-vault-projector && /home/delorenj/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m pytest -q -p no:cacheprovider .",
+  "cd services/artifact-sidecar && python3 -m pytest test_sidecar.py -q -p no:cacheprovider",
+  "cd services/artifact-vault-projector && python3 -m pytest -q -p no:cacheprovider .",
   "if [ -d services/artifact-service/tests ]; then cd services/artifact-service && python3 -m pytest tests -q -p no:cacheprovider; fi",
   # The artifacts client (publish.py/video.py/bus.py) lives in the skillex repo; I-16 client stories change it.
   "cd $HOME/code/skillex/all-skills/artifacts/scripts && python3 -m pytest -q -p no:cacheprovider .",
@@ -49,13 +49,13 @@ commands = [
   "cd services/hook-hub && python3 -m pytest tests/test_publish_replay.py tests/test_publish_replay_process.py tests/test_publisher_receipts.py tests/test_handler_accountability.py -q -p no:cacheprovider",
   # the epic landing's own gate runner (every command on </dev/null, "ran N of M", a partial gate fails)
   "python3 -m unittest discover -s ops -p 'test_bmad_loop_verify.py'",
-  "python3 -m unittest discover -s ops/live -p 'test_artifact_parity.py'",
-  "python3 -m unittest discover -s ops/live -p 'test_live_gate.py'",
-  "python3 -m unittest discover -s ops/live -p 'test_artifact_writer_inventory.py'",
-  # BLOODBANK_COMMANDS orphan/stranded audit (DW-7)
-  "python3 -m unittest discover -s ops/live -p 'test_command_stream_report.py'",
+  # the WHOLE ops/live tree in one discover (artifact-parity, live-gate, writer-inventory, caller-compat,
+  # bb41 retirement, command-stream report; DW-19/47): a new test_*.py is collected with no policy edit. Same task: mise run test:live-ops
+  "python3 -m unittest discover -s ops/live -p 'test_*.py'",
+  # every artifact-path suite is reachable from a mise task, this list and ci.yml (DW-3/8/19/39/47)
+  "python3 -m unittest discover -s ops -p 'test_gate_wiring.py'",
   "python3 ops/live/artifact-writer-inventory.py --strict >/dev/null",
-  "cd services/artifact-sidecar && /home/delorenj/.local/share/mise/installs/python/3.14.4/bin/python3.14 -m pytest test_broker.py -q -p no:cacheprovider",
+  "cd services/artifact-sidecar && python3 -m pytest test_broker.py -q -p no:cacheprovider",
 ]
 command_timeout_min = 30     # per-command wall-clock bound (minutes); a command running past it is killed and fails as an ordinary verify failure
 stream_capture_kb = 256      # per-stream cap (KiB) on the verifier stdout/stderr retained under the run's verify/ directory; the TAIL is kept and the journal records the full byte count plus a truncation flag. 0 = capture nothing (records still land, with null pointers)

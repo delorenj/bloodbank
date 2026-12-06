@@ -220,7 +220,22 @@ run = "python3 services/agent-hooks/sync.py --check"
 [tasks."validate:agent-hooks"]
 description = "Validate the agent-hooks SSOT and generated publisher maps"
 env = { BLOODBANK_ASM = "false" }
-run = "mise run hooks:check && python3 -m unittest discover -s services/agent-hooks/tests -p 'test_attention*.py'"
+# test_sync_coexistence needs skillex's project-notebook master (~/code/skillex/all-skills or
+# SKILLEX_ALL_SKILLS) and fails loudly without it. It is NOT a ci.yml step: the hosted runner cannot see
+# the private skillex repo and a vendored fixture would drift (DW-3).
+run = "mise run hooks:check && python3 -m unittest discover -s services/agent-hooks/tests -p 'test_attention*.py' && python3 -m unittest discover -s services/agent-hooks/tests -p 'test_sync_coexistence.py'"
+
+[tasks."test:live-ops"]
+description = "Every ops/live unittest (artifact-parity, live-gate, writer-inventory, caller-compat, bb41 retirement): one discover, so a new test_*.py is collected with no edit (~35 s)"
+run = "python3 -m unittest discover -s ops/live -p 'test_*.py'"
+
+[tasks."test:sidecar-broker"]
+description = "Real-broker suite of the artifact sidecar command path (needs docker: starts a nats:2.11-alpine container, ~65 s). Not in hosted CI by design"
+run = "cd services/artifact-sidecar && python3 -m pytest test_broker.py -q -p no:cacheprovider"
+
+[tasks."test:gate-wiring"]
+description = "Guard: every artifact-path suite is reachable from a mise task, the bmad-loop [verify] list and ci.yml"
+run = "python3 -m unittest discover -s ops -p 'test_gate_wiring.py'"
 
 [tasks."asm:install"]
 description = "Link the ASM sweeper systemd --user timer and start it (stale/gone detection)"

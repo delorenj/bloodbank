@@ -698,6 +698,198 @@ class Landing(unittest.TestCase):
         self.assertFalse(d.exists())
 
 
+class WatchCoverage(unittest.TestCase):
+    """DW-23: WATCH is hand-kept, so the code itself is checked against it."""
+
+    def fake_repo(self, with_core=True):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        core = root / "services" / "agent-hooks" / "core"
+        core.mkdir(parents=True)
+        (core / "validate.py").write_text("def validate_envelope(e):\n    pass\n")
+        (core / "envelope.py").write_text("from .validate import validate_envelope\n")
+        (core / "nats_publish.py").write_text("import queue\n")
+        (root / "schemas").mkdir()
+        return root
+
+    def service(self, root, name, source, filename="main.py"):
+        d = root / "services" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / filename).write_text(source)
+        return d
+
+    def test_a_service_importing_core_validate_needs_core_and_schemas(self):
+        root = self.fake_repo()
+        d = self.service(root, "svc", "import sys\nfrom core.validate import validate_envelope\n")
+        gaps = rl.unwatched(str(root), str(d), "svc.service", {})
+        self.assertEqual([g[0] for g in gaps], ["schemas", "services/agent-hooks/core"])
+
+    def test_core_envelope_reaches_the_schemas_through_its_own_import_of_validate(self):
+        root = self.fake_repo()
+        d = self.service(root, "svc", "from core import envelope\n")
+        self.assertEqual([g[0] for g in rl.unwatched(str(root), str(d), "x.service", {})],
+                         ["schemas", "services/agent-hooks/core"])
+
+    def test_core_nats_publish_alone_does_not_reach_the_schemas(self):
+        root = self.fake_repo()
+        d = self.service(root, "svc", "from core.nats_publish import publish\n")
+        self.assertEqual([g[0] for g in rl.unwatched(str(root), str(d), "x.service", {})],
+                         ["services/agent-hooks/core"])
+
+    def test_a_schemas_literal_is_a_schemas_dependency_without_core(self):
+        root = self.fake_repo()
+        d = self.service(root, "svc", 'return repo_root() / "schemas"\n')
+        self.assertEqual([g[0] for g in rl.unwatched(str(root), str(d), "x.service", {})], ["schemas"])
+
+    def test_rows_that_address_every_dependency_leave_no_gap(self):
+        root = self.fake_repo()
+        d = self.service(root, "svc", "from core.validate import validate_envelope\n")
+        for rows in (("services/agent-hooks/core", "schemas"),
+                     ("services/agent-hooks", "schemas/bloodbank/project"),  # ancestor, deliberate narrower part
+                     ("services/agent-hooks/core/validate.py", "schemas")):
+            self.assertEqual(rl.unwatched(str(root), str(d), "svc.service", {"svc.service": rows}), [], rows)
+
+    def test_one_missing_row_is_named_with_the_file_that_reaches_it(self):
+        root = self.fake_repo()
+        d = self.service(root, "svc", "from core.validate import validate_envelope\n", filename="contract.py")
+        gaps = rl.unwatched(str(root), str(d), "svc.service", {"svc.service": ("services/agent-hooks/core",)})
+        self.assertEqual(gaps, [("schemas", "contract.py")])
+
+    def test_tests_comments_venvs_and_a_trees_own_core_are_not_dependencies(self):
+        root = self.fake_repo()
+        d = self.service(root, "svc", "# from core.validate import x\nimport os\n")
+        (d / "tests").mkdir()
+        (d / "tests" / "t.py").write_text("from core.validate import x\n")
+        (d / "test_a.py").write_text('p = "schemas"\n')
+        (d / ".venv").mkdir()
+        (d / ".venv" / "v.py").write_text("from core.validate import x\n")
+        self.assertEqual(rl.unwatched(str(root), str(d), "x.service", {}), [])
+        own = self.service(root, "owncore", "from core.validate import x\n")
+        (own / "core").mkdir()
+        self.assertEqual(rl.unwatched(str(root), str(own), "y.service", {}), [])
+
+    def test_the_dry_run_warns_per_gap_and_skips_oneshot_self_reloading_and_foreign_units(self):
+        root = self.fake_repo()
+        d = self.service(root, "svc", "from core.validate import validate_envelope\n")
+        base = {"name": "svc.service", "workdir": str(d), "type": "simple"}
+        lines = rl.watch_warnings([base], str(root), {})
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all(line.startswith("warn: svc.service imports ") for line in lines), lines)
+        for skipped in ({**base, "type": "oneshot"}, {**base, "self_reloads": True},
+                        {**base, "workdir": "/elsewhere/svc"}):
+            self.assertEqual(rl.watch_warnings([skipped], str(root), {}), [])
+        self.assertEqual(rl.watch_warnings([base], str(root), {"svc.service": rl._CONTRACT}), [])
+
+    def test_every_tracked_unit_template_watches_what_its_code_imports(self):
+        repo = HERE.parents[1]
+        templates = [p for p in repo.rglob("*.service")
+                     if not (set(p.relative_to(repo).parts) & {".venv", "node_modules", ".git", ".worktrees"})]
+        self.assertGreaterEqual(len(templates), 8, "found no unit templates: the glob rotted")
+        checked = 0
+        for path in sorted(templates):
+            text = path.read_text()
+            if "Type=oneshot" in text or path.name in rl.SELF_RELOADING:
+                continue
+            text = text.replace("%h/code/33GOD/bloodbank", str(repo))
+            workdir = next((ln.split("=", 1)[1].strip() for ln in text.splitlines()
+                            if ln.startswith("WorkingDirectory=")), "")
+            argv = rl.exec_argv([f"argv[]={ln.split('=', 1)[1].strip()} ;" for ln in text.splitlines()
+                                 if ln.startswith("ExecStart=")])
+            tree, _ = rl.code_tree(workdir, argv, [str(repo)], is_dir=lambda a: Path(a).is_dir())
+            if tree is None:
+                continue
+            checked += 1
+            # the installed name is the template's, or bloodbank-<template> (render-install.py)
+            watch = {**rl.WATCH, path.name: rl.WATCH.get(path.name, rl.WATCH.get("bloodbank-" + path.name, ()))}
+            for dep, via in rl.unwatched(str(repo), tree, path.name, watch):
+                self.fail(f"{path.relative_to(repo)}: its code ({via}) imports {dep}, outside {tree}, and "
+                          f"redeploy-landed.py WATCH has no row for it: add one for {path.name}")
+        self.assertGreaterEqual(checked, 6)
+
+
+class UnitDrift(unittest.TestCase):
+    """DW-52: the installed unit is a copy; its text is compared with the repo template, advisory only."""
+
+    HOME = "/h"
+    TEMPLATE = (
+        "# header comment\n[Unit]\nDescription=Sidecar\nDocumentation=file://%h/code/33GOD/bloodbank/docs/a.md\n\n"
+        "[Service]\nWorkingDirectory=%h/code/33GOD/bloodbank/services/sc\n"
+        "ExecStart=/usr/bin/python3 %h/code/33GOD/bloodbank/services/sc/main.py\nRestart=always\n"
+        "[Install]\nWantedBy=default.target\n"
+    )
+    # what render-install.py writes: absolute checkout root, the mise interpreter, no comments of its own
+    INSTALLED = (
+        "[Unit]\nDescription=Sidecar\nDocumentation=file:///h/code/33GOD/bloodbank/docs/a.md\n"
+        "[Service]\nWorkingDirectory=/h/code/33GOD/bloodbank/services/sc\n"
+        "ExecStart=/h/.local/share/mise/installs/python/3.14.4/bin/python3.14 /h/code/33GOD/bloodbank/services/sc/main.py\n"
+        "Restart=always\n[Install]\nWantedBy=default.target\n"
+    )
+
+    def drift(self, installed, template=None, roots=()):
+        return rl.unit_drift(installed, self.TEMPLATE if template is None else template, self.HOME, roots)
+
+    def test_a_rendered_install_differs_only_in_comments_when_the_header_is_stale(self):
+        d, c = self.drift(self.INSTALLED)
+        self.assertEqual(d, 0)  # %h, the checkout root and the interpreter are per-machine rendering, not drift
+        self.assertGreater(c, 0)
+
+    def test_an_installed_unit_with_the_same_comments_is_in_sync(self):
+        self.assertEqual(self.drift("# header comment\n" + self.INSTALLED), (0, 0))
+
+    def test_a_changed_directive_is_drift_not_a_comment_difference(self):
+        d, _ = self.drift(self.INSTALLED.replace("Restart=always", "Restart=on-failure"))
+        self.assertEqual(d, 2)  # the old line and the new one
+        d, _ = self.drift(self.INSTALLED + "TimeoutStopSec=30\n")
+        self.assertEqual(d, 1)
+
+    def test_a_different_checkout_root_is_still_normalized(self):
+        other = self.INSTALLED.replace("/h/code/33GOD/bloodbank", "/srv/bb")
+        self.assertGreater(self.drift(other)[0], 0)  # unknown root: reported
+        self.assertEqual(self.drift(other, roots=("/srv/bb",))[0], 0)  # the checkout the redeploy runs from
+
+    def test_a_reordered_directive_block_is_drift(self):
+        a = "[Service]\nA=1\nB=2\n"
+        self.assertEqual(rl.unit_drift(a, "[Service]\nB=2\nA=1\n", self.HOME)[0], 1)
+
+    def test_templates_map_under_both_installed_names_and_skip_venvs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ops" / "x").mkdir(parents=True)
+            (root / "ops" / "x" / "sidecar.service").write_text(self.TEMPLATE)
+            (root / "svc" / ".venv").mkdir(parents=True)
+            (root / "svc" / ".venv" / "junk.service").write_text("x")
+            names = rl.unit_templates(str(root))
+            self.assertEqual(names["sidecar.service"], names["bloodbank-sidecar.service"])
+            self.assertNotIn("junk.service", names)
+
+    def test_drift_warnings_are_advisory_lines_and_skip_links_and_units_without_a_template(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, home = Path(tmp) / "repo", Path(tmp) / "home"
+            (root / "ops").mkdir(parents=True)
+            home.mkdir()
+            template = root / "ops" / "sidecar.service"
+            template.write_text(self.TEMPLATE)
+            stale = home / "bloodbank-sidecar.service"
+            stale.write_text(self.INSTALLED.replace("Restart=always", "Restart=no"))
+            comments = home / "comments.service"
+            comments.write_text(self.INSTALLED)
+            link = home / "linked.service"
+            link.symlink_to(template)
+            units = [{"name": "bloodbank-sidecar.service", "fragment": str(stale)},
+                     {"name": "no-template.service", "fragment": str(stale)},
+                     {"name": "sidecar.service", "fragment": str(link)},
+                     {"name": "no-fragment.service"}]
+            lines = rl.drift_warnings(units, str(root), "/h")
+            self.assertEqual(len(lines), 1, lines)
+            self.assertIn("drift: bloodbank-sidecar.service installed unit differs from ops/sidecar.service", lines[0])
+            self.assertIn("render-install.py --install --force", lines[0])
+            units[0]["fragment"] = str(comments)
+            (line,) = rl.drift_warnings(units, str(root), "/h")
+            self.assertIn("stale comments", line)
+            self.assertIn("no behaviour differs", line)
+
+
 class LandingScript(unittest.TestCase):
     """The landing hook must live in a script started by path, before the run and after the push."""
 
