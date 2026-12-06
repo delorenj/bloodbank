@@ -1299,3 +1299,144 @@ def test_local_sink_find_tokens_returns_every_hex_directory_holding_the_page_old
     assert sink.find_tokens("clip-sibling") == [old]
     assert sink.find_tokens("absent") == []
     assert LocalVideoSink(tmp_path / "missing-root").find_tokens("clip") == []
+
+
+# ---------------------------------------------------------------- HDR tone-map and build_fact failure (DW-30)
+
+
+def _hdr_probe(transfer: str = "smpte2084") -> str:
+    """A 10-bit HEVC source tagged HDR, as ffprobe reports it."""
+    doc = json.loads(probe_json(streams=[
+        {"index": 0, "codec_type": "video", "codec_name": "hevc", "pix_fmt": "yuv420p10le", "width": 1920, "height": 1080,
+         "sample_aspect_ratio": "1:1", "color_transfer": transfer},
+        {"index": 1, "codec_type": "audio", "codec_name": "aac"},
+    ]))
+    return json.dumps(doc)
+
+
+def _capture_details(monkeypatch) -> list[dict]:
+    seen: list[dict] = []
+    real = Workspace.write_done
+
+    def spy(self, outputs, details):
+        seen.append(details)
+        return real(self, outputs, details)
+
+    monkeypatch.setattr(Workspace, "write_done", spy)
+    return seen
+
+
+def _encode_vf(r) -> str:
+    (encode,) = r.runner.encodes()
+    return encode[encode.index("-vf") + 1]
+
+
+@pytest.mark.parametrize("transfer", ["smpte2084", "arib-std-b67"])
+def test_an_hdr_source_is_tone_mapped_to_sdr_bt709_when_zscale_exists(v, monkeypatch, transfer):
+    v.runner.source_probe = _hdr_probe(transfer)
+    seen = _capture_details(monkeypatch)
+    outcome, _ = v.deliver(make_video_command(v))
+    assert outcome.state == "published", terminal(v)
+    assert "tonemap=tonemap=hable" in _encode_vf(v) and "zscale=t=linear" in _encode_vf(v)
+    (encode,) = v.runner.encodes()
+    assert encode[encode.index("-color_trc") + 1] == "bt709" and encode[encode.index("-colorspace") + 1] == "bt709"
+    (details,) = seen
+    assert details["mode"] == "transcoded" and any(f"HDR ({transfer})" in r for r in details["reasons"])
+    assert "notes" not in details
+
+
+def test_an_hdr_source_on_an_ffmpeg_without_zscale_encodes_untoned_and_says_so(v, monkeypatch):
+    v.runner.source_probe = _hdr_probe()
+    v.runner.overrides.append((lambda argv: "-filters" in argv, RunResult(0, " T.. scale V->V Scale\n", "")))
+    seen = _capture_details(monkeypatch)
+    outcome, _ = v.deliver(make_video_command(v))
+    assert outcome.state == "published", terminal(v)
+    assert "zscale" not in _encode_vf(v) and "tonemap" not in _encode_vf(v)
+    (details,) = seen
+    assert details["notes"] == ["HDR source but ffmpeg lacks zscale: colours will look flat"]
+    assert any("HDR" in r for r in details["reasons"])
+
+
+def _has_real_filter(name: str) -> bool:
+    if not shutil.which("ffmpeg"):
+        return False
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+    return re.search(rf"^\s*\S+\s+{name}\s", out, re.M) is not None
+
+
+def _has_real_encoder(name: str) -> bool:
+    if not shutil.which("ffmpeg"):
+        return False
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    return re.search(rf"^\s*\S+\s+{name}\s", out, re.M) is not None
+
+
+@needs_ffmpeg
+@pytest.mark.skipif(
+    not (_has_real_filter("zscale") and _has_real_filter("tonemap") and _has_real_encoder("libx265")),
+    reason="ffmpeg lacks zscale, tonemap or libx265",
+)
+def test_a_real_hdr10_source_is_tone_mapped_to_an_sdr_bt709_h264_clip(tmp_path, rig, monkeypatch):
+    clip = tmp_path / "hdr.mp4"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=1",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+         "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+         "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+         "-tag:v", "hvc1", "-c:a", "aac", "-shortest", str(clip)],
+        check=True,
+    )
+    src = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-print_format", "json", "-show_streams", str(clip)],
+        capture_output=True, text=True, check=True,
+    ).stdout)["streams"][0]
+    assert src["color_transfer"] == "smpte2084" and src["pix_fmt"] == "yuv420p10le"  # the source really is PQ
+    seen = _capture_details(monkeypatch)
+    r = _real_rig(rig)
+    env = make_video_command(r, source=clip.read_bytes(), source_name="hdr.mp4", poster=None, captions=None, at_seconds=0.2)
+    outcome, _ = r.deliver(env)
+    assert outcome.state == "published", terminal(r)
+    vf = next(c[c.index("-vf") + 1] for c in r.encoder.runner.calls if "libx264" in c)
+    assert "tonemap=tonemap=hable" in vf
+    (details,) = seen
+    assert details["mode"] == "transcoded" and any("HDR (smpte2084)" in x for x in details["reasons"])
+    mp4 = next(p for p in sink_paths(r) if p.endswith(".mp4"))
+    out = tmp_path / "sdr.mp4"
+    out.write_bytes(r.vsink.objects[TOKEN_PREFIX + mp4][0])
+    stream = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-print_format", "json", "-show_streams", str(out)],
+        capture_output=True, text=True, check=True,
+    ).stdout)["streams"][0]
+    assert stream["color_transfer"] == "bt709" and stream["pix_fmt"] == "yuv420p" and stream["codec_name"] == "h264"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(out), "-f", "null", "-"], check=True)
+    assert r.work_dirs() == []
+
+
+def test_build_fact_failing_after_the_encode_publishes_nothing_and_the_redelivery_reuses_the_encode(v, monkeypatch):
+    env = make_video_command(v)
+    real = contract.build_fact
+    boom = {"left": 1}
+
+    def flaky(*a, **kw):
+        if boom["left"]:
+            boom["left"] -= 1
+            raise ValueError("build_fact exploded after the encode")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(contract, "build_fact", flaky)
+    outcome, delivery = v.deliver(env)
+    assert boom["left"] == 0  # it ran, after a real (fake-ffmpeg) encode
+    assert len(v.runner.encodes()) == 1
+    assert outcome.disposition == "nak" and delivery.naks and delivery.acked == 0  # retryable, never a final answer
+    assert v.vsink.put_count == 0 and v.vsink.keys() == []  # nothing reached the sink
+    assert v.bus.fact_docs() == [] and v.ledger.pending_outbox() == []
+    key_dir = v.work_root / env["idempotency_key"]
+    assert (key_dir / "done.json").is_file()  # the finished encode is kept for the redelivery
+
+    calls = len(v.runner.calls)
+    outcome, _ = v.deliver(env, n=2)
+    assert outcome.state == "published", terminal(v)
+    assert len(v.runner.calls) == calls and len(v.runner.encodes()) == 1  # no second probe or ffmpeg
+    assert v.staging.fetch_to_calls == 3  # nothing fetched again either
+    assert len(v.bus.facts_by_id) == 1 and v.vsink.put_count == 4
+    assert v.work_dirs() == []
