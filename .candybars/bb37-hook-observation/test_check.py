@@ -192,6 +192,179 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(result["counts"]["claude-notify"], {"succeeded/handler_completed": 1})
         self.assertFalse(D.view(self.config, D.load_samples(self.runtime, self.config))["pending"])
 
+    def test_post_end_unchanged_pass_keeps_evidence_bytes_and_gates(self):
+        self.add("overlap", T0 + timedelta(hours=23, minutes=55), handlers=["claude-notify"], native="Notification")
+        self.all_day()
+        before = {p: p.read_bytes() for p in self.runtime.rglob("*.json")}
+        at = T0 + timedelta(hours=25)
+        expected = D.report(self.runtime, self.config, at)
+        for hour in (25, 26, 30):
+            self.assertIsNone(self.sample(hour))
+        self.assertEqual(before, {p: p.read_bytes() for p in self.runtime.rglob("*.json")})
+        self.assertEqual(D.report(self.runtime, self.config, at), expected)
+        cap = sum(len(data) for p, data in before.items() if p.parent.name == "samples")
+        with patch.object(D, "MAX_FILES", 24), patch.object(D, "MAX_LEDGER_BYTES", cap):
+            self.assertIsNone(self.sample(31))  # A full ledger still permits a true no-op.
+            self.assertEqual(D.report(self.runtime, self.config, at), expected)
+        self.assertFalse(expected["ac6_ready"])
+        self.assertFalse(expected["gates"]["all_five_native_non_test_terminal"])
+        self.assertFalse(expected["gates"]["fresh_joined_graph_waybill"])
+        # No-op suppression must not skip source validation.
+        with self.assertRaisesRegex(D.Refusal, "source_pin_changed"):
+            D.sample_once(self.runtime, self.config, at=at, source_pin={"changed": True})
+
+    def test_unchanged_overlap_rows_and_pending_are_not_copied(self):
+        self.add("late", T0 + timedelta(minutes=55), handlers=["claude-notify"], native="Notification",
+                 status="started", invocation_status="received")
+        first = self.sample()
+        second = self.sample(1.1)
+        self.assertEqual(len(first["rows"]), 1)
+        self.assertEqual(second["rows"], [])
+        self.assertNotIn("pending", second)
+        state = D.view(self.config, D.load_samples(self.runtime, self.config))
+        self.assertEqual(state["pending"], first["pending"])
+        self.assertEqual(len(state["rows"]), 1)
+        self.assertFalse(D.report(self.runtime, self.config, T0 + timedelta(hours=2))["ac6_ready"])
+
+    def test_post_end_pending_transition_is_retained_once(self):
+        # No execution selected yet: pending invocation revisits cannot depend
+        # on already knowing a target handler, or on the final overlap.
+        self.add("late", T0 + timedelta(minutes=1), handlers=(), invocation_status="received")
+        self.all_day()
+        before = {p: p.read_bytes() for p in (self.runtime / "samples").glob("*.json")}
+        self.assertIsNone(self.sample(25))
+        self.db.execute("INSERT INTO executions VALUES(?,?,?,?,?,?)", ("late", "claude-notify", "succeeded",
+                        "handler_completed", D.iso(T0 + timedelta(hours=25)), 0))
+        self.db.execute("UPDATE invocations SET status='succeeded' WHERE invocation_id='late'")
+        self.db.commit()
+        transition = self.sample(26)
+        self.assertEqual(transition["lo"], transition["hi"])
+        self.assertEqual(transition["pending"], [])
+        self.assertEqual([r["handler"] for r in transition["rows"]], ["claude-notify"])
+        self.assertEqual(transition["rows"][0]["status"], "succeeded")
+        self.assertIsNone(self.sample(27))
+        self.assertTrue(all(p.read_bytes() == data for p, data in before.items()))
+        result = D.report(self.runtime, self.config, T0 + timedelta(hours=27))
+        self.assertTrue(result["gates"]["all_in_window_invocations_terminal"])
+        self.assertFalse(result["ac6_ready"])  # unjoined receipts are still not natural
+
+    def test_post_end_pruned_pending_permanently_invalidates(self):
+        self.add("late", T0 + timedelta(minutes=1), handlers=(), invocation_status="received")
+        self.add("retained-high", T0 + timedelta(minutes=2), handlers=())
+        self.all_day()
+        self.db.execute("DELETE FROM invocations WHERE invocation_id='late'")
+        self.db.commit()
+        sample = self.sample(25)
+        self.assertIn("pending_pruned_or_reused", sample["invalid"])
+        report = D.report(self.runtime, self.config, T0 + timedelta(hours=25))
+        self.assertFalse(report["gates"]["complete_interval_coverage"])
+        self.assertFalse(report["ac6_ready"])
+        with self.assertRaisesRegex(D.Refusal, "window_invalid_new_window_required"):
+            self.sample(26)
+
+    def test_post_end_continuity_and_late_insert_still_checked(self):
+        self.all_day()
+        self.add("outside", T0 + timedelta(hours=25), handlers=())
+        checkpoint = self.sample(26)
+        self.assertEqual(checkpoint["rows"], [])
+        self.assertNotIn("pending", checkpoint)
+        self.assertEqual(checkpoint["anchor_id"], D.identity("outside"))
+        self.assertIsNone(self.sample(27))
+        self.add("backdated", T0 + timedelta(hours=2), handlers=["claude-notify"],
+                 status="skipped", reason="handler_binary_missing")
+        self.sample(28)
+        report = D.report(self.runtime, self.config, T0 + timedelta(hours=28))
+        self.assertEqual(report["missing_binary"], 1)
+        self.assertFalse(report["ac6_ready"])
+        self.add("lost", T0 + timedelta(hours=29), handlers=())
+        self.add("retained", T0 + timedelta(hours=29, minutes=1), handlers=())
+        self.db.execute("DELETE FROM invocations WHERE invocation_id='lost'")
+        self.db.commit()
+        self.assertIn("retention_gap", self.sample(30)["invalid"])
+
+    def test_post_end_overlap_terminal_mutation_retains_reason_hash(self):
+        self.add("terminal", T0 + timedelta(hours=23, minutes=55), handlers=["claude-notify"], reason="private-reason-one")
+        self.all_day()
+        before = {p: p.read_bytes() for p in (self.runtime / "samples").glob("*.json")}
+        self.db.execute("UPDATE executions SET reason='private-reason-two' WHERE invocation_id='terminal'")
+        self.db.commit()
+        changed = self.sample(25)
+        self.assertEqual(len(changed["rows"]), 1)
+        self.assertEqual(changed["rows"][0]["reason"], "unknown")
+        self.assertEqual(changed["rows"][0]["reason_digest"], D.digest("private-reason-two"))
+        state = D.view(self.config, D.load_samples(self.runtime, self.config))
+        self.assertIn("terminal_receipt_changed", state["invalid"])
+        self.assertTrue(all(p.read_bytes() == data for p, data in before.items()))
+        self.assertFalse(D.report(self.runtime, self.config, T0 + timedelta(hours=25))["ac6_ready"])
+
+    def test_terminal_mutation_compares_canonical_bytes_not_python_equality(self):
+        self.add("terminal", T0 + timedelta(minutes=55), handlers=["claude-notify"])
+        first = self.sample()
+        second = copy.deepcopy(first)
+        second.update(lo=first["hi"], hi=first["hi"])
+        second["rows"][0]["wrapper_exit"] = False
+        self.assertEqual(first["rows"][0], second["rows"][0])  # Python's 0 == False
+        state = D.view(self.config, [first, second])
+        self.assertIn("terminal_receipt_changed", state["invalid"])
+
+    def test_sample_byte_budget_refuses_before_write_and_exact_cap_remains_readable(self):
+        self.sample()
+        self.sample(2)
+        next_path = self.runtime / "samples/000002.json"
+        proposed = next_path.read_bytes()
+        next_path.unlink()  # scratch fixture only: replay the identical proposed append
+        first = self.runtime / "samples/000001.json"
+        original = first.read_bytes()
+        size = len(original) + len(proposed)
+        with patch.object(D, "MAX_LEDGER_BYTES", size - 1):
+            with self.assertRaisesRegex(D.Refusal, "ledger_budget"):
+                self.sample(2)
+            self.assertFalse(next_path.exists())
+            self.assertEqual(first.read_bytes(), original)
+            self.assertEqual(len(D.load_samples(self.runtime, self.config)), 1)
+            self.assertFalse(D.report(self.runtime, self.config, T0 + timedelta(hours=2))["ac6_ready"])
+        with patch.object(D, "MAX_LEDGER_BYTES", size):
+            self.sample(2)
+            self.assertEqual(next_path.read_bytes(), proposed)
+            self.assertEqual(len(D.load_samples(self.runtime, self.config)), 2)
+            with self.assertRaisesRegex(D.Refusal, "ledger_budget"):
+                self.sample(3)
+            self.assertEqual(len(D.load_samples(self.runtime, self.config)), 2)
+
+    def test_sample_file_limit_and_generic_collection_prewrite_guard(self):
+        self.sample()
+        with patch.object(D, "MAX_FILES", 1):
+            with self.assertRaisesRegex(D.Refusal, "ledger_budget"):
+                self.sample(2)
+            self.assertEqual(len(D.load_samples(self.runtime, self.config)), 1)
+        # Other immutable evidence collections must not exceed byte/count caps either.
+        for name in ("attempts", "provenance", "waybills", "witnesses"):
+            folder = self.runtime / name
+            D.immutable(folder / "one.json", {})
+            before = (folder / "one.json").read_bytes()
+            with patch.object(D, "MAX_LEDGER_BYTES", len(before) + len(D.canonical({}))):
+                with self.assertRaisesRegex(D.Refusal, "ledger_budget"):
+                    D.immutable(folder / "two.json", {})  # newline is budgeted too
+            with patch.object(D, "MAX_FILES", 1):
+                with self.assertRaisesRegex(D.Refusal, "ledger_budget"):
+                    D.immutable(folder / "two.json", {})
+            self.assertFalse((folder / "two.json").exists())
+            self.assertEqual((folder / "one.json").read_bytes(), before)
+
+    def test_actual_entrypoint_post_end_noop_preserves_all_six_gates_and_binding(self):
+        harness = self.cli_harness()
+        self.cli_ready(harness)
+        before = {p: p.read_bytes() for p in self.runtime.rglob("*.json")}
+        result = self.cli(harness, "run", "--no-release")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(len(report["gates"]), 6)
+        self.assertTrue(all(report["gates"].values()))
+        self.assertTrue(report["ac6_ready"])
+        self.assertEqual(before, {p: p.read_bytes() for p in self.runtime.rglob("*.json")})
+        self.assertTrue(all(json.loads(line)[4] == "show" for line in harness[4].read_text().splitlines()))
+        self.assertFalse((self.runtime / "release-intent.json").exists())
+
     def test_pending_pruned_invalidates_not_quiet_pass(self):
         self.add("late", T0 + timedelta(minutes=1), status="started", invocation_status="received")
         self.sample()
@@ -602,6 +775,33 @@ class DeskTest(unittest.TestCase):
         # interpreter so the production version guard is exercised, not bypassed.
         return D.subprocess.run([sys.executable, "-I", "-B", str(check), "--runtime", str(self.runtime), *args],
                                 cwd=root, env=dict(env, **extra), capture_output=True, timeout=30)
+
+    def test_candidate_manifest_selects_distinct_fully_ignored_runtime(self):
+        import tomllib
+        manifest = tomllib.loads((D.ROOT / ".candybars/bb37-hook-observation.candybar.toml").read_text())
+        argv = manifest["candybar"]["runner"]["argv"]
+        selected = argv[argv.index("--runtime") + 1]
+        self.assertEqual(selected, ".candybars/bb37-hook-observation/runtime-20261206")
+        self.assertNotEqual(D.ROOT / selected, D.RUNTIME)
+        for leaf in ("config.json", "samples/000001.json", "waybills/private.json"):
+            probe = D.subprocess.run(["git", "check-ignore", "-v", "--no-index", "--", selected + "/" + leaf],
+                                     cwd=D.ROOT, capture_output=True, timeout=5)
+            self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+            self.assertIn(b"/runtime-20261206/", probe.stdout)
+
+    def test_actual_entrypoint_source_pin_refuses_old_runtime_without_changes(self):
+        harness = self.cli_harness()
+        config_path = self.runtime / "config.json"
+        historic = json.loads(config_path.read_bytes())
+        historic["desk_code"] = "old-reviewed-code-hash"
+        config_path.write_text(json.dumps(historic))  # scratch historical-code fixture
+        before = config_path.read_bytes()
+        result = self.cli(harness, "run", "--no-release")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["error"], "desk_version_changed")
+        self.assertEqual(config_path.read_bytes(), before)
+        self.assertFalse(harness[4].exists())
+        self.assertFalse((self.runtime / "samples").exists())
 
     def test_actual_entrypoint_interpreter_pin_refuses_mismatch_before_work(self):
         harness = self.cli_harness()

@@ -291,3 +291,95 @@ whole-status guard consequently reported status/file-set drift. A focused
 byte comparison confirmed **all original 16 WIP paths unchanged**, with that one
 new unrelated path added. It was not read into source, edited, ignored, staged,
 or removed. All activation publication remains scoped to the BB-37 desk.
+
+## Observer recovery candidate — 2026-12-06, not live
+
+### Present diagnosis (not inferred historical stdout)
+
+With the exact registered Python 3.14.9 / SQLite 3.53.1 interpreter, `check.py
+report` returned `{"ac6_ready": false, "error": "ledger_budget", "release": "none"}`
+and exit 1. Read-only inventory counted **376 samples / 134,271,777 bytes**,
+54,049 bytes over the unchanged **134,217,728-byte** limit. Of those samples,
+234 had identical `lo` and `hi`; the final three each repeated 421 safe rows
+and 1,434 pending invocations at an already-complete watermark. The last retained
+sample was `000376.json`, sampled **2026-12-02T05:10:02.802Z**. It retained no
+invalidation but still had unresolved work. Current read-only PK lookups for all
+1,434 pending identities returned no rows, so terminal coverage cannot now be
+reconstructed from the live journal. No release intent or release receipt exists.
+
+Candybar readback at the diagnostic snapshot showed one enabled ten-minute UTC
+job, 997 invocations / 624 failures, exact existing runner/workdir, and recent
+scheduled exit 1 with no stderr tail. It did **not** retain stdout, so the current
+reproduced error is not assigned retroactively to any specific historical fire.
+The old 2026-11-29/30 window remains private and unchanged, not a passing AC6.
+
+### Source candidate and invariant boundaries
+
+- Isolated branch `fix/bb37-observer-recovery` from exact origin/main
+  `a2cc166731084bf12f259f723e96da667fdeda0b`; shared main/unrelated dirt untouched.
+- Canonical safe-row digests suppress unchanged overlap copies. Unknown-reason
+  hashes stay part of identity; changed terminal receipts remain retained and
+  permanently invalidate the reconstructed view. Canonical rather than Python
+  equality also distinguishes JSON `false` from `0`.
+- Pending-set replacement is retained only when changed. Omission inherits the
+  previous set; every original unresolved invocation still receives an exact PK
+  identity revisit even when no target was previously selected. Real late
+  terminal selection clears pending; pruning/reuse invalidates rather than
+  silently certifying a quiet pass.
+- Post-end range/overlap, source-pin, pending and PK continuity checks remain.
+  A genuinely unchanged settled pass does not append; new anchors still create
+  small continuity checkpoints. Late in-window rows and terminal mutations are
+  retained. All six existing readiness gates, native provenance, Waybill
+  freshness/three-handler joins and guarded single-label release are unchanged.
+- Every immutable write checks projected per-collection file count and exact
+  encoded bytes including newline **before O_EXCL creation**. Limits remain
+  1,200 files / 128 MiB and 16 MiB per file. A refused append cannot push an
+  initially readable ledger over its limit. External Waybill capture keeps its
+  existing two-file/32-MiB conservative reservation. No compaction, cap increase,
+  data deletion, old config/binding change or automatic reset is implemented.
+- Manifest candidate adds explicit `--runtime
+  .candybars/bb37-hook-observation/runtime-20261206`; the whole directory is ignored
+  by desk-local `.gitignore`. Default historical `runtime/` is unchanged. No such
+  new live runtime has been initialized or bound, and no definition was synced.
+  Changed source deliberately refuses old config via `desk_version_changed`.
+
+### Verification performed
+
+- Exact pinned interpreter: **47 tests passed in 18.065s** (final source).
+- System `/usr/bin/python3`: **47 tests passed in 17.850s** (final source).
+- AST comparison against the base confirms only `collection_budget`, `immutable`,
+  `load_samples`, `sample_once` and `view` changed; readiness/provenance/Waybill/
+  hold-release/run/main implementations are unchanged.
+- Candidate `check.py` SHA-256:
+  `3da2bf99e5d7b3039696856fb898732b3ef0f17b34e3de9bd7ed14f7ad482daa`.
+- Existing suite includes real private subprocess entrypoints for natural-origin
+  refusal, joined/fresh Waybill validation, supported one-label release,
+  contention, changed hold/actor/state, postwrite human change and lost-response
+  readback. No live provider or native traffic was used.
+- Twelve additional tests cover unchanged post-end byte preservation (including
+  at exact budget capacity), overlap/pending deltas, a real SQLite pending-to-
+  terminal transition with newly selected handler, pruned pending after end,
+  post-end late insert/continuity gap, unknown-reason terminal mutation,
+  canonical equality, byte/file append boundary refusal, unchanged all-six CLI
+  readiness/no-release binding, distinct ignored runtime, and old-code refusal.
+- Private negative control loaded the original observer directly from base Git
+  objects beside the new tests: **all five selected regressions failed as
+  expected** (post-end append, repeated overlap/pending, canonical mutation,
+  projected byte cap, projected file cap). No repository rollback was used.
+- `git diff --check` passed; `git check-ignore -v --no-index` resolves new config
+  and nested Waybill probes to desk-local `/runtime-20261206/`.
+
+### Parent handoff — independent review still required
+
+This is an unactivated local source candidate, not delivered sustained observation
+or acceptance. Parent reviews the exact candidate commit before ordinary landing;
+worker does not push/merge. Before landing changes the live script, parent must
+coordinate the existing single clock and retain the old runner locally for
+historical readback. Do not edit old pins/evidence to read them with new code.
+After review/landing and safe current source/service pins, parent may establish a
+new **non-backdated** exact 24h window in the ignored explicit runtime and bind its
+own exact hold, then reconcile/read back/resume the same Candybar. Natural traffic
+for all five, zero missing-binary, complete terminal coverage and fresh joined
+Waybill remain mandatory. Stuck receipt repair belongs to BB-38, not a weakened
+observer gate. No init, bind, schedule/board write, service restart, notification,
+generated production traffic, push or merge occurred in this candidate task.

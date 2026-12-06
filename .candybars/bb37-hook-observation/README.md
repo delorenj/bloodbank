@@ -1,4 +1,23 @@
-# BB-37 hook observation desk — active, AC6 still pending
+# BB-37 hook observation desk — recovery candidate, not live
+
+**Current candidate (2026-12-06):** delta retention and pre-write budget checks
+are local source only, awaiting independent parent review and ordinary landing.
+The manifest explicitly selects ignored `runtime-20261206/`, not the historical
+`runtime/`. No new window, hold binding, registration update, board write or
+restart has been performed. The existing enabled job still uses the old runtime;
+source `enabled = false` does not pause that job. Parent must coordinate pause,
+preserve the old runner locally, land reviewed source and deliberately initialize
+a distinct window before reconciling/resuming the single Candybar definition.
+
+The exact pinned interpreter's read-only report reproduced `ledger_budget`.
+Historical samples total 134,271,777 bytes, beyond the unchanged 134,217,728-byte
+limit. There are 376 samples, 234 with zero watermark advance; the last one still
+lists 1,434 unresolved invocations, all absent on current read-only PK lookup.
+The old window is not recoverable as a complete acceptance proof. Do not prune,
+repin or reset it; historical scheduled stdout was not retained, so individual
+past exit causes remain unknown. See the latest `AUDIT.md` section.
+
+## Historical activation (2026-11-29)
 
 Retain complete-window evidence for **all five named hook handlers**, rather than
 another one-off missing-binary counter (`belsky-doctrine`). Bloodbank owns receipts;
@@ -113,6 +132,24 @@ unproven. The successful actual manual invocation measured 2.662 CPU seconds,
   predecessor/config and private permissions. No sample overwrite/prune. Local
   tampering is not cryptographically authenticated; this protects accidental
   rewrite/reordering, not a malicious owner with filesystem access.
+* Candidate delta retention compares canonical safe-row digests, including each
+  unknown reason's digest. Unchanged overlap rows are not copied. A changed
+  terminal row is retained and permanently invalidates coverage; pending work
+  with no selected target handler is still revisited. An omitted `pending` field
+  inherits the previous set; an explicit empty list clears it only after a real
+  terminal revisit (or alongside a permanent prune invalidation).
+* After end, indexed final-overlap, PK continuity, source pin and all pending
+  checks still execute. Only when watermark, anchor identity, pending set, safe
+  rows and invalidations are unchanged does sampling omit an append. New
+  out-of-window traffic advances a small continuity checkpoint; a real terminal
+  transition or late in-window insert is retained. Waybill acquisition/readiness
+  still runs, including freshness checks. This is not a promise of zero storage
+  growth forever: actual new evidence and captures remain bounded and may refuse.
+* Before **every immutable append**, count and exact canonical bytes plus newline
+  are checked against the unchanged 1,200-file / 128-MiB per-collection ceiling,
+  as well as the 16-MiB per-file limit. Refusal leaves existing evidence readable.
+  External Waybill capture retains its conservative two-file/32-MiB reservation.
+  No budget increase, sample compaction, historical migration or quiet-pass reset.
 
 Raw Waybills remain private 0600 in 0700 directories. A local malicious writer
 can forge either original native data or imported Waybill files; this is not
@@ -201,19 +238,24 @@ being a passing graph witness; the runner keeps acquiring missing provenance
 even when a graph witness already exists. Manual import applies identical gates:
 
 ```sh
-# All commands from the reviewed owning checkout; examples, not executed setup.
+# Parent-only activation recipe AFTER independent review + ordinary landing.
+# Not executed by this source worker. First preserve the historical runner and
+# pause only the existing job; verify the new directory is ignored and absent.
 DESK=.candybars/bb37-hook-observation/check.py
+RUNTIME=.candybars/bb37-hook-observation/runtime-20261206
 PY=/home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14
-"$PY" -I "$DESK" init --hold-actor NATIVE_PM_ACTOR_UUID
-"$PY" -I "$DESK" hold-comment
+git check-ignore -v --no-index -- "$RUNTIME/config.json"
+"$PY" -I "$DESK" --runtime "$RUNTIME" init --hold-actor NATIVE_PM_ACTOR_UUID
+"$PY" -I "$DESK" --runtime "$RUNTIME" hold-comment
 # PM later places EXACT returned text as latest comment, from EXACT actor, and
 # applies its evidence hold. Read back and bind that exact native comment ID:
-"$PY" -I "$DESK" bind-hold --comment-id PM_CREATED_NATIVE_COMMENT_ID
-# This worker did none of that live setup. No provenance assertion is needed.
-"$PY" -I "$DESK" run --no-release
-"$PY" -I "$DESK" capture
-"$PY" -I "$DESK" import-waybill /private/0600/capture.waybill.json
-"$PY" -I "$DESK" report
+"$PY" -I "$DESK" --runtime "$RUNTIME" bind-hold --comment-id PM_CREATED_NATIVE_COMMENT_ID
+# No provenance assertion is needed. Verify a bounded no-release pass before
+# authorized scoped definition reconciliation, readback and resume.
+"$PY" -I "$DESK" --runtime "$RUNTIME" run --no-release
+"$PY" -I "$DESK" --runtime "$RUNTIME" capture
+"$PY" -I "$DESK" --runtime "$RUNTIME" import-waybill /private/0600/capture.waybill.json
+"$PY" -I "$DESK" --runtime "$RUNTIME" report
 ```
 
 `--runtime` before subcommand selects a distinct private ignored runtime for a
@@ -227,7 +269,31 @@ comment must remain **latest**, created after window start, plus live
 In Progress/started, triaged+blocked, no human/needs-input/review/agentfailed,
 unassigned, unarchived/nonterminal. A newer unrelated comment/hold refuses.
 
-## Tests and live activation boundary
+## Candidate checks — no live activation
+
+```sh
+/usr/bin/python3 -I -B .candybars/bb37-hook-observation/test_check.py -q
+/home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14 -I -B .candybars/bb37-hook-observation/test_check.py -q
+```
+
+The candidate focused suite has **47 passing tests** under both interpreters.
+New SQLite/actual-CLI fixtures cover post-end no-op byte preservation even at
+budget capacity, unchanged overlap/pending deltas, late pending selection and
+terminal transition, permanent pruned-pending invalidation, late insert/gap
+checks, terminal reason-digest mutation, exact canonical equality, pre-write
+byte/file refusal and the distinct fully ignored manifest runtime. Existing
+native provenance, fresh three-graph Waybill and owned hold-release tests still
+pass without changing their gates. Five targeted regressions fail against the
+unmodified origin/main observer in a private scratch negative control.
+
+No live mutation, window initialization, hold binding, Candybar definition update,
+restart, notification or generated traffic was used for this candidate. Parent
+independent review is required before landing, and later activation must prove a
+new exact 24h window; these tests are not natural-traffic acceptance.
+
+## Historical interpreter tests and activation (2026-11-29)
+
+The following records apply to the earlier runner, not this recovery candidate.
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I .candybars/bb37-hook-observation/test_check.py -q
