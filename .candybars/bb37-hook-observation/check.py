@@ -102,10 +102,19 @@ def private_dir(path):
     path.chmod(0o700)
 
 
+def collection_budget(folder, *, add_files=0, add_bytes=0):
+    files = list(folder.glob("*.json"))
+    require(len(files) + add_files <= MAX_FILES and
+            sum(p.stat().st_size for p in files) + add_bytes <= MAX_LEDGER_BYTES, "ledger_budget")
+
+
 def immutable(path, value):
-    private_dir(path.parent)
     data = canonical(value) + b"\n"
     require(len(data) <= MAX_FILE_BYTES, "file_budget")
+    # Live callers hold desk_lock: reserve exact encoded bytes, newline included,
+    # before creating a file. A refused append must leave the ledger readable.
+    collection_budget(path.parent, add_files=1, add_bytes=len(data))
+    private_dir(path.parent)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as out:
         out.write(data)
@@ -301,9 +310,8 @@ def config_at(runtime):
 
 def load_samples(runtime, config):
     folder = runtime / "samples"
+    collection_budget(folder)
     files = sorted(folder.glob("*.json")) if folder.exists() else []
-    require(len(files) <= MAX_FILES and sum(f.stat().st_size for f in files) <= MAX_LEDGER_BYTES,
-            "ledger_budget")
     result, previous = [], digest(config)
     for number, path in enumerate(files, 1):
         require(path.name == f"{number:06d}.json", "sample_sequence_gap")
@@ -321,13 +329,16 @@ def view(config, samples):
     for sample in samples:
         require(sample["lo"] == value["watermark"], "coverage_discontinuity")
         require(sample["hi"] >= sample["lo"] and sample["hi"] <= config["end"], "invalid_interval")
-        value.update({k: sample[k] for k in ("anchor", "anchor_id", "pending")})
+        value.update({k: sample[k] for k in ("anchor", "anchor_id")})
+        # Delta samples omit an unchanged pending set; old full samples still load.
+        if "pending" in sample:
+            value["pending"] = sample["pending"]
         value["watermark"] = sample["hi"]
         value["invalid"].extend(sample["invalid"])
         for row in sample["rows"]:
             key = (row["invocation"], row["handler"])
             old = value["rows"].get(key)
-            if old and old["status"] in TERMINAL and row != old:
+            if old and old["status"] in TERMINAL and digest(row) != digest(old):
                 value["invalid"].append("terminal_receipt_changed")
             value["rows"][key] = row
     return value
@@ -418,19 +429,33 @@ def sample_once(runtime, config, *, at=None, source_pin=None):
                                     "WHERE invocation_id=?", (inv["invocation_id"],)).fetchall()
             for execution in executions:
                 if execution["handler_id"] in HANDLERS and received < stamp(config["end"]):
-                    safe.append(safe_row(inv, execution))
+                    row = safe_row(inv, execution)
+                    old = state["rows"].get((row["invocation"], row["handler"]))
+                    # Compare persistence bytes, not Python equality (0 == False).
+                    # Changed terminal rows MUST survive into view's invalidation.
+                    if old is None or digest(row) != digest(old):
+                        safe.append(row)
                 if execution["status"] not in TERMINAL and received < hi and inv["status"] in TERMINAL:
                     invalid.append("inconsistent_terminal_invocation")
         # Out-of-window future traffic need not be revisited after the whole window
         # is sampled. Pending in-window work is retained until its true terminal.
         if hi == stamp(config["end"]):
             pending = [p for p in pending if stamp(observed[p["rowid"]]["received_at"]) < hi]
+    pending = sorted(pending, key=lambda p: p["rowid"])
+    pending_changed = digest(pending) != digest(state["pending"])
+    # Still performed the indexed range/overlap, continuity and pending revisits.
+    # No append is needed merely to repeat the same settled observation.
+    if (hi == lo and high[0] == state["anchor"] and identity(high[1]) == state["anchor_id"]
+            and not safe and not invalid and not pending_changed):
+        return None
     sample = {"config": digest(config), "previous": digest(samples[-1]) if samples else digest(config),
               "lo": iso(lo), "hi": iso(hi), "sampled_at": iso(at), "source": current_pin,
-              "anchor": high[0], "anchor_id": identity(high[1]), "pending": sorted(pending, key=lambda p: p["rowid"]),
+              "anchor": high[0], "anchor_id": identity(high[1]),
               "rows": sorted(safe, key=lambda r: (r["rowid"], r["handler"])),
               "invalid": sorted(set(invalid)), "range_index": "invocation_recent",
               "provenance": "receipt_metadata_only_not_assumed_natural"}
+    if pending_changed:
+        sample["pending"] = pending
     immutable(runtime / "samples" / f"{len(samples)+1:06d}.json", sample)
     return sample
 

@@ -1,6 +1,6 @@
 [candybar]
 name = "bb37-hook-observation"
-description = "BB-37 bounded private receipt retention and AC6 evidence gates; not activated"
+description = "BB-37 bounded AC6 observer recovery candidate; new runtime not initialized"
 schedule = "*/10 * * * *"
 timezone = "UTC"
 enabled = false
@@ -9,5 +9,5 @@ noise = true
 
 [candybar.runner]
 kind = "exec"
-argv = ["/home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14", "-I", ".candybars/bb37-hook-observation/check.py", "run"]
+argv = ["/home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14", "-I", ".candybars/bb37-hook-observation/check.py", "--runtime", ".candybars/bb37-hook-observation/runtime-20261206", "run"]
 timeout_s = 180
