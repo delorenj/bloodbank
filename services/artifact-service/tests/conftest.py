@@ -216,7 +216,7 @@ class FakePolicy:
         self.refusal: Refusal | None = None
         self.calls = 0
 
-    def check(self, view, items):
+    def check(self, view, items, progress=None):
         self.log.append("policy")
         self.chaos.hit("policy")
         self.calls += 1

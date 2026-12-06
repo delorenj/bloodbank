@@ -71,5 +71,5 @@ class MemoryVerifier:
 class AllowAllPolicy:
     """Refuses nothing. Tests use it; the service runs ``policy.ContentPolicy`` (story 1.5)."""
 
-    def check(self, view: CommandView, items: "list[Material]") -> Refusal | None:
+    def check(self, view: CommandView, items: "list[Material]", progress=None) -> Refusal | None:
         return None

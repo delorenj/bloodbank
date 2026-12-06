@@ -10,7 +10,7 @@ The policy is a rule list every producer passes through: a rule is a callable
 ``(view, material) -> Refusal | None`` and ``ContentPolicy`` runs them in order. Story 2.3 adds
 the share ``internal_link`` lint by appending one rule to ``DEFAULT_RULES``: an outsider-facing
 artifact (host ``minio-share``) may not point back into private surfaces. The lint reads every text-like
-file (by extension or media type, any size), and it never runs for an internal artifact. Its hits are links, never the share
+file (by extension or media type, any size, in chunks that tick the delivery's progress), and it never runs for an internal artifact. Its hits are links, never the share
 token, so the refusal message is safe to carry in the reply.
 
 Credential-file and key-material messages carry the relative path only. ``internal_link`` messages carry the
@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import codecs
 import re
+from contextvars import ContextVar
 from pathlib import PurePosixPath
-from typing import Callable, Sequence
+from typing import Callable, Iterator, Sequence
 
 from .contract import CommandView
 from .pipeline import Material, Refusal
@@ -86,16 +87,61 @@ def _is_lintable(path: str, media_type: str) -> bool:
 _BOMS = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
          (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"), (codecs.BOM_UTF8, "utf-8-sig"))
 
+# The lint scans a big file in chunks and ticks ``progress`` between them: ``re`` holds the GIL for a whole
+# scan, so a heartbeat thread could not keep the command's ``ack_wait`` alive across a 1 GiB file (the fast
+# lane admits that much) and the command would redeliver mid-scan. The tick reaches the rule through this
+# variable so the ``(view, material)`` rule signature stays the same.
+_progress: ContextVar["Callable[[], None] | None"] = ContextVar("artifact_policy_progress", default=None)
+LINT_CHUNK_BYTES = 8 * 1024 * 1024  # about 0.6 s of regex at the measured 13 MB/s
+# No INTERNAL_LINK match holds a character outside [\w.:/-], so a window may be cut at such a character.
+_LAST_BREAK = re.compile(r"[^\w.:/-](?=[\w.:/-]*\Z)")
 
-def _texts(data: bytes) -> list[str]:
-    """Every reading of the bytes worth linting: UTF-8 with replacement always (latin-1 text still shows its
-    ASCII links, and a stray BOM in front of ASCII does not hide them), plus UTF-16/32 when a BOM says so."""
-    out = [data.decode("utf-8", errors="replace")]
+
+def _readings(data: bytes) -> list[str]:
+    """The codecs worth linting: UTF-8 with replacement always (latin-1 text still shows its ASCII links, and a
+    stray BOM in front of ASCII does not hide them), plus UTF-16/32 when a BOM says so."""
+    out = ["utf-8"]
     for bom, codec in _BOMS:
         if data.startswith(bom):
-            out.append(data.decode(codec, errors="replace"))
+            out.append(codec)
             break
     return out
+
+
+def _windows(data: bytes, codec: str, progress: "Callable[[], None] | None") -> Iterator[str]:
+    """Decode ``data`` in ``LINT_CHUNK_BYTES`` steps and yield text windows that split only at a character no
+    match can contain (the next window starts with it, so lookbehinds see the same context), so the union of the
+    windows' matches is exactly the matches in the whole text. A run with no break grows the window."""
+    decoder = codecs.getincrementaldecoder(codec)(errors="replace")
+    view = memoryview(data)
+    parts: list[str] = []
+    for start in range(0, max(len(data), 1), LINT_CHUNK_BYTES):
+        final = start + LINT_CHUNK_BYTES >= len(data)
+        text = decoder.decode(view[start:start + LINT_CHUNK_BYTES], final)
+        if final:
+            parts.append(text)
+            yield "".join(parts)
+            return
+        cut = _LAST_BREAK.search(text)
+        if cut is None:
+            parts.append(text)
+            continue
+        parts.append(text[:cut.start()])
+        window, parts = "".join(parts), [text[cut.start():]]
+        yield window
+        if progress is not None:
+            progress()
+
+
+def _link_hits(data: bytes, allow: Sequence[str], progress: "Callable[[], None] | None") -> set[str]:
+    hits: set[str] = set()
+    for codec in _readings(data):
+        for window in _windows(data, codec, progress):
+            for m in INTERNAL_LINK.finditer(window):
+                hit = m.group(0)
+                if not any(allowed.lower() in hit.lower() for allowed in allow):
+                    hits.add(hit)
+    return hits
 
 
 def internal_link(view: CommandView, item: Material) -> Refusal | None:
@@ -106,8 +152,7 @@ def internal_link(view: CommandView, item: Material) -> Refusal | None:
     path = item.file.path
     if not _is_lintable(path, item.file.media_type):
         return None
-    hits = {m.group(0) for text in _texts(item.data) for m in INTERNAL_LINK.finditer(text)
-            if not any(allowed.lower() in m.group(0).lower() for allowed in view.allow_link)}
+    hits = _link_hits(item.data, view.allow_link, _progress.get())
     if not hits:
         return None
     listed = "; ".join(sorted(f"{path}: {hit}" for hit in hits)[:MAX_HITS])
@@ -127,10 +172,17 @@ class ContentPolicy:
     def __init__(self, rules: Sequence[Rule] = DEFAULT_RULES) -> None:
         self.rules = tuple(rules)
 
-    def check(self, view: CommandView, items: "list[Material]") -> Refusal | None:
-        for item in items:
-            for rule in self.rules:
-                refusal = rule(view, item)
-                if refusal is not None:
-                    return refusal
-        return None
+    def check(
+        self, view: CommandView, items: "list[Material]", progress: "Callable[[], None] | None" = None
+    ) -> Refusal | None:
+        """``progress`` is ticked between the chunks of a long scan (it must not raise)."""
+        token = _progress.set(progress)
+        try:
+            for item in items:
+                for rule in self.rules:
+                    refusal = rule(view, item)
+                    if refusal is not None:
+                        return refusal
+            return None
+        finally:
+            _progress.reset(token)

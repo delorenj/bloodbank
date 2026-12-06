@@ -379,3 +379,73 @@ def test_multi_label_internal_hosts_and_the_s3_port_are_refused(link, hit):
 def test_the_public_hosts_still_pass_with_the_wider_host_pattern():
     page = "https://s3.delo.sh/share/t/n/i.html https://v.delo.sh/t/n s3.delo.sh https://delo.sh"
     assert check_share({"index.html": page}) is None
+
+
+# ---------------------------------------------------------------- chunked lint (REP: a 1 GiB share outlives ack_wait)
+
+def _whole_text_hits(data: bytes) -> set[str]:
+    """The reference: the regex over each whole decoded reading, as the lint did before it was chunked."""
+    out: set[str] = set()
+    for codec in policy._readings(data):
+        for m in policy.INTERNAL_LINK.finditer(data.decode(codec, errors="replace")):
+            out.add(m.group(0))
+    return out
+
+
+def _chunked_hits(data: bytes, chunk: int, monkeypatch) -> set[str]:
+    monkeypatch.setattr(policy, "LINT_CHUNK_BYTES", chunk)
+    return policy._link_hits(data, (), None)
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 3, 5, 7, 16, 64, 1000])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-32", "utf-8-sig"])
+def test_chunked_lint_finds_exactly_what_the_whole_text_does(chunk, encoding, monkeypatch):
+    text = (
+        "café see grafana.delo.sh and s3.delo.sh/share/ok then s3.delo.sh/projects/x; "
+        "10.0.0.5, 192.168.1.15x, 110.1.2.3 op://DeLoSecrets/x/y éé localhost:8080 "
+        "a.b.c.delo.sh/x host.burro-salmon.ts.net 127.0.0.1\n"
+    ) * 6 + "tail.ts.net"
+    data = text.encode(encoding)
+    if encoding == "utf-16":
+        data = codecs_bom16() + text.encode("utf-16-le")
+    assert _chunked_hits(data, chunk, monkeypatch) == _whole_text_hits(data)
+
+
+def codecs_bom16() -> bytes:
+    import codecs
+
+    return codecs.BOM_UTF16_LE
+
+
+def test_chunked_lint_has_no_false_hit_for_a_share_link_split_across_a_chunk(monkeypatch):
+    data = b"x s3.delo.sh/share/ok y"
+    for chunk in range(1, len(data) + 1):
+        assert _chunked_hits(data, chunk, monkeypatch) == set(), chunk
+
+
+def test_chunked_lint_finds_a_link_at_the_end_of_a_run_longer_than_a_chunk(monkeypatch):
+    data = b"a." * 5000 + b"delo.sh"  # one unbroken token, far past the chunk size
+    assert _chunked_hits(data, 64, monkeypatch) == _whole_text_hits(data) != set()
+
+
+def test_chunked_lint_keeps_the_lookbehind_context_across_a_cut(monkeypatch):
+    data = b"aa 10.0.0.1 b110.0.0.1 x-192.168.0.1"
+    for chunk in range(1, len(data) + 1):
+        assert _chunked_hits(data, chunk, monkeypatch) == _whole_text_hits(data), chunk
+
+
+def test_a_long_scan_ticks_progress_between_chunks(monkeypatch):
+    monkeypatch.setattr(policy, "LINT_CHUNK_BYTES", 1_000_000)
+    view, items = items_for(make_command(files={"index.html": "x"}, share=True))
+    ticks = []
+    data = b"row,value, 1234\n" * 400_000  # 6.4 MB
+    assert ContentPolicy().check(view, [Material(items[0].file, data)], progress=lambda: ticks.append(1)) is None
+    assert len(ticks) >= 5
+    ticks.clear()
+    assert ContentPolicy().check(view, [Material(items[0].file, data)]) is None  # progress is optional
+
+
+def test_progress_does_not_leak_into_a_later_check_without_one(monkeypatch):
+    view, items = items_for(make_command(files={"index.html": "x"}, share=True))
+    ContentPolicy().check(view, items, progress=lambda: None)
+    assert policy._progress.get() is None

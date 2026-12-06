@@ -159,7 +159,11 @@ class Bus(Protocol):
 class Policy(Protocol):
     """Content policy (AD-14). Returns a ``Refusal`` to reject the command, or None."""
 
-    def check(self, view: CommandView, items: "list[Material]") -> Refusal | None: ...
+    def check(
+        self, view: CommandView, items: "list[Material]", progress: Callable[[], None] | None = None
+    ) -> Refusal | None:
+        """``progress`` keeps the delivery alive across a long scan (``re`` holds the GIL, so no heartbeat can)."""
+        ...
 
 
 class Hubs(Protocol):
@@ -583,7 +587,7 @@ class Pipeline:
                 return self._commit_and_answer(delivery, view, reply, final=True, now=now)
 
             items = self._materialize(delivery, view)
-            refusal = ports.policy.check(view, items)
+            refusal = ports.policy.check(view, items, progress=_safe_tick(delivery))
             if refusal is not None:
                 raise refusal
             delivery.progress()
@@ -1003,7 +1007,7 @@ class Pipeline:
             raise _Failed("insufficient_disk", DISK_MESSAGE)
         ws.prepare()
         items = self._materialize_video(delivery, view, ws)
-        refusal = ports.policy.check(view, items)
+        refusal = ports.policy.check(view, items, progress=_safe_tick(delivery))
         if refusal is not None:
             raise refusal
         delivery.progress()

@@ -326,7 +326,7 @@ def test_refusal_message_with_a_path_falls_back_to_generic(r):
 
 def test_refusal_raised_by_a_port_is_rejected_too(r):
     class Raising:
-        def check(self, view, items):
+        def check(self, view, items, progress=None):
             raise Refusal("internal_link", "links to an internal host")
 
     r.pipeline.ports.policy = Raising()
@@ -699,6 +699,27 @@ def test_progress_acks_at_each_step_and_per_object(r):
     one, five = calls(1), calls(5)  # 2 files vs 6 files: 4 more objects
     # materialize, write and verify each ack once per object
     assert five - one >= 3 * 4
+
+
+def test_the_policy_gets_a_progress_tick_that_acks_the_delivery(r):
+    """A long share lint ticks between chunks (``re`` holds the GIL, so a heartbeat thread cannot)."""
+
+    class Ticking:
+        def __init__(self, ticks):
+            self.ticks = ticks
+
+        def check(self, view, items, progress=None):
+            for _ in range(self.ticks):
+                progress()
+            return None
+
+    counts = {}
+    for ticks in (0, 3):
+        r.pipeline.ports.policy = Ticking(ticks)
+        outcome, delivery = r.deliver(make_command(name=f"tick-{ticks}"))
+        assert outcome.state == "published"
+        counts[ticks] = delivery.progress_calls
+    assert counts[3] - counts[0] == 3
 
 
 def test_every_reply_and_fact_validates_across_states(r):
