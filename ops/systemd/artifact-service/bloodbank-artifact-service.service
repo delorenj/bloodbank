@@ -47,7 +47,8 @@
 # Rollback: there is no client flag since story 5.5 (the legacy path was deleted). Restore the pre-lock credentials from
 #   _bmad-output/implementation-artifacts/spec-5-5-before/ROLLBACK.md, `git revert` the story's commits, then
 #   systemctl --user disable --now bloodbank-artifact-service
-# and leave BLOODBANK_COMMANDS.max_age alone (it was never raised: AD-9, story 1.3).
+# and leave BLOODBANK_COMMANDS.max_age alone (it is 7d since DW-57: every consumer carries its own staleness bound, and
+# this unit's durable is exempt because replay is idempotent, docs/command-staleness.md; lowering it gains nothing).
 #
 # Optional fake storage (no MinIO, own sqlite) for a bus-only probe: add a drop-in before starting.
 #   mkdir -p ~/.config/systemd/user/bloodbank-artifact-service.service.d

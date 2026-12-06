@@ -256,7 +256,7 @@ stream keeps unacknowledged messages, so deleting a durable loses nothing.
 Two distinct failures:
 
 1. **Gateway down.** Both lanes are down. Nothing to design: the command waits in
-   the stream (workqueue retention, `max_age` 1 day) and the watcher already logs
+   the stream (workqueue retention, `max_age` 7 days since DW-57; each lane refuses a command older than its own 24 h bound) and the watcher already logs
    `gateway_not_pulling`.
 2. **Only the interactive durable is down** (adapter bug in that lane, lane
    disabled in config, durable deleted). The `invoke` subject is still captured
@@ -596,7 +596,7 @@ restart.
   55 ms after the emit and completed in 7 s, reply `lane ok`. A real voice memo
   (`memo:trace` e2b0b883) dispatched on `invoke` and the agent started 0.02 s later.
 - Unrelated finding: `BLOODBANK_COMMANDS` holds 41 old messages on `bloodbank.cmd.audio.task.start`
-  that no consumer pulls (workqueue retention, `max_age` 1 d). They are not lane traffic.
+  that no consumer pulls (workqueue retention, `max_age` 1 d when this was measured; 7 d since DW-57). They are not lane traffic.
 - The watcher's `gateway_liveness(lane)` defaults to `batch` (old callers keep their meaning)
   rather than returning both lanes with no argument; `gateway_lanes()` returns both from one
   monitor read.

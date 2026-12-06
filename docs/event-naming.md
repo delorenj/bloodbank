@@ -288,7 +288,7 @@ CloudEvents `type`:
 
 ```json
 { "kind": "event"   }   // immutable, fan-out, retained 7d
-{ "kind": "command" }   // single-consumer, workqueue, retained 1d
+{ "kind": "command" }   // single-consumer, workqueue, retained 7d (each consumer bounds its own staleness: docs/command-staleness.md)
 { "kind": "reply"   }   // short-lived correlation; not source of truth
 ```
 

@@ -62,6 +62,12 @@ class LoopVerifyList(unittest.TestCase):
         for command in VERIFY:
             self.assertNotRegex(command, r"/home/\w+/\.local/share/mise/installs", command)
 
+    def test_the_hermes_gateway_suite_runs_in_the_loop_and_has_a_task(self):
+        # DW-57: the command staleness guards live in services/hermes-gateway; the gate said nothing about them.
+        self.assertTrue(any("services/hermes-gateway" in c and "pytest tests" in c for c in VERIFY), VERIFY)
+        self.assertIn("services/hermes-gateway", task_run("test:hermes-gateway"))
+        self.assertIn("pytest tests", task_run("test:hermes-gateway"))
+
     def test_the_broker_suite_and_gate_wiring_guard_run_in_the_loop(self):
         joined = "\n".join(VERIFY)
         self.assertIn("test_broker.py", joined)
@@ -87,6 +93,16 @@ class Ci(unittest.TestCase):
         self.assertGreaterEqual(tuple(int(p) for p in match.group(1).split(".")), (3, 12))
         self.assertIn("timeout-minutes: 15", body)
         self.assertIn("pytest tests", body)
+
+    def test_ci_runs_the_hermes_gateway_suite_on_python_312(self):
+        body = ci_job("hermes-gateway-tests")
+        self.assertIn("services/hermes-gateway", body)
+        self.assertIn("pytest tests", body)
+        self.assertIn("ubuntu-latest", body)  # public repo: hosted runners are free
+        match = re.search(r'python-version:\s*"?([0-9.]+)"?', body)
+        self.assertIsNotNone(match)
+        # pyproject requires >=3.11,<3.14
+        self.assertTrue((3, 11) <= tuple(int(p) for p in match.group(1).split(".")) < (3, 14))
 
     def test_ci_runs_the_ops_gate_suites_on_push(self):
         # DW-19 / DW-47: a suite that runs only in a bmad-loop [verify] or by hand guards nothing on a push.

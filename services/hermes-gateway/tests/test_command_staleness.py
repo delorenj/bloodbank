@@ -18,6 +18,7 @@ import pytest
 
 from bloodbank_hermes_gateway.adapter import (
     COMMAND_EXPIRED_MESSAGE,
+    COMMAND_EXPIRED_STARTED_MESSAGE,
     COMMAND_EXPIRED_REASON,
     DEFAULT_COMMAND_MAX_AGE_SECONDS,
     BloodbankAdapter,
@@ -190,7 +191,8 @@ async def test_a_started_row_redelivered_past_the_bound_is_closed_not_rerun(
     failed, turn = row.terminal_events
     assert (failed["type"], turn["type"]) == (FAILED, TURN_COMPLETED)
     assert failed["data"]["error_code"] == COMMAND_EXPIRED_REASON
-    assert failed["data"]["error_message"] == COMMAND_EXPIRED_MESSAGE
+    assert failed["data"]["error_message"] == COMMAND_EXPIRED_STARTED_MESSAGE
+    assert "no Hermes turn ran" not in failed["data"]["error_message"]
     assert tuple(adapter._js.events[-2:]) == row.terminal_events
     for event in row.terminal_events:
         validate(event, repo_root)

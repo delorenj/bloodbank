@@ -112,6 +112,13 @@ class Staleness(unittest.TestCase):
         self.assertEqual(got["max_age_drift"], {"streams_json": "7d", "live_s": 86400})
         self.assertEqual(got["unexplained"], 1)
 
+    def test_an_unbounded_live_stream_is_drift_not_silence(self) -> None:
+        # NATS reports max_age 0 (or nothing) for an unlimited stream.
+        for live in (0, 0.0, None):
+            got = csr.staleness_audit([consumer("a", None)], self.DECLARED, "7d", live)
+            self.assertEqual(got["max_age_drift"], {"streams_json": "7d", "live_s": 0}, live)
+            self.assertEqual(got["unexplained"], 1)
+
     def test_duration_units(self) -> None:
         self.assertEqual([csr.duration_seconds(x) for x in ("90s", "5m", "2h", "1d", "7d")], [90, 300, 7200, 86400, 604800])
 

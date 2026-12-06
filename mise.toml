@@ -229,6 +229,10 @@ run = "mise run hooks:check && python3 -m unittest discover -s services/agent-ho
 description = "Every ops/live unittest (artifact-parity, live-gate, writer-inventory, caller-compat, bb41 retirement): one discover, so a new test_*.py is collected with no edit (~35 s)"
 run = "python3 -m unittest discover -s ops/live -p 'test_*.py'"
 
+[tasks."test:hermes-gateway"]
+description = "hermes-gateway adapter suite: command staleness guard (DW-57), execution journal, lanes (~50 s). uv resolves the service's pinned deps on Python 3.12; run by the loop [verify] list and the hermes-gateway-tests CI job"
+run = "cd services/hermes-gateway && uv run --python 3.12 --extra test pytest tests -q -p no:cacheprovider"
+
 [tasks."test:sidecar-broker"]
 description = "Real-broker suite of the artifact sidecar command path (needs docker: starts a nats:2.11-alpine container, ~65 s). Not in hosted CI by design"
 run = "cd services/artifact-sidecar && python3 -m pytest test_broker.py -q -p no:cacheprovider"

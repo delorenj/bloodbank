@@ -112,8 +112,11 @@ def staleness_audit(consumers: list[dict], declared: dict, file_max_age: str | N
                                           and d["bound_s"] > 0) or (d.get("bound_s") is None and d.get("exempt"))))
     )
     drift = None
-    if file_max_age is not None and live_max_age_s is not None and duration_seconds(file_max_age) != int(live_max_age_s):
-        drift = {"streams_json": file_max_age, "live_s": int(live_max_age_s)}
+    # NATS reports an unbounded stream as max_age 0 (or omits it): that is a live value
+    # of 0, never "unknown", so a stream recreated without a bound still drifts.
+    live_s = int(live_max_age_s or 0)
+    if file_max_age is not None and duration_seconds(file_max_age) != live_s:
+        drift = {"streams_json": file_max_age, "live_s": live_s}
     return {
         "declared": len(declared),
         "undeclared": undeclared,
@@ -214,7 +217,7 @@ async def report(url: str) -> dict:
         found = audit(seqs, consumers)
         declared, file_max_age = load_declared()
         live_age_ns = info["config"].get("max_age")
-        stale = staleness_audit(consumers, declared, file_max_age, live_age_ns / 1e9 if live_age_ns else None)
+        stale = staleness_audit(consumers, declared, file_max_age, (live_age_ns or 0) / 1e9)
         for row in found["orphans"] + found["stranded"]:
             row["oldest_age_s"] = by_subject[row["subject"]].doc(now)["oldest_age_s"]
         return {

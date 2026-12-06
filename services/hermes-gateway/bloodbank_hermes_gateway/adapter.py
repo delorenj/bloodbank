@@ -93,6 +93,13 @@ COMMAND_EXPIRED_MESSAGE = (
     "Command expired before dispatch: its envelope time is older than the lane's "
     "staleness bound, so no Hermes turn ran"
 )
+# A row that had already started when it was found expired: a turn began once and
+# may have partly run, so the fact must not claim none did. It is closed, not rerun.
+COMMAND_EXPIRED_STARTED_MESSAGE = (
+    "Command expired before it could be redelivered: its envelope time is older than "
+    "the lane's staleness bound; a Hermes turn had already started and may have partly "
+    "run, and it was not run again"
+)
 # Failed-fact reasons when Hermes did not run a command as asked (see refusals.py):
 # refused = no turn ran (closed only once no delivery is left, or when a retry
 # cannot help); turn_error = a turn ran and Hermes ended it with an error notice.
@@ -2018,7 +2025,7 @@ class BloodbankAdapter(BasePlatformAdapter):
                 return persisted
             events = feedback_recovery_events(
                 persisted, code="rejected_pre_start" if before_start else persisted.rejection_reason,
-                message=self._rejection_message(persisted.rejection_reason),
+                message=self._rejection_message(persisted.rejection_reason, started=not before_start),
                 occurred_at=persisted.rejected_at, pre_start=before_start,
                 reason=persisted.rejection_reason if before_start else None,
             )
@@ -2182,11 +2189,11 @@ class BloodbankAdapter(BasePlatformAdapter):
         await self._publish_many(events)
 
     @staticmethod
-    def _rejection_message(reason: str | None) -> str:
+    def _rejection_message(reason: str | None, *, started: bool = False) -> str:
         if reason == ROUTE_REJECTION_REASON:
             return ROUTE_REJECTION_MESSAGE
         if reason == COMMAND_EXPIRED_REASON:
-            return COMMAND_EXPIRED_MESSAGE
+            return COMMAND_EXPIRED_STARTED_MESSAGE if started else COMMAND_EXPIRED_MESSAGE
         return "Hermes final-answer capture capability is unavailable"
 
     async def _publish_pre_start_closure(
@@ -2252,7 +2259,7 @@ class BloodbankAdapter(BasePlatformAdapter):
                 invocation,
                 outcome="failure",
                 failure_code=persisted.rejection_reason or reason,
-                failure_message=self._rejection_message(persisted.rejection_reason),
+                failure_message=self._rejection_message(persisted.rejection_reason, started=True),
                 occurred_at=persisted.rejected_at,
             )
             persisted = await asyncio.to_thread(
