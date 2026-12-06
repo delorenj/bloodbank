@@ -80,6 +80,19 @@ logger = logging.getLogger(__name__)
 SLOT_WAIT_LOG_SECONDS = 60.0
 ROUTE_REJECTION_REASON = "route_policy_invalid_before_dispatch"
 ROUTE_REJECTION_MESSAGE = "Hermes route became ineligible before dispatch"
+# Command staleness (AD-9, DW-57; docs/command-staleness.md): a lane that starts a
+# turn refuses a command whose envelope ``time`` is older than its bound, so the
+# BLOODBANK_COMMANDS max_age (the stream's outage window) never decides how old a
+# command an agent may act on. The refusal is recorded and published like a route
+# refusal (rejection_reason / error_code ``command_expired``), never a silent drop.
+# 24 h is the window these lanes always had (the stream's former 1d max_age).
+DEFAULT_COMMAND_MAX_AGE_SECONDS = 86_400.0
+COMMAND_MAX_AGE_LIMITS = (60.0, 30 * 86_400.0)
+COMMAND_EXPIRED_REASON = "command_expired"
+COMMAND_EXPIRED_MESSAGE = (
+    "Command expired before dispatch: its envelope time is older than the lane's "
+    "staleness bound, so no Hermes turn ran"
+)
 # Failed-fact reasons when Hermes did not run a command as asked (see refusals.py):
 # refused = no turn ran (closed only once no delivery is left, or when a retry
 # cannot help); turn_error = a turn ran and Hermes ended it with an error notice.
@@ -143,6 +156,43 @@ class TurnNotRun(Exception):
 
 class _CancelledBeforeDispatch(Exception):
     """An operator cancel reached a command before its turn was handed to Hermes."""
+
+
+class CommandExpired(RouteInvalid):
+    """The command is older than its lane's staleness bound (AD-9, DW-57).
+
+    Handled exactly like a route that became ineligible before dispatch: the
+    journal row is rejected with ``reason`` (``command_expired``), its queued (and
+    any started) fact is closed by an ``invocation.failed``, and the message is
+    terminally acknowledged. No turn runs, nothing is dropped silently."""
+
+    reason = COMMAND_EXPIRED_REASON
+
+
+def command_age_seconds(envelope: dict[str, Any], now: float | None = None) -> float:
+    """Seconds since the envelope's ``time`` (negative when it is in the future).
+
+    ``time`` is validated as RFC 3339 by ``decode_command`` before this runs."""
+
+    text = str(envelope["time"])
+    stamp = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return (time.time() if now is None else now) - stamp.timestamp()
+
+
+def _command_max_age(
+    raw: dict[str, Any], *, prefix: str = "bloodbank.extra"
+) -> float:
+    """``command_max_age_seconds`` for a lane that starts turns (no off switch)."""
+
+    return _bounded_float(
+        raw,
+        "command_max_age_seconds",
+        DEFAULT_COMMAND_MAX_AGE_SECONDS,
+        *COMMAND_MAX_AGE_LIMITS,
+        prefix=prefix,
+    )
 
 
 # Journal states in which an invocation is finished (or its refusal is final).
@@ -318,6 +368,11 @@ class LaneRuntime:
     # caller was told it runs on, and a NAK re-run would repeat all of that work
     # and every side-effecting tool call from the top.
     detached_shutdown_interrupt: str = "fail"
+    # Staleness bound (AD-9): a command whose envelope time is older than this many
+    # seconds is closed as command_expired instead of dispatched. None = exempt: the
+    # lane starts no work (cancel only stops what still runs, which is what the
+    # operator asked for at any age; nothing left to stop is answered as such).
+    command_max_age: float | None = DEFAULT_COMMAND_MAX_AGE_SECONDS
     subscription: Any = None
     task: asyncio.Task[None] | None = None
     inflight: set[asyncio.Task[None]] = field(default_factory=set)
@@ -480,6 +535,7 @@ class BloodbankAdapter(BasePlatformAdapter):
             shutdown_interrupt=_choice(
                 extra, "shutdown_interrupt", "fail", SHUTDOWN_INTERRUPT_MODES
             ),
+            command_max_age=_command_max_age(extra),
         )
         self._lanes: list[LaneRuntime] = [self._batch]
         if self._batch.queued_capacity:
@@ -558,6 +614,8 @@ class BloodbankAdapter(BasePlatformAdapter):
         self._paused_lanes: dict[str, tuple[str, float, float]] = {}
         # Cancel command_ids being handled right now (a concurrent redelivery waits).
         self._cancel_inflight: set[str] = set()
+        # Wall clock the staleness bound is judged against (tests pin it).
+        self._wall_clock = time.time
 
     @staticmethod
     def _interactive_lane(raw: Any) -> LaneRuntime | None:
@@ -627,6 +685,7 @@ class BloodbankAdapter(BasePlatformAdapter):
                 SHUTDOWN_INTERRUPT_MODES,
                 prefix=prefix,
             ),
+            command_max_age=_command_max_age(raw, prefix=prefix),
         )
 
     @staticmethod
@@ -656,6 +715,7 @@ class BloodbankAdapter(BasePlatformAdapter):
             nak_delay=_bounded_float(raw, "nak_delay_seconds", 3.0, 0.0, 300.0, prefix=prefix),
             turn_timeout=_turn_timeout(raw, DEFAULT_INTERACTIVE_TURN_TIMEOUT_SECONDS, prefix=prefix),
             shutdown_interrupt="fail",
+            command_max_age=_command_max_age(raw, prefix=prefix),
         )
 
     @staticmethod
@@ -688,6 +748,9 @@ class BloodbankAdapter(BasePlatformAdapter):
             ack_wait=ack_wait,
             ack_progress=ack_progress,
             nak_delay=_bounded_float(raw, "nak_delay_seconds", 1.0, 0.0, 300.0, prefix=prefix),
+            # Exempt from the staleness bound: a cancel starts nothing, and a stale
+            # one is answered truthfully (already_terminal / unknown_invocation).
+            command_max_age=None,
         )
 
     @property
@@ -986,6 +1049,28 @@ class BloodbankAdapter(BasePlatformAdapter):
                 f"gateway_{reason}",
                 f"Hermes gateway is {_NOT_ACCEPTING_TEXT[reason]}; not dispatched",
             )
+
+    def _refuse_if_expired(self, envelope: dict[str, Any], lane: LaneRuntime) -> None:
+        """Raise CommandExpired when ``envelope`` is older than the lane's bound (AD-9)."""
+
+        bound = lane.command_max_age
+        if bound is None:
+            return
+        age = command_age_seconds(envelope, self._wall_clock())
+        if age <= bound:
+            return
+        logger.warning(
+            "Bloodbank command expired lane=%s command_id=%s age=%.0fs bound=%.0fs; "
+            "closing it as %s, no turn runs",
+            lane.name,
+            envelope.get("command_id"),
+            age,
+            bound,
+            COMMAND_EXPIRED_REASON,
+        )
+        raise CommandExpired(
+            f"command is {age:.0f}s old; the {lane.name} lane's staleness bound is {bound:.0f}s"
+        )
 
     def _pause_lane(self, lane: LaneRuntime, reason: str) -> None:
         now = time.monotonic()
@@ -1439,6 +1524,10 @@ class BloodbankAdapter(BasePlatformAdapter):
 
             assert record is not None
             invocation = record.invocation
+            # AD-9 staleness bound, judged before the command waits for a lock or
+            # a slot (and again at admission, below): a pending or started row
+            # older than the lane's bound is closed as command_expired.
+            self._refuse_if_expired(envelope, lane)
 
             lock_key = f"{invocation.profile}:{invocation.thread_id}"
             lock = self._conversation_locks.setdefault(lock_key, asyncio.Lock())
@@ -1456,6 +1545,8 @@ class BloodbankAdapter(BasePlatformAdapter):
                     # it waited for a same-thread predecessor): publish nothing and
                     # keep the journal row dispatchable, so the next process runs it.
                     self._refuse_if_not_accepting()
+                    # It may have waited long for a same-thread predecessor or a slot.
+                    self._refuse_if_expired(envelope, lane)
                     await self._assert_dispatch_route(invocation)
                     if persisted.state in {"pending", "started"}:
                         # For invocation lanes a 'started' row can be retried
@@ -2092,11 +2183,11 @@ class BloodbankAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _rejection_message(reason: str | None) -> str:
-        return (
-            ROUTE_REJECTION_MESSAGE
-            if reason == ROUTE_REJECTION_REASON
-            else "Hermes final-answer capture capability is unavailable"
-        )
+        if reason == ROUTE_REJECTION_REASON:
+            return ROUTE_REJECTION_MESSAGE
+        if reason == COMMAND_EXPIRED_REASON:
+            return COMMAND_EXPIRED_MESSAGE
+        return "Hermes final-answer capture capability is unavailable"
 
     async def _publish_pre_start_closure(
         self, invocation: Invocation, persisted: ExecutionRecord

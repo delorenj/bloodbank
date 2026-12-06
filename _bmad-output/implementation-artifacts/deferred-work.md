@@ -469,8 +469,10 @@ status: resolved
 
 ### DW-57: No staleness guard in the hermes-gateway durables, so BLOODBANK_COMMANDS.max_age cannot rise to 7d (AD-9).
 origin: spec-1-3-bus-runtime-and-retention.md deferred item 1 (re-filed by hand from DW-6)
-location: 33god-platform/aperture/groups/g3/hermes/vendor/hermes-gateway/bloodbank_hermes_gateway/adapter.py (_handle_broker_message, ~line 975)
+location: services/hermes-gateway/bloodbank_hermes_gateway/adapter.py (_refuse_if_expired; the recorded aperture vendor path was stale, the plugin is symlinked from this repo)
 source_spec: `spec-1-3-bus-runtime-and-retention.md`
 severity: low
-reason: The AD-9 audit (compose/nats/README.md) marks bloodbank-hermes-gateway, -feedback and -interactive unsafe at 7d: each runs (or answers) a full agent turn with no check on the envelope `time`; the adapter's only refusal is the stale-durable semantics check (~line 681). Skipping a command whose envelope time is older than 24 h would make all three safe. max_age stays 1d live (streams.json) and the client spool carries artifacts past one day, so this only matters if the owner wants 7d. Belongs to the hermes-gateway owner; a raise also needs a clean `ops/live/command-stream-report.py --strict` run (DW-7) and a re-judged candybar-steward reaper guard.
-status: open (deferred to the hermes-gateway owner)
+resolution: One guard per consumer, each with its own bound and an `expired` answer in its own vocabulary (contract: docs/command-staleness.md, twin: streams.json retention_audit.staleness). Hermes (this repo): batch, interactive and feedback lanes refuse a command older than 24 h (`command_max_age_seconds`, per lane) with invocation.failed rejected_pre_start / command_expired, at fetch and again at admission; cancel exempt. Candybar 31c9c5d: executor 24 h for every trigger (`skipped reason=expired`), steward 24 h of its own, reaper no longer follows stream max_age. Infra f4b96c1: zellij-sentinel answers multiplexer.resumed noop `expired`. Pilot: harvest.start 24 h (`audio.harvest.failed` expired), publish exempt. Exempt with reasons: cancel, milkshake-mercury-hook, artifact-service (idempotent, producer-intent ordered), harvest.publish. milkshake-farm-invoice was already guarded (900 s). command-stream-report.py --strict now fails on an undeclared durable, a malformed declaration or max_age drift.
+evidence: see the DW-57 live proof block below (stream info, strict report, expired-command proof), filled on landing.
+left open: a command with a missing or unparseable envelope time is judged by action cost per consumer (refused by the sentinel and hermes lanes via their schema/time checks, run by pilot publish); no per-message TTL (needs NATS 2.11+).
+status: resolved 2026-12-06

@@ -26,6 +26,11 @@ from core.review_feedback import build_command, evidence_state, feedback_digest
 from core.validate import ContractViolation, EnvelopeInvalid, validate_envelope
 
 
+def _now_utc():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def frozen():
     row = {
         "submissionId": str(uuid.uuid4()),
@@ -36,7 +41,9 @@ def frozen():
                          "author": "reviewer@example.com", "kind": "text",
                          "anchor": {"quote": "scene"}, "comment": "Spacing is off",
                          "updatedAt": "2026-11-27T12:00:00Z"}],
-        "correlationId": str(uuid.uuid4()), "createdAt": "2026-11-27T12:00:00Z",
+        # Fresh: the feedback lane refuses a submission older than its staleness
+        # bound (AD-9, 24 h); envelope.time is the frozen createdAt.
+        "correlationId": str(uuid.uuid4()), "createdAt": _now_utc(),
     }
     row["digest"] = feedback_digest(row)
     return row

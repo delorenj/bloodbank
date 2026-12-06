@@ -5,6 +5,7 @@ import sys
 import types
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
@@ -308,7 +309,9 @@ def valid_command():
         "source": "urn:33god:service:test-pm",
         "type": "bloodbank.agent.invocation.start",
         "subject": "agents/bloodbank-pm/invocations/start",
-        "time": "2026-07-31T12:00:00Z",
+        # Fresh: every turn-starting lane refuses a command older than its
+        # staleness bound (AD-9, 24 h by default).
+        "time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "datacontenttype": "application/json",
         "dataschema": "apicurio://holyfields/bloodbank.agent.invocation.start/versions/1",
         "correlationid": correlation_id,

@@ -12,39 +12,46 @@ component name; everything else flows from the Bloodbank naming contract.
 | Stream                | Subjects                                              | Retention   | Storage | Max age | Discard |
 |-----------------------|-------------------------------------------------------|-------------|---------|---------|---------|
 | `BLOODBANK_EVENTS`    | `bloodbank.evt.>`                                     | `limits`    | `file`  | `7d`    | `old`   |
-| `BLOODBANK_COMMANDS`  | `bloodbank.cmd.>`, `bloodbank.rpy.>`                  | `workqueue` | `file`  | `1d`    | `old`   |
+| `BLOODBANK_COMMANDS`  | `bloodbank.cmd.>`, `bloodbank.rpy.>`                  | `workqueue` | `file`  | `7d`    | `old`   |
 
 - **Events** (`limits` retention) are durable CloudEvents facts. They are
   replayable, aged out after 7 days, and consumed by projections and
   downstream services.
 - **Commands** (`workqueue` retention) are operational requests and their
-  replies. They are handled once and aged out after 1 day. They are
+  replies. They are handled once and aged out after 7 days (the outage window; each consumer
+  judges how old a command it will act on, see below). They are
   **not** replayable as source-of-truth history.
 
-### `BLOODBANK_COMMANDS` retention audit (AD-9, artifact-service story 1.3)
+### `BLOODBANK_COMMANDS` retention audit (AD-9, artifact-service story 1.3, resolved by DW-57)
 
-The artifact-service spine wants `max_age` 7d so a command survives a long outage, but a
-longer window lets every durable on the stream act on a command up to 7 days old. The ten
-durables were audited read-only on 2026-12-04 (code evidence per row is in
-`_bmad-output/implementation-artifacts/spec-1-3-bus-runtime-and-retention.md`):
+`max_age` is the **outage window**: how long a command waits for a consumer that is down. It is not
+the age limit for acting on one. A longer window lets every durable act on an older command, so each
+durable declares its own staleness bound and answers `expired` past it instead of acting or dropping
+it silently. The contract, the per-consumer bound table and the reply shape are in
+[`docs/command-staleness.md`](../../docs/command-staleness.md); the machine-readable twin is
+`BLOODBANK_COMMANDS.retention_audit.staleness` in `streams.json`.
 
-| Durable | Verdict |
-|---------|---------|
-| `bloodbank-hermes-gateway` | **unsafe**: runs a full agent turn, no staleness guard |
-| `bloodbank-hermes-gateway-cancel` | safe (the target is already terminal) |
-| `bloodbank-hermes-gateway-feedback` | **unsafe (soft)**: the answer arrives a week late |
-| `bloodbank-hermes-gateway-interactive` | **unsafe**: nobody is waiting, the turn is wasted |
-| `candybar-executor-invoke` | guarded (scheduled backlog age check; manual invokes are a small gap) |
-| `candybar-steward` | safe at 1d only: its reaper guard is derived from the stream `max_age`, so it follows whatever `max_age` is and must be re-judged if `max_age` is raised (e.g. to 7d) |
-| `milkshake-farm-invoice` | guarded (`require_apply_age`, 900 s) |
-| `milkshake-mercury-hook` | safe (idempotent, "covered" check) |
-| `pilot-harvest-worker` | safe (lateness only delays) |
-| `zellij-sentinel` | guarded (`STALE_COMMAND_S`, 10 min) |
+The eleven live durables, as audited 2026-12-04 and guarded 2026-12-06:
 
-**Outcome: `max_age` stays `1d`, in this file and live.** Three rows are unsafe. The fix is a
-staleness guard in the hermes-gateway (skip a command whose envelope `time` is older than 24 h),
-which belongs to that service, not here (deferred: DW-57). Until it lands the client spool alone carries
-artifacts across an outage; nothing else changes.
+| Durable | Bound (2026-12-06) |
+|---------|--------------------|
+| `bloodbank-hermes-gateway` | 24 h guard (was unsafe), `invocation.failed` `command_expired` |
+| `bloodbank-hermes-gateway-cancel` | exempt (starts nothing; the target is already terminal) |
+| `bloodbank-hermes-gateway-feedback` | 24 h guard (was unsafe, soft) |
+| `bloodbank-hermes-gateway-interactive` | 24 h guard (was unsafe) |
+| `candybar-executor-invoke` | 24 h for every trigger (manual invokes were a gap); scheduled backlog stays 2 min |
+| `candybar-steward` | 24 h of its own (`COMMAND_MAX_AGE_S`), no longer derived from `max_age` |
+| `milkshake-farm-invoice` | 900 s for an `apply` (`require_apply_age`) |
+| `milkshake-mercury-hook` | exempt (idempotent, "covered" check) |
+| `pilot-harvest-worker` | `harvest.start` 24 h; `harvest.publish` exempt (files what a person accepted) |
+| `zellij-sentinel` | 10 min (`STALE_COMMAND_S`), now answers `multiplexer.resumed` `expired` |
+| `bloodbank-artifact-service` | exempt: idempotent, ordered by producer intent (AD-10, AD-12), see the contract doc |
+
+**Outcome: `max_age` is `7d`, in this file and live (raised 2026-12-06, after every guard above was
+running).** `ops/live/command-stream-report.py --strict` now also fails on a live durable that has no
+`staleness` entry in `streams.json` (`undeclared`), an entry with neither a bound nor an exemption
+(`malformed`), and a `max_age` that differs between this file and the live stream
+(`max_age_drift`), so a new consumer cannot ship without declaring its bound.
 
 **Orphan and stranded subjects (DW-7).** The durable table above only judges messages some durable
 will read. `ops/live/command-stream-report.py --strict` also audits the messages nobody will read:
@@ -57,13 +64,13 @@ they were delete-proof probes that later proof runs re-sent under new command id
 deleted from the stream by sequence on 2026-12-06). Replies (`bloodbank.rpy.>`) are unacked by design and are not audited. Reviewed
 orphans live in the script's `ORPHAN_BY_DESIGN` (today only `bloodbank.cmd.audio.task.start`:
 wax's traceability mirror, whose `bloodbank.evt.audio.task.requested` twin is the record); any
-other orphan or any stranded message makes `--strict` exit 1. Raising `max_age` toward 7d needs a
+other orphan or any stranded message makes `--strict` exit 1. The raise to 7d needed a
 clean `--strict` run first, or a week of orphans would wait for the first durable bound to them
 with deliver policy `all`.
 
 Reply cost, measured live (2026-12-04, `ops/live/command-stream-report.py`): a `published`
 reply is about 1.4 KiB of payload. Replies share this workqueue stream and nothing acks them, so
-they stay until `max_age`. At 1d that is negligible; at 7d it would be roughly 1 MiB per 700
+they stay until `max_age`. At 1d that was negligible; at 7d it is roughly 1 MiB per 700
 artifacts. The `artifact_service_stream_bytes` gauge tracks the stream size.
 
 The `bloodbank-artifact-service` durable (filter `bloodbank.cmd.project.artifact.create`, pull,

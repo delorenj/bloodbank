@@ -83,5 +83,50 @@ class Audit(unittest.TestCase):
         self.assertEqual(got, {"orphans": [], "stranded": [], "unexplained": 0})
 
 
+class Staleness(unittest.TestCase):
+    """DW-57 / AD-9: every live durable declares a staleness bound or an exemption."""
+
+    DECLARED = {
+        "a": {"bound_s": 86400, "on_expiry": "x"},
+        "b": {"bound_s": None, "exempt": "idempotent"},
+    }
+
+    def test_clean(self) -> None:
+        got = csr.staleness_audit([consumer("a", None), consumer("b", None)], self.DECLARED, "7d", 7 * 86400.0)
+        self.assertEqual((got["undeclared"], got["malformed"], got["max_age_drift"], got["unexplained"]), ([], [], None, 0))
+
+    def test_a_new_durable_is_undeclared_and_loud(self) -> None:
+        got = csr.staleness_audit([consumer("a", None), consumer("new-worker", None)], self.DECLARED, "7d", 7 * 86400.0)
+        self.assertEqual(got["undeclared"], ["new-worker"])
+        self.assertEqual(got["declared_absent"], ["b"])  # informational only
+        self.assertEqual(got["unexplained"], 1)
+
+    def test_an_entry_with_neither_a_bound_nor_a_reason_is_malformed(self) -> None:
+        declared = {**self.DECLARED, "c": {"bound_s": None}, "d": {"bound_s": 0}, "e": {"bound_s": True}, "f": "nope"}
+        got = csr.staleness_audit([], declared, None, None)
+        self.assertEqual(got["malformed"], ["c", "d", "e", "f"])
+        self.assertEqual(got["unexplained"], 4)
+
+    def test_max_age_drift_between_file_and_live_is_loud(self) -> None:
+        got = csr.staleness_audit([consumer("a", None)], self.DECLARED, "7d", 86400.0)
+        self.assertEqual(got["max_age_drift"], {"streams_json": "7d", "live_s": 86400})
+        self.assertEqual(got["unexplained"], 1)
+
+    def test_duration_units(self) -> None:
+        self.assertEqual([csr.duration_seconds(x) for x in ("90s", "5m", "2h", "1d", "7d")], [90, 300, 7200, 86400, 604800])
+
+    def test_the_committed_streams_json_declares_a_bound_for_every_known_durable(self) -> None:
+        declared, max_age = csr.load_declared()
+        self.assertEqual(max_age, "7d")
+        known = {
+            "bloodbank-hermes-gateway", "bloodbank-hermes-gateway-cancel", "bloodbank-hermes-gateway-feedback",
+            "bloodbank-hermes-gateway-interactive", "candybar-executor-invoke", "candybar-steward",
+            "milkshake-farm-invoice", "milkshake-mercury-hook", "pilot-harvest-worker", "zellij-sentinel",
+            "bloodbank-artifact-service",
+        }
+        got = csr.staleness_audit([consumer(n, None) for n in sorted(known)], declared, max_age, 7 * 86400.0)
+        self.assertEqual((got["undeclared"], got["malformed"], got["declared_absent"]), ([], [], []))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,13 @@ and will only age out. Replies (``bloodbank.rpy.>``) are unacked by design and n
 ``ORPHAN_BY_DESIGN`` lists orphan subjects with a reviewed reason; they stay listed but quiet.
 ``--strict`` exits 1 when anything else is orphaned or stranded.
 
+The ``staleness`` section (DW-57, AD-9) checks every live durable against the declarations in
+``compose/nats/streams.json`` (``BLOODBANK_COMMANDS.retention_audit.staleness``, contract in
+``docs/command-staleness.md``): a consumer that acts on a command must declare a ``bound_s`` or an
+``exempt`` reason before it ships. ``undeclared`` (a live durable with no entry), ``malformed`` (an
+entry with neither) and ``max_age_drift`` (streams.json and the live stream disagree) all make
+``--strict`` exit 1; ``declared_absent`` (an entry whose durable does not exist) is informational.
+
 Needs nats-py (the mise python has it).
 
   python3 ops/live/command-stream-report.py [--out report.json] [--nats nats://127.0.0.1:4222] [--strict]
@@ -26,6 +33,7 @@ import base64
 import json
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 STREAM = "BLOODBANK_COMMANDS"
 CONFIG_KEYS = ("subjects", "retention", "max_age", "max_msgs", "max_bytes", "discard", "duplicate_window")
@@ -77,6 +85,43 @@ def audit(seqs: dict[str, list[int]], consumers: list[dict], allow: dict[str, st
                 stranded.append({"subject": subject, "consumer": c.get("name"), "messages": len(behind), "seqs": behind})
     unexplained = sum(1 for o in orphans if not o["by_design"]) + len(stranded)
     return {"orphans": orphans, "stranded": stranded, "unexplained": unexplained}
+
+
+STREAMS_JSON = Path(__file__).resolve().parents[2] / "compose" / "nats" / "streams.json"
+_DURATION = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+
+
+def duration_seconds(text: str) -> int:
+    """``"7d"`` -> 604800. Only the units streams.json uses."""
+    return int(text[:-1]) * _DURATION[text[-1]]
+
+
+def load_declared(path: Path = STREAMS_JSON) -> tuple[dict, str | None]:
+    """The staleness declarations and the file's BLOODBANK_COMMANDS max_age (as written)."""
+    stream = next(s for s in json.loads(path.read_text(encoding="utf-8"))["streams"] if s["name"] == STREAM)
+    return (stream.get("retention_audit") or {}).get("staleness") or {}, stream.get("max_age")
+
+
+def staleness_audit(consumers: list[dict], declared: dict, file_max_age: str | None, live_max_age_s: float | None) -> dict:
+    """Every live durable must declare a staleness bound or an exemption (AD-9, DW-57)."""
+    live = sorted(c.get("name") for c in consumers if c.get("name"))
+    undeclared = [n for n in live if n not in declared]
+    malformed = sorted(
+        n for n, d in declared.items()
+        if not (isinstance(d, dict) and ((isinstance(d.get("bound_s"), (int, float)) and not isinstance(d.get("bound_s"), bool)
+                                          and d["bound_s"] > 0) or (d.get("bound_s") is None and d.get("exempt"))))
+    )
+    drift = None
+    if file_max_age is not None and live_max_age_s is not None and duration_seconds(file_max_age) != int(live_max_age_s):
+        drift = {"streams_json": file_max_age, "live_s": int(live_max_age_s)}
+    return {
+        "declared": len(declared),
+        "undeclared": undeclared,
+        "malformed": malformed,
+        "declared_absent": sorted(n for n in declared if n not in live),
+        "max_age_drift": drift,
+        "unexplained": len(undeclared) + len(malformed) + (1 if drift else 0),
+    }
 
 
 def _parse(ts: str) -> datetime:
@@ -165,7 +210,11 @@ async def report(url: str) -> dict:
         total_bytes = sum(b.bytes for b in by_subject.values())
         rpy = kinds.get("rpy")
         state = info["state"]
-        found = audit(seqs, await _consumers(nc))
+        consumers = await _consumers(nc)
+        found = audit(seqs, consumers)
+        declared, file_max_age = load_declared()
+        live_age_ns = info["config"].get("max_age")
+        stale = staleness_audit(consumers, declared, file_max_age, live_age_ns / 1e9 if live_age_ns else None)
         for row in found["orphans"] + found["stranded"]:
             row["oldest_age_s"] = by_subject[row["subject"]].doc(now)["oldest_age_s"]
         return {
@@ -184,6 +233,7 @@ async def report(url: str) -> dict:
             "kinds": {k: b.doc(now) for k, b in sorted(kinds.items())},
             "subjects": {s: b.doc(now) for s, b in sorted(by_subject.items())},
             "audit": found,
+            "staleness": stale,
         }
     finally:
         await nc.close()
@@ -201,8 +251,12 @@ def main() -> int:
         with open(args.out, "w", encoding="utf-8") as handle:
             handle.write(text)
     sys.stdout.write(text)
-    if args.strict and doc["audit"]["unexplained"]:
-        print(f"command-stream-report: {doc['audit']['unexplained']} unexplained orphan/stranded subject(s)", file=sys.stderr)
+    bad = doc["audit"]["unexplained"] + doc["staleness"]["unexplained"]
+    if args.strict and bad:
+        print(f"command-stream-report: {doc['audit']['unexplained']} unexplained orphan/stranded subject(s), "
+              f"{doc['staleness']['unexplained']} staleness finding(s) "
+              f"(undeclared {doc['staleness']['undeclared']}, malformed {doc['staleness']['malformed']}, "
+              f"max_age drift {doc['staleness']['max_age_drift']})", file=sys.stderr)
         return 1
     return 0
 

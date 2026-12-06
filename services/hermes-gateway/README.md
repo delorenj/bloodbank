@@ -463,6 +463,30 @@ updates the durable in place (`add_consumer` with the lane's config; JetStream
 other mismatch is still refused. Switching detach off lowers it again the same
 way.
 
+## Command staleness (AD-9, DW-57)
+
+Every lane that starts a turn (batch, interactive, feedback) refuses a command
+whose envelope `time` is older than its staleness bound,
+`command_max_age_seconds` (default 86400 = 24 h, range 60 s to 30 d, no off
+switch; flat key for batch, `interactive.` / `feedback.` keys for the others).
+The check runs at fetch and again at admission (a command can wait a long time
+for a same-thread predecessor or a slot). An expired command is never
+dispatched and never dropped silently: it is closed exactly like a route that
+became ineligible before dispatch, with reason `command_expired`. A never-started
+row becomes `rejected_pre_start` and its queued fact is closed by
+`invocation.failed` (`error_code: rejected_pre_start`,
+`rejection_reason: command_expired`); a row an earlier process had started is
+closed with `error_code: command_expired` plus `conversation.turn.completed`.
+The message is terminally acked, and a redelivery replays the stored closure.
+The cancel lane is exempt: it starts nothing, and a cancel stops only what still
+runs (anything else is answered `already_terminal` / `unknown_invocation`).
+
+This is what lets `BLOODBANK_COMMANDS.max_age` be the outage window (7 d) rather
+than the age limit for agent turns. The contract every command consumer follows
+is `docs/command-staleness.md`; the per-durable bounds are declared in
+`compose/nats/streams.json` (`staleness`) and audited by
+`ops/live/command-stream-report.py --strict`.
+
 ## Sessions: one per batch turn
 
 A batch command (`bloodbank.agent.invocation.start`: Krebs dispatch, review and

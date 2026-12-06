@@ -72,7 +72,7 @@
       "retention": "workqueue",
       "storage": "file",
       "discard": "old",
-      "max_age": "1d",
+      "max_age": "7d",
       "max_msgs": -1,
       "max_bytes": -1,
       "num_replicas": 1,
@@ -90,12 +90,23 @@
         "Dead-letter handling is documented in README.md and will be implemented in V3-007, not here."
       ],
       "retention_audit": {
-        "decision": "max_age stays 1d (AD-9, artifact-service story 1.3, audited 2026-12-04)",
-        "reason": "Three of the 10 durables have no staleness guard and a week-old command is a worse failure than a resend: bloodbank-hermes-gateway (agent.invocation.start runs a full agent turn on stale context), bloodbank-hermes-gateway-feedback (the answer arrives a week late) and bloodbank-hermes-gateway-interactive (nobody is waiting; the turn is wasted). Raise to 7d only after those three skip an envelope `time` older than 24h; the client spool alone carries artifacts meanwhile.",
-        "safe_or_guarded": ["bloodbank-hermes-gateway-cancel", "candybar-executor-invoke", "candybar-steward", "milkshake-farm-invoice", "milkshake-mercury-hook", "pilot-harvest-worker", "zellij-sentinel"],
-        "guard_notes": {"candybar-steward": "Its reaper expires queued rows older than the stream max_age, so the guard is derived from max_age and follows it. Safe at 1d; it must be re-judged if max_age is ever raised (e.g. to 7d), because a 7d window would then let it run 7-day-old tasks."},
-        "needs_guard": ["bloodbank-hermes-gateway", "bloodbank-hermes-gateway-feedback", "bloodbank-hermes-gateway-interactive"],
-        "reply_cost": "A published reply is about 1.4 KiB of payload (measured live 2026-12-04); replies are never acked, so they stay until max_age: roughly 1 MiB per 700 artifacts held. Reproduce with ops/live/command-stream-report.py."
+        "decision": "max_age is 7d (AD-9, DW-57, 2026-12-06): the outage window, not the age limit for acting on a command",
+        "reason": "The 2026-12-04 audit kept max_age at 1d because three hermes-gateway durables had no staleness guard. DW-57 added one to every consumer that acts on a command (docs/command-staleness.md): each declares its own bound below and answers `expired` past it instead of acting. A raise also needs a clean `ops/live/command-stream-report.py --strict` run (no orphan, stranded or undeclared consumer).",
+        "contract": "docs/command-staleness.md",
+        "staleness": {
+          "bloodbank-hermes-gateway": {"bound_s": 86400, "on_expiry": "invocation.failed rejected_pre_start / rejection_reason command_expired, term", "config": "extra.command_max_age_seconds"},
+          "bloodbank-hermes-gateway-interactive": {"bound_s": 86400, "on_expiry": "invocation.failed rejected_pre_start / rejection_reason command_expired, term", "config": "extra.interactive.command_max_age_seconds"},
+          "bloodbank-hermes-gateway-feedback": {"bound_s": 86400, "on_expiry": "invocation.failed rejected_pre_start / rejection_reason command_expired, term", "config": "extra.feedback.command_max_age_seconds"},
+          "bloodbank-hermes-gateway-cancel": {"bound_s": null, "exempt": "starts no work: a cancel stops only what still runs, a stale one is answered already_terminal / unknown_invocation"},
+          "candybar-executor-invoke": {"bound_s": 86400, "on_expiry": "cron.candybar.skipped reason=expired, ack", "config": "candybar.executor.worker.COMMAND_MAX_AGE", "note": "scheduled backlog coalescing (BACKLOG_MAX_AGE 2 min) is unchanged"},
+          "candybar-steward": {"bound_s": 86400, "on_expiry": "steward task failed 'expired: ...', ack", "config": "candybar.steward.worker.COMMAND_MAX_AGE_S", "note": "no longer derived from the stream max_age; the reaper bound is capped at this"},
+          "milkshake-farm-invoice": {"bound_s": 900, "on_expiry": "FARM_COMMAND_STALE run result, term", "config": "milkshake.domain.farm_command.APPLY_MAX_AGE", "note": "an apply only; a plan changes nothing"},
+          "milkshake-mercury-hook": {"bound_s": null, "exempt": "idempotent transaction sync with a covered check: lateness only delays"},
+          "pilot-harvest-worker": {"bound_s": 86400, "on_expiry": "audio.harvest.failed reason 'expired: ...', ack", "config": "pilot.harvest.worker.START_MAX_AGE_MS", "note": "harvest.start only; harvest.publish is exempt (files what a person accepted, idempotent by journal)"},
+          "zellij-sentinel": {"bound_s": 600, "on_expiry": "multiplexer.resumed outcome noop, error 'expired: ...', ack", "config": "zellij-sentinel STALE_COMMAND_S"},
+          "bloodbank-artifact-service": {"bound_s": null, "exempt": "idempotent replay ordered by the producer's intent (ledger final row, watermark and stream sequence => superseded/duplicate); the client spool resends until a terminal reply, so a late command is the same bytes the client wants (docs/command-staleness.md)"}
+        },
+        "reply_cost": "A published reply is about 1.4 KiB of payload (measured live 2026-12-04); replies are never acked, so they stay until max_age: roughly 1 MiB per 700 artifacts held at 1d, seven times that at 7d. Reproduce with ops/live/command-stream-report.py."
       }
     }
   ],
