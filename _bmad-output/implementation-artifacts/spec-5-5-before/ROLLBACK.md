@@ -6,6 +6,16 @@ Saved on 2026-12-05 before the first change. No secret value is in this director
 
 Use this when a post-lock publish fails or a legitimate consumer gets AccessDenied. Record why in the story's Auto Run Result.
 
+**Order matters.** Run the steps in order, from this directory (`cd` here first: step 4 reads `cloudflare-shared-tokens.json`
+by relative path). Step 1 must come first: the current `delo` alias is `agent-general`, which has no admin rights, so step 2's
+`mc admin user svcacct ...` only works once step 1 has rebound `delo` to root. Steps 1-5 restore every writer; step 6 only
+restores the retired client code and can wait.
+
+**Rehearsed (DW-53).** `ops/live/artifact-rollback-rehearsal.sh` runs steps 1-6 as written against a throwaway MinIO container
+(never the live MinIO, R2 or `~/.mc`): it seeds the pre-lock policies, users and service accounts from this directory, applies the
+lock, runs the steps, asserts the restore and re-locks. Transcripts are in `ops/live/evidence/artifact-service-5-5/rollback-rehearsal-*.txt`.
+Re-run it after changing this file.
+
 ## 1. big-chungus: rebind the root aliases
 
 ```bash
@@ -86,10 +96,22 @@ docker compose up -d agent-pad-upload
 
 ## 6. Client and reader commits
 
-`git revert` the story's commits in each repo: skillex `all-skills` (and its pointer in `~/code/skillex`), holocene (and the
-33GOD pointer), 33GOD (waybill `audit_sources.py`), `~/docker` (policy, README, agent-pad), and this repo's `ops/live`
-changes. The retired legacy path (`ARTIFACTS_VIA_SERVICE=0`) comes back with the revert of the `all-skills` commit.
-Remove `ops/live/artifact-lock-cutover.json` with the revert.
+Steps 1-5 already restore every writer; this step brings the retired client write path back. A plain `git revert` of the story's
+commits no longer applies (later commits edited the same files: the rehearsal's first run conflicted in `artifact-service/SKILL.md`
+for the client and in five files here), so revert with `-X theirs` and expect only doc hunks to differ.
+
+```bash
+# skillex all-skills (the artifacts client): newest first. ARTIFACTS_VIA_SERVICE=0 and the root-alias publish path return.
+cd "${SKILLEX_ALL_SKILLS:-$HOME/code/skillex/all-skills}"
+git revert --no-commit -X theirs f5ce68d 26fddff
+(cd artifacts/scripts && python3 -m py_compile publish.py video.py bus.py)
+git commit -m "artifacts: roll back the story 5.5 lock (legacy storage-write path)"
+```
+
+Then bump the `~/code/skillex` pointer. This repo needs no code revert: the lock lives in the MinIO policy and the Cloudflare tokens,
+and `git revert eb18acf` conflicts (it also deletes this directory). Only remove the marker: `git rm ops/live/artifact-lock-cutover.json`.
+The reader-side commits (holocene and its 33GOD pointer, waybill `audit_sources.py`, `~/docker` policy README and agent-pad) are
+reverted per repo with plain `git revert`; they only widen what readers list and were not rehearsed (they touch no writer).
 
 ## 7. Verify the rollback
 

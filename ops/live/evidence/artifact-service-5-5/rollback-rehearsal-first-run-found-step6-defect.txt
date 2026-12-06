@@ -1,0 +1,57 @@
+== DW-53 rollback rehearsal 2026-12-06T01:52:33Z, throwaway MinIO only
+repo: /tmp/bb-dw-ops  before-state: /tmp/bb-dw-ops/_bmad-output/implementation-artifacts/spec-5-5-before
+container minio-rollback-rehearsal on http://127.0.0.1:33207
+seeded: 17 policies, 9 users, 5 service accounts
+PASS  pre-lock: big-chungus delo (root) puts into projects/
+PASS  pre-lock: Mac delo (M1PBXV) puts into projects/
+PASS  pre-lock: ship-board user present with policy ship-board-rw
+-- lock
+PASS  locked: big-chungus delo is refused a put into projects/
+PASS  locked: big-chungus delo is refused a put into share/
+PASS  locked: big-chungus delo is refused a put into artifact-private/
+PASS  locked: the disabled M1PBXV key on the Mac is refused
+extracted step 1: 7 lines
+extracted step 2: 6 lines
+extracted step 3: 2 lines
+extracted step 4: 11 lines
+extracted step 5: 7 lines
+PASS  step 1 (rebind the root aliases) runs
+PASS  step 1 restarts hot-master and comfyui-s3-mirror (stub saw it, no real restart)
+PASS  after step 1: delo is root again and can administer (admin info)
+PASS  step 2 (re-enable M1PBXV, rebind the Mac) runs
+PASS  step 3 (drop agent-general) runs
+PASS  step 4 (re-enable both Cloudflare tokens) runs
+PASS  step 5 (agent-pad compose and s3.env) runs
+PASS  restored: big-chungus delo puts into projects/
+PASS  restored: big-chungus delodrive puts into projects/
+PASS  restored: big-chungus deloroot puts into share/
+PASS  restored: the Mac's delo (M1PBXV, rebound over ssh) puts into projects/
+PASS  restored: M1PBXV is enabled
+PASS  step 3 removed the agent-general user
+PASS  the Mac's alias holds the M1PBXV key again
+PASS  ROLLBACK step 7: a throwaway projects/ key is removed again
+PASS  step 4: both Cloudflare PUT bodies are valid, active, named for the two saved tokens
+PASS  step 5: compose.yml equals the saved agent-pad-compose.yml.before
+PASS  step 5: s3.env holds the root pair, mode 600
+PASS  step 5 brings agent-pad-upload up (stub saw it)
+    docker stub: docker restart hot-master comfyui-s3-mirror
+    docker stub: docker compose up -d agent-pad-upload
+-- ROLLBACK.md step 6: git revert --no-commit eb18acf in a scratch worktree
+    revert conflicts in: _bmad-output/implementation-artifacts/deferred-work.md _bmad-output/implementation-artifacts/spec-5-5-before/ROLLBACK.md _bmad-output/implementation-artifacts/sprint-status.yaml ops/live/artifact-lock-proof.py ops/live/artifact-parity.py 
+    Auto-merging _bmad-output/implementation-artifacts/deferred-work.md
+    CONFLICT (content): Merge conflict in _bmad-output/implementation-artifacts/deferred-work.md
+    CONFLICT (modify/delete): _bmad-output/implementation-artifacts/spec-5-5-before/ROLLBACK.md deleted in parent of eb18acf (story 5-5-lock-writes-retire-legacy: implemented and reviewed via bmad-loop) and modified in HEAD.  Version HEAD of _bmad-output/implementation-artifacts/spec-5-5-before/ROLLBACK.md left in tree.
+    Auto-merging _bmad-output/implementation-artifacts/sprint-status.yaml
+    CONFLICT (content): Merge conflict in _bmad-output/implementation-artifacts/sprint-status.yaml
+    CONFLICT (modify/delete): ops/live/artifact-lock-proof.py deleted in parent of eb18acf (story 5-5-lock-writes-retire-legacy: implemented and reviewed via bmad-loop) and modified in HEAD.  Version HEAD of ops/live/artifact-lock-proof.py left in tree.
+    Auto-merging ops/live/artifact-parity.py
+    CONFLICT (content): Merge conflict in ops/live/artifact-parity.py
+FAIL  step 6: git revert of eb18acf does not apply cleanly onto HEAD (conflicts: _bmad-output/implementation-artifacts/deferred-work.md _bmad-output/implementation-artifacts/spec-5-5-before/ROLLBACK.md _bmad-output/implementation-artifacts/sprint-status.yaml ops/live/artifact-lock-proof.py ops/live/artifact-parity.py )
+-- re-lock
+PASS  re-locked: big-chungus delo is refused a put into projects/
+PASS  re-locked: big-chungus delo is refused a put into share/
+PASS  re-locked: the disabled M1PBXV key on the Mac is refused
+PASS  re-locked: M1PBXV is disabled
+== 31 checks, 1 failed
+-- cleanup
+removed container minio-rollback-rehearsal
