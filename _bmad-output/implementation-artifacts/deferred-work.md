@@ -228,7 +228,7 @@ location: services/artifact-service/artifact_service/video.py (page renderer, `<
 source_spec: `spec-3-2-service-video-encode.md`
 severity: low
 reason: A caption file in another language is announced as English. Fixing it needs a language field on `artifact.video` (a contract and schema change in the validator, the fixtures and video.py's `--captions` flag), which is an epic-level change for a cosmetic attribute nobody has hit: every caption file today is English.
-status: open
+status: open (DW group ops, kept: needs a language field on `artifact.video` across the validator, fixtures and `video.py --captions`; every caption file today is English, so nothing is wrong yet)
 
 ### DW-29: `has_space` assumes the output is no larger than the staged inputs (2 x bytes_total + reserve).
 origin: epic 3 gate (re-filed from spec-3-2 review #22)
@@ -244,7 +244,7 @@ location: services/artifact-service/tests/test_video.py, tests/test_pipeline.py
 source_spec: `spec-3-2-service-video-encode.md`
 severity: low
 reason: The heavy lane is one wide and `done.json` resume is pinned, so the concurrent case is unreachable; `build_fact` is a pure function over the outputs and the epic 3 live proof ran the whole path. An HDR sample file is needed for the tone-map test and none is kept in the repo.
-status: open
+status: resolved (DW group ops. Items 1 and 2 are tested: test_video.py now carries a real HDR PQ tone-map encode through ffmpeg (zscale + tonemap=hable, synthesised with lavfi and libx265 `colorprim=bt2020:transfer=smpte2084`, so no sample file is kept), its mocked twin and the no-zscale fallback, and `build_fact` failing after a finished encode with the redelivery completing (61abc14). Item 3 is unreachable: video and gallery run only on the heavy lane, which is one wide (`LANE_SIZES = {"fast": 4, "heavy": 1}`, `HEAVY_KINDS`, runtime.py:70), and page kinds on the wide lane never touch the encoder or `done.json`.)
 
 ### DW-31: Two different names that send the same explicit `--token` at the same moment can write interleaved objects under one prefix.
 origin: epic 3 gate (review of story 3.3)
@@ -301,7 +301,7 @@ location: ~/.local/state/artifact-vault-projector/state.sqlite3; DeLoDocs Projec
 source_spec: `spec-4-1-projector-consumes-published.md`
 severity: low
 reason: Ownership is recorded from the gate on. A pre-gate file therefore behaves as before on its first republish (a -<sha8> sibling), then is owned and replaced in place. Folders that two artifacts already share are not split: the new rule only stops a NEW artifact from joining an owned folder. Splitting means choosing which files belong to which artifact, and the vault is a Syncthing-synced Obsidian vault that is never committed to, so an operator does it with --move-folder when one is noticed.
-status: open
+status: resolved (DW group ops. Root cause was wider than the reason above: `commit_published` looked ownership up by the PRIMARY path while the owned row was the `-<sha8>` sibling, so a pre-gate primary stayed stale for ever and every republish wrote a new sibling. 5542ace: `artifact-vault-projector --adopt-ownership [--split] [--apply]` adopts a file equal to one of its artifact's own fact revisions (sha history from Candystore, time-bounded), collapses the stale primary to the current owned bytes, and splits a folder two artifacts share (the first projected keeps `<name>/`, the other gets `<name>-<token8>/`, with its pointer note and projection rows); a hand-edited file is never touched; the republish self-heals the same case. Live: dry run then `--apply` on the real vault, 0 unowned folders and 0 merged folders left, both launch-dashboard folders hold only the current owned index.html and dashboard.json, 477 folders and 4291 ownership rows; evidence ops/live/evidence/artifact-service-dw/dw37-*.json)
 
 ### DW-38: The epic 1-3 proof scripts leave their probe artifacts in MinIO, R2 and the vault.
 origin: epic-4-gate finding J
@@ -309,7 +309,7 @@ location: ops/live/*proof*.sh and evidence readmes
 source_spec: `spec-4-3-backfill-and-live-proof.md`
 severity: low
 reason: The probe notes, folders and MinIO objects of epics 1-3 were removed by hand at the epic 4 gate (the epic 3 video/gallery probes were no longer in R2). The service has no delete command (`mc rm` and `video.py --delete` are operator tools), so a self-cleaning proof needs a delete door first. Epic 4's own live proof removes its probe note and artifact by hand and says so in its evidence.
-status: open
+status: resolved (DW group ops. Bucket side: the 51 confirmed probes (MinIO project pages, share links and folders, and two R2 clips; the full list is in the evidence file below) were deleted through `publish.py --delete` and `video.py --delete`, each receipt `deleted`, objects gone, anonymous URL 404, and 51 `deleted` facts landed in Candystore (ops/live/evidence/artifact-service-dw/dw38-probe-list-before-delete.txt, dw38-bucket-purge-receipts.json). Vault side: 2c96a93 adds `artifact-vault-projector --retire ARTIFACT_ID... [--apply]` (removes only untouched sink-written files and a pointer note still in the sink's own shape, drops the ownership rows, tombstones the projection rows so a replay does not bring the probe back); 67 probe artifacts retired live, 0 edited, 0 left behind (dw38-vault-retire-*.json). Proofs: 4931347 adds ops/live/probe_ledger.py and wires every publishing ops/live proof to it (delete through the service, then retire, on exit, receipts in the evidence; the three in-process proofs are listed with the reason in test_probe_ledger.py); a live run of artifact-service-store-proof.py left nothing in MinIO or the vault. Reserved and untouched: the index-774cd3e2dfa5c177.html hubs (DW-36) and projects/tolt-311-proof. Still waiting for the owner's yes: artifact-parity-proof, artifact-parity-busdown, artifact-event-selftest (+ R2 -video/-gallery/-gallery-one/-gallery-two, share artifact-event-selftest-share), R2 rv-dupkey-014215, i16-rev-correctness-013624, i16-rev-gal-013650 and their vault notes, plus the older direct-write probes in the vault with no bucket twin (scoped-cred-*, scoped-del-*, private-2026*-page, epic3-gate-*, review-binding-probe-*))
 
 ### DW-39: The docker-NATS suite services/artifact-sidecar/test_broker.py, the only real-broker check of the command path, runs in no gate.
 origin: spec-deferred acb230a05719
@@ -343,12 +343,12 @@ severity: medium
 reason: build_report fails only on unclassified hits or open entries (ops/live/artifact-writer-inventory.py). The registry marks client-backfill (alias deloroot), waybill-audit (ARTIFACTS_MC_ALIAS default delo), holocene-artifacts-api (mc ls with delo plus the SHARED R2 item) and parity-and-proofs (artifact-parity.py default delo) as read-only, each with a non-empty `needs`. Story 5.5 removes root from agents and revokes the shared token; if it gates only on exit 0, these four readers fail with AccessDenied or an unresolvable credential. Settle it in 5.5's lock design: either migrate the four to `artifacts`/`artifacts-video`/the reader item first, or add a strict mode that fails while any hit entry still has a `needs`.
 status: resolved (epic 5 gate: `artifact-writer-inventory.py --strict` is the lock gate and exits 0 now; the registry also lists the parity and live-gate tests as classified proofs, and a self-scan test fails when any file of this checkout hits a pattern unclassified)
 
-### DW-43: Residual sweep of MinIO writers: ship-board-rw and the tiny-chungus alias sweep remain; the other service accounts are scoped.
+### DW-43: tiny-chungus alias sweep: its mc config was never read; the rest of the MinIO writer residue is closed.
 origin: spec-deferred e1936e0c48f1 (rewritten at the epic 5 gate)
 location: _bmad-output/implementation-artifacts/spec-5-5-before/mc-admin-user-list.json, delorenj-svcaccts.jsonl
 source_spec: `spec-5-5-lock-writes-retire-legacy.md`
 severity: low
-reason: The epic 5 gate re-read the service accounts. The four accounts the first note called root-inheriting (artcraft-full, damian-upload, and the others) carry their own scoped policies; the only service account that inherited root was M1PBXV and it is disabled. What stays open is ship-board-rw (its policy still reaches projects; the ship board is a separate consumer, so it is not changed here) and the alias sweep on tiny-chungus (its mc config was never read; it is a separate host and is not reachable from this gate). Both pre-date I-16; the writer inventory covers the repos and agent hosts and cannot see them.
+reason: The ship-board half is closed: ship-board-rw (story 5.4, 5fa8533) grants only s3:PutObject on projects/33god/a88a63b1-.../g33-ship-board/*, exactly what its one writer (33god-platform/aperture/scripts/update-ship-board.sh) puts there; ops/live/evidence/artifact-service-5-4/scoped-credentials-proof-local-20261205-111022.json and artifact-service-5-5/lock-proof-local-verify1.json refuse a put outside the prefix and any delete, and artifact-parity.py ignores exactly that prefix. Moving it onto the command path is not possible (the service cannot produce its legacy layout) and not needed. What is left is the alias sweep on tiny-chungus, offline since about 2026-12-01 (`tailscale status`, ssh times out). When it is back: `python3 ops/live/artifact-lock-proof.py --ssh tiny-chungus --skip-service-writes`, then rebind any root or shared alias it lists to agent-general / artifact-agent.
 status: open
 
 ### DW-44: The lock proof does not verify that the shared Cloudflare purge token 81fc35db is disabled; step R only checks that the R2 S3 keys are refused.
@@ -397,7 +397,7 @@ location: ops/live/artifact-parity.py, monitoring alert rules
 source_spec: `spec-5-6-parity-and-live-status.md`
 severity: medium
 reason: The ArtifactParityStale alert fires when the reconciler stops running, not when it runs clean-of-progress. Until the hook leg's unpaired calls (DW-50) are settled the streak cannot reach 7, and the stall would be silent. Add a Prometheus rule on artifact_parity_zero_streak_days that pages when it is 0 for 3 days after the first run.
-status: open
+status: resolved (DW group ops. monitoring e13c3f1: alert `ArtifactParitySoakStalled` in prometheus/rules/artifact-parity.yml, expr `max_over_time(artifact_parity_zero_streak_days[3d]) == 0 and present_over_time(artifact_parity_zero_streak_days[1h] offset 71h)`, for 15m, severity warning, with five promtool cases in prometheus/tests/artifact_parity_test.yml (fires after 3 days at 0; silent when younger, when it reached 1, when absent). The series first appeared 2026-12-05 16:59Z, so it can fire from about 2026-12-08 unless DW-55 brings the hook leg to zero first)
 
 ### DW-50: The hook leg counts about 5 to 7 genuinely unpaired tool calls per day (a rejected edit, a crashed agent) that no write ever follows, so the 7 day streak cannot reach zero without an owner decision.
 origin: epic 5 gate
@@ -432,7 +432,7 @@ location: _bmad-output/implementation-artifacts/spec-5-5-before/ROLLBACK.md
 source_spec: `spec-5-5-lock-writes-retire-legacy.md`
 severity: low
 reason: Running it would re-open the root and shared-token paths the lock closed, and the two shared Cloudflare tokens are disabled, not deleted (a rollback is re-enabling them). The path in step 5 was corrected at the gate. A dry rehearsal against a scratch bucket is the only safe exercise and has no owner yet.
-status: open
+status: resolved (DW group ops. 8b67d5b: ops/live/artifact-rollback-rehearsal.sh runs ROLLBACK.md steps 1-6 verbatim against a throwaway MinIO container seeded from spec-5-5-before (stubbed mc/op/docker/ssh/curl; never touches live MinIO, R2, ~/.mc or the Cloudflare API), asserts the lock, the restore and the re-lock, 32/32 checks; evidence ops/live/evidence/artifact-service-5-5/rollback-rehearsal-*.txt. The first run found a real defect: step 6's `git revert` of eb18acf cannot apply (later commits edited the same files); ROLLBACK.md now carries the order preface and a client-only `git revert --no-commit -X theirs f5ce68d 26fddff` step, and says this repo needs no code revert. 96de55e classifies the script in the writer inventory)
 
 ### DW-54: The writer inventory keeps cosmetic "gone" entries for files and consumers that no longer exist.
 origin: epic 5 gate
@@ -440,7 +440,7 @@ location: ops/live/artifact-writer-inventory.json
 source_spec: `spec-5-4-scoped-credentials-and-inventory.md`
 severity: low
 reason: The entries read gone in the report and do not fail the strict gate; they document what was migrated away. Prune them once the soak has passed.
-status: open
+status: open (DW group ops, kept: the gone entries document what was migrated away and do not fail the strict gate; prune after the soak passes, the zero streak is still 0)
 
 ### DW-55: hook-hub drops about 0.4% of write-tool completed events (the real hook leg residue).
 origin: DW-50 review (artifact parity)
