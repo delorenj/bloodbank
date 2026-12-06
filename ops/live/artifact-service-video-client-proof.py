@@ -44,6 +44,10 @@ from pathlib import Path
 
 EVIDENCE = Path(__file__).resolve().parent / "evidence" / "artifact-service-3-5" / "video-client-proof.json"
 NAME = "artifact-service-3-5-proof"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 AGENT = "artifact-service-proof/1"  # Cloudflare answers the default urllib agent with error 1010
 DEFAULT_SKILL = Path.home() / "code" / "skillex" / "all-skills" / "artifacts"
 
@@ -120,6 +124,7 @@ def main() -> int:
         print("FAIL ffmpeg and mc must be installed")
         return 1
 
+    LEDGER.video(NAME, project="bloodbank")
     scratch = Path(tempfile.mkdtemp(prefix="video-client-proof-"))
     evidence: dict = {"story": "3.5", "name": NAME, "ran_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     try:
@@ -188,6 +193,7 @@ def main() -> int:
 
 
 def finish(evidence: dict) -> int:
+    evidence["cleanup"] = LEDGER.sweep()
     ok = all(c[1] for c in checks)
     evidence["checks"] = [{"label": label, "ok": passed} for label, passed, _ in checks]
     evidence["ok"] = ok

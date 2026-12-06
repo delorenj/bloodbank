@@ -58,6 +58,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rootbg  # noqa: E402  break-glass root for `mc admin` (story 5.5: `delo` is agent-general)
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 SKILL_SCRIPTS = Path.home() / "code" / "skillex" / "all-skills" / "artifacts" / "scripts"
 POLICY_DIR = Path.home() / "docker" / "stacks" / "persistence" / "minio" / "policies"
 EVIDENCE = REPO / "ops" / "live" / "evidence" / "artifact-service-2-3"
@@ -177,6 +181,8 @@ class Proof:
         token = receipt.get("share_token")
         if token and token not in self.tokens:
             self.tokens.append(token)
+        if token:
+            LEDGER.share(name, token, project=self.args.project)
         return proc.returncode, receipt, lines[-1] if lines else "", proc.stderr
 
     def show(self, receipt: dict) -> None:
@@ -412,6 +418,8 @@ class Proof:
             await nc.close()
             shutil.rmtree(self.spool, ignore_errors=True)
             shutil.rmtree(self.work, ignore_errors=True)
+        LEDGER.sweep()
+        self.check("cleanup: every share probe is deleted through the service and retired from the vault", LEDGER.all_clean())
         failed = [label for label, ok in self.checks if not ok]
         print(f"\n{len(self.checks) - len(failed)}/{len(self.checks)} checks ok")
         for label in failed:

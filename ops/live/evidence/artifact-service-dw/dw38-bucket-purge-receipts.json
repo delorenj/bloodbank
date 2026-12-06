@@ -1,0 +1,810 @@
+[
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "artifact-service-policy-hubs-proof"
+  },
+  "files_before": 2,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 2,
+  "command_id": "2b13f83b-8893-4c27-8649-4c6c9a7f0518",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "artifact-service-store-proof"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "fe172ace-6bf0-4423-b9c8-e2faaaa33188",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "client-staging-6615bb2e"
+  },
+  "files_before": 5,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 5,
+  "command_id": "2becd9d5-0674-4ec1-b0f6-98f8d169f88d",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "client-staging-bb7d6651"
+  },
+  "files_before": 5,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 5,
+  "command_id": "a005157f-af6f-4d23-8fe6-4c6bc7566002",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "default-on-20261204-211104"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "362eb759-05de-4611-b736-559b3d89c1f9",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "default-on-20261204-211141"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "e8c86b0c-a1bd-456e-9acf-9459eea8bb1b",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "default-on-20261204-211608"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "a771ce64-9270-4813-89a8-f79ab562cb58",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "default-on-20261204-212123"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "4a3412ad-dc04-450b-a798-f95568fcb64d",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "default-on-20261204-212127"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "bdcf5796-7e13-46c8-bdf5-86903ffe9bbc",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "default-on-20261204-215128"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "b44c6681-c99a-4765-af38-5d6baacb6e0c",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "default-on-20261204-224602"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "d2baab8a-6390-49e0-a077-621f755faa42",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "e2e-1-7a-crash"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "97338272-ab33-42bc-8916-8852f4f52152",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "e2e-1-7a-folder"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "4a7af384-d3e1-4d49-b249-fcfd654ca5b1",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "e2e-1-7a-page"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "7bf5971c-7655-4c02-9d22-513850f35cfb",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "e2e-20261204175530-folder"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "5f64d652-29a5-4368-9fd6-6a64a22cefb0",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "e2e-20261204175530-page"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "048fcd2a-4eec-4b8e-b9af-5d5818578514",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "e2e-gate-r1-folder"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "38fe5cdf-8af7-46cb-b4ad-88f3c369917d",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "e2e-gate-r1-page"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "d2ecec6c-4b5e-4a57-a5c6-1eefb29c8206",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "gate-e2-folder"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "a07c692b-9a73-457d-9d81-cfcad292e2c0",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "gate-e2-page"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "2c71db26-5ea5-4972-bc56-d0b9f51d76fb",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "staging-proof-524fccb6"
+  },
+  "files_before": 2,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 2,
+  "command_id": "ae66c52f-b3be-4ad1-a3f5-9a81bb9c244f",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-04",
+   "name": "story-1-6-proof"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "a55f5f1e-790e-4306-a8e0-a311b3b79757",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-05",
+   "name": "default-on-20261205-085113"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "fe5cd116-4f3a-4f39-9dfa-e540499f4e1a",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-05",
+   "name": "e2e-20261205020137-crash"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "760d393b-0196-4faf-a738-a424e2bf8f24",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-05",
+   "name": "e2e-20261205020137-folder"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "81254629-0508-4871-ac23-0ec7e0545436",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-05",
+   "name": "e2e-20261205020137-page"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "19d1ca40-ace5-4c70-9b8d-02b90f681bd2",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-05",
+   "name": "e2e-gate-epic3-crash"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "10f96e49-5469-4a9d-8128-bad79235aa60",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-05",
+   "name": "e2e-gate-epic3-folder"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "de84db19-2b65-4ca6-9a21-399b6c5bd834",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bloodbank",
+   "date": "2026-12-05",
+   "name": "e2e-gate-epic3-page"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "a06eb152-8f8e-4668-8f73-66f60b55038a",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bb",
+   "date": "2026-12-05",
+   "name": "probe-sidecar-5-2-20261205t105801z-dedupe"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "a467c42d-5ba3-4d66-85f6-80983e95ad02",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bb",
+   "date": "2026-12-05",
+   "name": "proof-4-3-live"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "3c0afa83-adc2-4b50-ab2c-aa97509365b6",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bb",
+   "date": "2026-12-05",
+   "name": "vault-sink-proof-4-1"
+  },
+  "files_before": 2,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 2,
+  "command_id": "ef9ee97a-b639-40fb-b1b2-4da58e41dfb8",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "projects",
+   "project": "bb",
+   "date": "2026-12-05",
+   "name": "vault-sink-proof-4-1b"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "eea9cfa5-8266-445d-bf2a-3a683641ed48",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204195818-folder",
+   "token_sha256_12": "4b20fa74403d"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "814f988e-4adc-459e-92b6-6f7f39808026",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204195846-folder",
+   "token_sha256_12": "c961a7710055"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "c8cd136b-9375-4e53-8836-ac5d0e971756",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204195818-link",
+   "token_sha256_12": "e7edc4cdb920"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "d046eb3e-3b2e-4de5-8ad3-4cd10838137a",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204195846-folder",
+   "token_sha256_12": "bbede0643673"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "d37fdb43-5124-4395-b788-b2be7e63382c",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204195556-folder",
+   "token_sha256_12": "016ea12c0f4a"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "2479c065-c0f2-461c-8de9-1c24582f253a",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204195846-link",
+   "token_sha256_12": "f860c6dba276"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "00e381df-ec5b-4323-ae56-92872b539b74",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204201214-folder",
+   "token_sha256_12": "d15b4ab60260"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "8e04bf79-b424-45b0-81f6-e332ec5b8dc8",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261205111027-folder",
+   "token_sha256_12": "13caa2f2051b"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "b83c5047-b0b0-4ebe-8cb0-a76a10aa1609",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261205111027-folder",
+   "token_sha256_12": "009ca12eaa8e"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "fb1151ec-e809-4a53-81ec-f843f4ca4b7d",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261205111027-link",
+   "token_sha256_12": "88c9bdf6c062"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "2adcaa1d-dc7b-42b6-ac89-8af0a6b54433",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204195556-folder",
+   "token_sha256_12": "84ae850464e9"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "0860b634-7236-4c1f-8a0c-22ade2ed58cc",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204201214-link",
+   "token_sha256_12": "0eca8639a342"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "93cb0872-5b61-4c85-9779-b7df3b525af6",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204195556-link",
+   "token_sha256_12": "09a4bd22d580"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "d62874e1-930f-40c9-a493-0c105d06b603",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204201214-folder",
+   "token_sha256_12": "7fa3ebf518ae"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "bf1c88df-b495-4a6f-b29d-0f31eb51b8ae",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "proof-4-2-share",
+   "token_sha256_12": "6aab1af1fa56"
+  },
+  "files_before": 1,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 1,
+  "command_id": "e58e644e-1403-408a-8262-e698f81f6959",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "share",
+   "project": "bloodbank",
+   "name": "share-20261204195818-folder",
+   "token_sha256_12": "cc7bb843e6d4"
+  },
+  "files_before": 3,
+  "status_before": 200,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "5d88353f-8cd9-41b0-a0b3-cb3802373d9f",
+  "files_after": 0,
+  "status_after": 404
+ },
+ {
+  "target": {
+   "host": "r2",
+   "name": "artifact-service-3-5-proof"
+  },
+  "status_before": null,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "8f922ae9-cd6d-4f3c-a9af-bc949c9dda9a",
+  "status_after": null
+ },
+ {
+  "target": {
+   "host": "r2",
+   "name": "proof-4-2-video"
+  },
+  "status_before": null,
+  "rc": 0,
+  "state": "deleted",
+  "objects_deleted": 3,
+  "command_id": "ae4e4bea-9742-49fa-877f-da0c10269ad2",
+  "status_after": null
+ }
+]

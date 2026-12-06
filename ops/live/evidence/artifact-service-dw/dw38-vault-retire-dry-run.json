@@ -1,0 +1,933 @@
+{
+  "applied": false,
+  "artifacts": [
+    {
+      "artifact_id": "07d364e6-2562-51d3-b61d-7a2958fc3479",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "data.txt",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "0e7fa4fd-ecb7-5838-b10b-33b42bdb5bcb",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "0eac7829-6e7a-562d-805d-184af5815499",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "15051fee-d0b6-594b-a3dd-5843378ed02e",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "17466e89-7b4a-5406-afeb-7c65cd369f59",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "1a206d4b-cf83-5876-88e1-70365a428a73",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "1dd309ed-5398-5603-915d-3a2b32e3ba6d",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "assets/logo.png",
+          "assets/style.css",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "201bcbb0-2515-5c68-a1db-13fa1bf769c7",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "20a94568-eb62-55f2-9755-d59299df2ce2",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "215bad50-cc75-5f14-9151-1c130e9d959b",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "25837f3a-f77b-53d2-853b-554162fef6d5",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "260d4cd2-67ce-5a9d-9045-cb87fdadd867",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "276c899a-7f19-5e69-9047-8ce8128adce8",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "2963f1f2-64ae-54b6-8d7a-c3d563329404",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "_static/app.css",
+          "assets/style.css",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "none",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "2cb52659-9127-5b36-8369-d390dc7173c2",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "blob.bin",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "3bd5b03a-1359-5fc4-b6ba-6a42a7d3ec62",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "data.txt",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "3e35262f-1c49-5a54-879a-255f388c61e5",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "3f38af49-fe36-547a-9c60-74bc4f81aceb",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "assets/style.css",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "none",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "4947c180-6975-5862-a22d-fc247daf13c9",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "5d30ce7e-27f5-5393-9b3e-a8f91272b2b7",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "5f170ba3-3d3f-50b0-82e1-82db867945b1",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "627769ec-aa18-554b-be4d-22b6c4179af7",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "654fc39f-0ac0-529d-a96f-44bb0cc53a3b",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "6a13b94c-8166-55b3-a000-f90c7f8e0c84",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "data.txt",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "6a4aaa09-6b7b-5f24-94ea-804ff899497d",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "6c2a00b5-c9fd-5968-96db-e5e218196062",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "734614a6-edbd-5fc1-88c6-6c6c40bac44f",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "764d508d-4228-5bba-8344-09a02e3f22e5",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "79e3a155-6212-55c6-a34c-31071c273470",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "79f6c84e-671a-5a84-ac6a-d67087c8443f",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "7e947e88-3765-5731-8db5-2658a24f9365",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "data.txt",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "80bda72a-c6c8-59aa-8237-178d4746cdc7",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "assets/logo.png",
+          "assets/style.css",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "8121422b-9ceb-54c4-8f45-1d55594a15f3",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "822f6eea-c67b-53cb-96e8-d2750fef1c5b",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "869c4839-4b10-53c0-92ac-8f20b12a7006",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "probe-sidecar-5-2-20261205T105801Z-dedupe.md"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "8733caef-7762-55c5-8db5-a115f269167c",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "889d2de3-8ec4-5228-93e1-a6f0912e1fc6",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "8d680250-3c8e-5be3-91c2-52747fa477f1",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "assets/style.css",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "906b0284-0dbd-548c-88d1-fed7fb659838",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "assets/logo.png",
+          "assets/style.css",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "91008082-e248-59b6-83d0-52d9683fe582",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "data.txt",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "94a12e5e-100f-5e3b-92f4-66e0d9706d6d",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "95927fd2-fa84-5e8a-bf14-eb8c24213999",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "9e83800b-89c9-5416-a6dd-182332db07c8",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "data.txt",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "a135f716-10eb-55f7-8e0d-8f7fa80f73bb",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "data.txt",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "a6e1f80c-d41b-5aa8-bc1a-cda8c187d07d",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "a8e7825d-65c4-5bd3-9693-ce8cbba6815b",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "a8e85fc6-633d-5bb2-a796-7f2c2b7472d1",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "aacb28fd-f21e-5e3d-837d-b35854c27c01",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "aeff8aa4-fdab-53c3-8e6e-94261e5ba089",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "af59016a-4eaf-5cc5-8126-3118db04d0b6",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "data.json",
+          "index.html",
+          "media/a.bin",
+          "media/b.bin",
+          "media/c.bin"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "b5b43614-431c-5b30-8eda-779b54e91c11",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "b9590381-988a-58d4-b161-eaa533d9557b",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "assets/logo.png",
+          "assets/style.css",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "c22d95d3-8964-5c52-aa96-313f6ac15983",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "c2b34ab9-5b31-5d59-86dc-5ba51497252e",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "d1e43eca-4ced-5d1e-b6ad-05ab2a5b1736",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "d9caceab-ec5b-56fb-8110-a73f57989ac8",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "def981f9-ca67-5339-9ef5-ab9402b0b759",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "assets/logo.png",
+          "assets/style.css",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "e1b8154a-b57d-5c6b-ad10-b38da553031a",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "e31f8270-2609-594b-a60c-01e5f4355e7f",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "e49d00d9-c915-5eaf-9be6-0d57a12dbb28",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "edc017b9-e423-58a1-9ff0-719959c6de19",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "f2230569-7fdd-5971-9441-1994b9d103a1",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "f340cde1-2c68-5d0a-a885-db8ba36482d5",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "f3c59ef3-ce02-537c-bccc-1244e10203ed",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "probe-sidecar-5-2-20261205T105801Z.md"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "f495ff9e-f8a2-5da4-8958-94769b1d8267",
+      "status": "would-retire",
+      "files": {
+        "removed": [],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "febb8b71-eb89-5c82-8aea-303ffe91310c",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "assets/logo.png",
+          "assets/style.css",
+          "index.html"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    },
+    {
+      "artifact_id": "ff5fbc47-1023-551c-a785-46be28bed9c9",
+      "status": "would-retire",
+      "files": {
+        "removed": [
+          "data.json",
+          "index.html",
+          "media/a.bin",
+          "media/b.bin",
+          "media/c.bin"
+        ],
+        "edited": [],
+        "gone": []
+      },
+      "note": "removed",
+      "folder_left": false,
+      "errors": []
+    }
+  ]
+}

@@ -44,6 +44,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 HOME = Path.home()
 SIDECAR_DB = HOME / ".local/state/artifact-sidecar/state.sqlite3"
 SERVICE_DB = HOME / ".local/state/artifact-service/state.sqlite3"
@@ -171,6 +175,8 @@ class Proof:
         self.check(f"{label}B: no absolute path in the command data", not ABS_PATH.search(json.dumps(data)))
         if expect_deduped:
             return self.follow_deduped(label, row, cap, step)
+        if artifact.get("name"):  # DW-38: a private artifact of the sidecar's own command; removed on the way out
+            LEDGER.private(str(artifact["name"]), project=str((data.get("project") or {}).get("slug") or cap["project_slug"]))
 
         def terminal():
             r = self.outbox_row(cap["artifact_id"], cap["revision"])
@@ -240,6 +246,9 @@ class Proof:
         proc = subprocess.run([sys.executable, str(PUBLISH_PY), str(probe)], capture_output=True, text=True,
                               timeout=180, cwd=str(probe.parent))
         self.check("X: publish.py published the second probe", proc.returncode == 0, f"exit {proc.returncode}")
+        hit = re.search(r"/projects/([^/\s]+)/(\d{4}-\d{2}-\d{2})/([^/\s]+)/", proc.stdout or "")
+        if hit:  # DW-38: its page is a probe too (the URL names project, day and name)
+            LEDGER.page(hit.group(3), project=hit.group(1), date=hit.group(2))
         self.evidence["dedupe_publish_seconds"] = round(time.time() - started, 1)
 
     def parity(self) -> None:
@@ -282,6 +291,8 @@ class Proof:
         if dedupe is not None:
             self.follow("X", dedupe, expect_deduped=True)
         self.parity()
+        self.evidence["cleanup"] = LEDGER.sweep()
+        self.check("cleanup: every probe is deleted through the service and retired from the vault", LEDGER.all_clean())
         failed = [c for c in self.checks if not c["ok"]]
         self.evidence.update(finished=datetime.now(timezone.utc).isoformat(), checks=self.checks,
                              passed=len(self.checks) - len(failed), failed=len(failed))

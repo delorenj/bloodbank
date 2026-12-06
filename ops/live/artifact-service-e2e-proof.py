@@ -55,6 +55,10 @@ from pathlib import Path
 import nats
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 SKILL_SCRIPTS = Path.home() / "code" / "skillex" / "all-skills" / "artifacts" / "scripts"
 PARITY = REPO / "ops" / "live" / "artifact-parity.py"
 REPLY_SUBJECT = "bloodbank.rpy.project.artifact.create"
@@ -335,6 +339,8 @@ class Proof:
 
     async def main(self) -> int:
         print(f"e2e proof tag={self.args.tag} unit={self.args.unit} project={self.args.project}")
+        for suffix in ("page", "folder") + (() if self.args.skip_crash else ("crash",)):
+            LEDGER.page(f"{self.args.tag}-{suffix}", project=self.args.project)
         if not await self.unit_active():
             print(f"FAIL unit {self.args.unit} is not active: start it first (see the unit header)")
             return 1
@@ -385,6 +391,8 @@ class Proof:
             await nc.close()
             shutil.rmtree(self.spool, ignore_errors=True)
             shutil.rmtree(self.work, ignore_errors=True)
+        LEDGER.sweep()
+        self.check("cleanup: every probe deleted through the service and retired from the vault", LEDGER.all_clean())
         failed = [label for label, ok in self.checks if not ok]
         print(f"\n{len(self.checks) - len(failed)}/{len(self.checks)} checks ok")
         for label in failed:

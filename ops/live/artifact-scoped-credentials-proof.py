@@ -52,6 +52,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rootbg  # noqa: E402  break-glass root for `mc admin` (story 5.5: `delo` is agent-general)
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 ALL_SKILLS = Path.home() / "code" / "skillex" / "all-skills"
 EVIDENCE = REPO / "ops" / "live" / "evidence" / "artifact-service-5-4"
 BEFORE = REPO / "_bmad-output" / "implementation-artifacts" / "spec-5-4-before"
@@ -456,6 +460,7 @@ def step_service_credentials(reader_id: str | None) -> dict:
 
 def machine_steps(m: Machine, label: str, tag: str, timeout: int, result: dict, reader_id: str | None) -> None:
     day = datetime.now().strftime("%Y-%m-%d")
+    LEDGER.page(f"scoped-cred-{tag}", date=day)
     section: dict = {}
     result[label] = section
     section["alias"] = step_alias(m, label, reader_id, svcacct_keys())
@@ -467,6 +472,7 @@ def machine_steps(m: Machine, label: str, tag: str, timeout: int, result: dict, 
 
 
 def finish(result: dict, rc: int) -> int:
+    result["cleanup"] = LEDGER.sweep()
     failed = [c for c in CHECKS if not c[1]]
     result["checks"] = [{"name": n, "ok": ok, "detail": d} for n, ok, d in CHECKS]
     result["ok"] = not failed and rc == 0

@@ -61,6 +61,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rootbg  # noqa: E402  break-glass root for `mc admin` (story 5.5: `delo` is agent-general)
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 sys.path.insert(0, str(REPO / "services" / "artifact-service"))
 from artifact_service.contract import project_artifact_manifest_sha256  # noqa: E402
 
@@ -421,6 +425,7 @@ class Proof:
 
     async def main(self) -> int:
         print(f"private proof tag={self.args.tag} project={self.args.project}")
+        LEDGER.private(self.name, project=self.args.project)
         for unit in UNITS if not self.args.no_vault else UNITS[:1]:
             active = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True)
             if active.stdout.strip() != "active":
@@ -449,6 +454,8 @@ class Proof:
             await self.leak_step()
         finally:
             await nc.close()
+        LEDGER.sweep()
+        self.check("cleanup: the private probe is deleted through the service and retired from the vault", LEDGER.all_clean())
         failed = [label for label, ok in self.checks if not ok]
         print(f"\n{len(self.checks) - len(failed)}/{len(self.checks)} checks ok")
         for label in failed:

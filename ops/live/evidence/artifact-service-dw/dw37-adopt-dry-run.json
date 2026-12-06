@@ -1,0 +1,145 @@
+{
+  "applied": false,
+  "split": true,
+  "folders": 458,
+  "artifacts": 464,
+  "adopted": 3968,
+  "collapsed": 4,
+  "dropped_siblings": 0,
+  "already_owned": 244,
+  "unmatched": [],
+  "shared_unowned": [],
+  "splits": [
+    {
+      "folder": "Projects/Holocene/2026-12-04/holoc-89-project-activity",
+      "keeper": "721a6548-9670-5538-8cc8-4d649fad31ad",
+      "artifact": "b30ba041-d80a-5f64-8a68-432dbfbdee05",
+      "new_folder": "Projects/Holocene/2026-12-04/holoc-89-project-activity-b30ba041",
+      "moved": [],
+      "copied": [
+        "desk-day.png",
+        "desk-night.png",
+        "phone-day.png"
+      ]
+    },
+    {
+      "folder": "Projects/TowerOfLostThings/2026-11-18/tolt-ideogram-fallback",
+      "keeper": "edf8c10a-742a-581b-94ec-01eb70becb7e",
+      "artifact": "6752f485-1033-5619-9b5c-80f16fbc64ef",
+      "new_folder": "Projects/TowerOfLostThings/2026-11-18/tolt-ideogram-fallback-6752f485",
+      "moved": [],
+      "copied": [
+        "fal.png",
+        "ideogram.png",
+        "index.html",
+        "openrouter.png"
+      ]
+    },
+    {
+      "folder": "Projects/TowerOfLostThings/2026-12-04/tolt-191-cack-device-checks",
+      "keeper": "474956c8-8b3d-5f81-9da1-5b2a2e247cbf",
+      "artifact": "0b56395f-5c16-5523-9b0d-4415f4957832",
+      "new_folder": "Projects/TowerOfLostThings/2026-12-04/tolt-191-cack-device-checks-0b56395f",
+      "moved": [
+        "index-c71806d4.html"
+      ],
+      "copied": [
+        "desktop/1440-hero-after.png",
+        "desktop/1440-hero-giggle-1.png",
+        "desktop/1440-hero-giggle-2.png",
+        "desktop/1440-hero-giggle-3.png",
+        "desktop/1440-hero-giggle-4.png",
+        "desktop/1440-hero-idle.png",
+        "desktop/1440-keyboard-focus.png",
+        "desktop/1440-repeated-taps.png",
+        "desktop/1440-viewport-idle.png",
+        "desktop/390-hero-after.png",
+        "desktop/390-hero-giggle-1.png",
+        "desktop/390-hero-giggle-2.png",
+        "desktop/390-hero-giggle-3.png",
+        "desktop/390-hero-giggle-4.png",
+        "desktop/390-hero-idle.png",
+        "desktop/390-viewport-idle.png",
+        "desktop/820-hero-after.png",
+        "desktop/820-hero-giggle-1.png",
+        "desktop/820-hero-giggle-2.png",
+        "desktop/820-hero-giggle-3.png",
+        "desktop/820-hero-giggle-4.png",
+        "desktop/820-hero-idle.png",
+        "desktop/820-viewport-idle.png",
+        "desktop/fallback-gpu-disabled-flag.png",
+        "desktop/fallback-model-blocked.png",
+        "desktop/fallback-no-js.png",
+        "desktop/fallback-reduced-motion.png",
+        "desktop/fallback-script-blocked.png",
+        "desktop/fallback-webgl-blocked.png",
+        "desktop/lcp-repeat.json",
+        "desktop/results.json",
+        "phone-1/01-load.png",
+        "phone-1/02-3d.png",
+        "phone-1/03-giggle.png",
+        "phone-1/04-offscreen.png",
+        "phone-1/results.json",
+        "phone-2/01-load.png",
+        "phone-2/02-3d.png",
+        "phone-2/03-giggle.png",
+        "phone-2/04-offscreen.png",
+        "phone-2/results.json",
+        "phone-3/01-load.png",
+        "phone-3/02-3d.png",
+        "phone-3/03-giggle.png",
+        "phone-3/04-offscreen.png",
+        "phone-3/05-reduced-motion.png",
+        "phone-3/results.json",
+        "webkit-headless.json"
+      ]
+    },
+    {
+      "folder": "Projects/green-in-between/2026-11-23/gib-social-kit",
+      "keeper": "4da2ce60-68fb-5ff8-9fba-436b9ff5f0b9",
+      "artifact": "18f892b0-6678-5127-9ff8-369e29b4e199",
+      "new_folder": "Projects/green-in-between/2026-11-23/gib-social-kit-18f892b0",
+      "moved": [
+        "index-6a3dda7a.html"
+      ],
+      "copied": []
+    },
+    {
+      "folder": "Projects/green-in-between/2026-11-27/pool-286-s24-touch-evidence",
+      "keeper": "4696e4e6-08e6-53d7-b23e-2458ae125f84",
+      "artifact": "91d37b4a-3415-52dd-8f75-69d6c5e4de83",
+      "new_folder": "Projects/green-in-between/2026-11-27/pool-286-s24-touch-evidence-91d37b4a",
+      "moved": [],
+      "copied": [
+        "01-fresh-launch.png",
+        "02-first-tap.png",
+        "03-rail-walk-step.png",
+        "04-relaunch-title.png",
+        "05-relaunch-after-tap.png",
+        "06-practice-tab.png",
+        "07-tutorial-resume.png",
+        "08-back-from-tutorial.png",
+        "09-challenge-brief.png",
+        "10-challenge-run-table.png",
+        "11-challenge-after-touch.png",
+        "12-challenge-walk.png",
+        "14-relaunch2.png",
+        "15-practice-after-challenge.png",
+        "index.html",
+        "pool-286-s24-touch-evidence.jpg"
+      ]
+    },
+    {
+      "folder": "Projects/gruvato/2026-11-21/kit-and-chart",
+      "keeper": "5cdc3ce9-b804-593e-8ee8-dcb93761a0fb",
+      "artifact": "01001262-45f7-56a6-b626-b5ab118f4a54",
+      "new_folder": "Projects/gruvato/2026-11-21/kit-and-chart-01001262",
+      "moved": [],
+      "copied": [
+        "index.html"
+      ]
+    }
+  ],
+  "no_facts": 0,
+  "missing_folder": 13
+}

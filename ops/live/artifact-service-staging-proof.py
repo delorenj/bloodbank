@@ -42,6 +42,10 @@ from pathlib import Path
 import nats
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 BUCKET = "artifact-staging"
 DEDUPE_WINDOW_S = 120  # BLOODBANK_COMMANDS duplicate_window: the same Nats-Msg-Id inside it is dropped
 PUBLIC = "https://s3.delo.sh"
@@ -156,6 +160,7 @@ async def run(args: argparse.Namespace) -> int:
         digest = stage(args.alias, blob)
         print(f"staged          {BUCKET}/sha256/{digest} ({len(blob)} bytes)")
         name = f"{args.name}-{uuid.uuid4().hex[:8]}"
+        LEDGER.page(name)
         data, page = command_data(name, uuid.uuid4().hex, blob)
         reply = await send_and_wait(nc, data, args)
         check("terminal reply arrived", reply is not None)
@@ -180,6 +185,7 @@ async def run(args: argparse.Namespace) -> int:
         if args.negatives:
             ghost = os.urandom(4096)  # never staged
             ghost_name = f"{args.name}-missing-{uuid.uuid4().hex[:8]}"
+            LEDGER.page(ghost_name)
             gdata, _ = command_data(ghost_name, uuid.uuid4().hex, ghost)
             ghost_command_id = str(uuid.uuid4())
             greply = await send_and_wait(nc, gdata, args, ghost_command_id)
@@ -210,6 +216,8 @@ async def run(args: argparse.Namespace) -> int:
                     check("the re-staged ghost is served", status == 200)
     finally:
         await nc.close()
+    LEDGER.sweep()
+    check("cleanup: every probe page is deleted through the service and retired from the vault", LEDGER.all_clean())
     return 0 if all(ok for _, ok in checks) else 1
 
 

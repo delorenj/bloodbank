@@ -43,6 +43,10 @@ from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 ALL_SKILLS = Path.home() / "code" / "skillex" / "all-skills"
 EVIDENCE = REPO / "ops" / "live" / "evidence" / "artifact-service-2-5"
 CONTRACT = "bloodbank.project.artifact.create.v1"
@@ -145,6 +149,7 @@ def step_publish(runner: Runner, label: str, tag: str, timeout: int) -> dict:
     """P and D. The page is written where the publisher runs (here, or on the remote host)."""
     body = page_for(tag)
     name = f"default-on-{tag}"
+    LEDGER.page(name)
     summary: dict = {"name": name, "sha256": sha(body)}
     if runner.ssh:
         remote_dir = f"/tmp/default-on-{tag}"
@@ -213,6 +218,7 @@ def main(argv: list | None = None) -> int:
 
 
 def finish(result: dict, rc: int) -> int:
+    result["cleanup"] = LEDGER.sweep()
     failed = [c for c in CHECKS if not c[1]]
     result["checks"] = [{"name": n, "ok": ok, "detail": d} for n, ok, d in CHECKS]
     result["ok"] = not failed and rc == 0

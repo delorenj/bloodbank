@@ -57,6 +57,10 @@ from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 ALL_SKILLS = Path.home() / "code" / "skillex" / "all-skills"
 EVIDENCE = REPO / "ops" / "live" / "evidence" / "artifact-service-5-5"
 BEFORE = REPO / "_bmad-output" / "implementation-artifacts" / "spec-5-5-before"
@@ -514,6 +518,7 @@ def step_service_writes(timeout: int) -> dict:
 
 def machine_steps(m: Machine, label: str, tag: str, timeout: int, result: dict) -> None:
     day = datetime.now().strftime("%Y-%m-%d")
+    LEDGER.page(f"lock-proof-{tag}", date=day)
     section: dict = {}
     result[label] = section
     keys = root_keys()
@@ -525,6 +530,7 @@ def machine_steps(m: Machine, label: str, tag: str, timeout: int, result: dict) 
 
 
 def finish(result: dict, rc: int) -> int:
+    result["cleanup"] = LEDGER.sweep()
     failed = [c for c in CHECKS if not c[1]]
     result["checks"] = [{"name": n, "ok": ok, "detail": d} for n, ok, d in CHECKS]
     result["transcript"] = TRANSCRIPT

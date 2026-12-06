@@ -49,6 +49,10 @@ from pathlib import Path
 import nats
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 EVIDENCE = Path(__file__).resolve().parent / "evidence" / "artifact-service-5-3" / "delete-proof.json"
 SCRIPTS = Path(os.environ.get("ARTIFACTS_SCRIPTS", str(Path.home() / ".agents" / "skills" / "artifacts" / "scripts")))
 CREATE_REPLY = "bloodbank.rpy.project.artifact.create"
@@ -329,6 +333,8 @@ class Proof:
 
     async def main(self) -> int:
         print(f"delete proof tag={self.args.tag} project={self.args.project}")
+        LEDGER.page(self.page_name, project=self.args.project, date=self.day)
+        LEDGER.video(self.video_name, project=self.args.project)
         active = subprocess.run(["systemctl", "--user", "is-active", "bloodbank-artifact-service"],
                                 capture_output=True, text=True)
         if active.stdout.strip() != "active":
@@ -366,11 +372,15 @@ class Proof:
         finally:
             await nc.close()
             await asyncio.to_thread(self.cleanup_leftovers)
+        # DW-38: the vault copy and pointer notes step 4 proved are kept by the sink go through the operator verb
+        cleanup = await asyncio.to_thread(LEDGER.sweep)
+        self.check("cleanup: the vault copies are retired through the projector verb (the sink itself never deletes)", LEDGER.all_clean())
         failed = [c["check"] for c in self.checks if not c["ok"]]
         EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
         EVIDENCE.write_text(json.dumps({
             "story": "5.3", "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "tag": self.args.tag, "project": self.args.project, "steps": self.steps, "checks": self.checks,
+            "cleanup": cleanup,
         }, indent=2, default=str) + "\n")
         print(f"evidence {EVIDENCE.relative_to(REPO)}")
         print(f"\n{len(self.checks) - len(failed)}/{len(self.checks)} checks ok")

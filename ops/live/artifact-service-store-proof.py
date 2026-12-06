@@ -44,6 +44,10 @@ from pathlib import Path
 import nats
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 sys.path.insert(0, str(REPO / "services" / "artifact-service"))
 from artifact_service.contract import (  # noqa: E402
     content_type_for,
@@ -258,6 +262,7 @@ class Proof:
         name = self.args.name
         now = datetime.now(timezone.utc)
         url_date = now.astimezone().strftime("%Y-%m-%d")
+        LEDGER.page(name, project=SLUG, date=url_date)
         nonce = uuid.uuid4().hex
         a_files = {
             "index.html": (
@@ -323,6 +328,8 @@ class Proof:
         finally:
             await nc.close()
         self.check_scope()
+        LEDGER.sweep()
+        self.check("cleanup: the probe page is deleted through the service and retired from the vault", LEDGER.all_clean())
         failed = [label for label, ok in self.checks if not ok]
         print(f"\n{len(self.checks) - len(failed)}/{len(self.checks)} checks ok")
         for label in failed:

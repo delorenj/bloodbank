@@ -39,6 +39,10 @@ from pathlib import Path
 
 SCRIPTS = Path(os.environ.get("ARTIFACTS_SCRIPTS", Path.home() / "code/skillex/all-skills/artifacts/scripts"))
 PUBLISH = SCRIPTS / "publish.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe_ledger import ProbeLedger  # noqa: E402  (DW-38: the proof removes what it published)
+
+LEDGER = ProbeLedger(at_exit=True)
 STATS = {"ok": 0, "fail": 0}
 
 
@@ -99,6 +103,7 @@ def full_proof(args: argparse.Namespace) -> int:
             (folder / rel).write_bytes(data)
         total = sum(len(d) for d in files.values())
         name = f"client-staging-{uuid.uuid4().hex[:8]}"
+        LEDGER.page(name)
         print(f"folder          {len(files)} files, {total} bytes, name {name}")
         check("the folder is over 5 MiB", total > 5 * 1024 * 1024)
 
@@ -127,6 +132,8 @@ def full_proof(args: argparse.Namespace) -> int:
         print(f"rerun           exit {code} state {receipt2.get('state')} command_id={receipt2.get('command_id')}")
         check("rerunning the same bytes is a duplicate", code == 0 and receipt2.get("state") == "duplicate")
         check("the rerun leaves the spool empty", spool_leftovers(spool2) == [])
+    LEDGER.sweep()
+    check("cleanup: the probe is deleted through the service and retired from the vault", LEDGER.all_clean())
     print(f"{STATS['ok']} ok, {STATS['fail']} failed")
     return 0 if STATS["fail"] == 0 else 1
 
