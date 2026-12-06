@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,10 @@ def check(files, **kw):
 @pytest.mark.parametrize(
     "path",
     [".env", "deploy/.env.prod", "id_rsa.pub", "x.pem", "credentials.json", ".s3cfg", ".pgpass", "a/b/server.key",
-     "id_ed25519", "id_ecdsa", "sub/credentials-prod.yaml", ".env.local"],
+     "id_ed25519", "id_ecdsa", "sub/credentials-prod.yaml", ".env.local",
+     # DW-10: case variants and keystore formats
+     ".ENV", ".Env.Prod", "ID_RSA", "Id_Ed25519", "Credentials.json", "x.PEM", "a.KEY", ".S3CFG", ".PGPASS",
+     "a.p12", "cert.PFX", "app.jks", "release.keystore", "putty.ppk", "vault.kdbx", ".netrc", "home/.NETRC"],
 )
 def test_a_credential_name_is_refused_by_basename(path):
     files = {"index.html": "<p>ok</p>\n", path: "x\n"}
@@ -42,7 +46,9 @@ def test_a_credential_name_is_refused_by_basename(path):
 
 @pytest.mark.parametrize(
     "path", ["environment.md", "keys.txt", "public-key.pem.txt", "my.env.md", "docs/credentials/index.html",
-             "key.pub", "idrsa", "envfile"],
+             "key.pub", "idrsa", "envfile",
+             # DW-10 negatives: a widened pattern must not eat look-alikes
+             "keyboard.html", "monkey.pem.md", "pfx.md", "p12.txt", "keystore.md", "netrc.md", "a.jks.md"],
 )
 def test_near_misses_pass(path):
     # "docs/credentials/index.html": REFUSE_FILES sees the basename only, never a directory
@@ -60,6 +66,21 @@ def test_key_material_in_an_innocent_file_is_refused():
 def test_every_pem_private_key_flavour_is_refused(header):
     refusal = check({"k.txt": f"-----BEGIN {header}-----\nx\n"})
     assert refusal is not None and refusal.code == "key_material"
+
+
+@pytest.mark.parametrize(
+    "block",
+    ["-----BEGIN " + "PGP PRIVATE KEY BLOCK-----\nabc\n", "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n",
+     "-----BEGIN " + "DSA PRIVATE KEY-----\n"],
+)
+def test_pgp_and_putty_private_key_blocks_are_refused(block):
+    """DW-10: the armored PGP header has no `<type> PRIVATE KEY` form, and a PuTTY .ppk has no BEGIN line."""
+    refusal = check({"index.html": "<p>ok</p>\n", "notes.txt": block})
+    assert refusal is not None and refusal.code == "key_material"
+
+
+def test_a_pgp_public_key_block_passes():
+    assert check({"index.html": "<p>ok</p>\n", "notes.txt": "-----BEGIN " + "PGP PUBLIC KEY BLOCK-----\nabc\n"}) is None
 
 
 def test_a_public_key_or_a_begin_line_without_private_key_passes():
@@ -171,8 +192,8 @@ def test_the_policy_constants_are_the_services_own():
     """publish.py's guard() copy was deleted in story 5.5: these are the only rules, and the limits are pinned."""
     assert policy.REFUSE_FILES.search(".env") and policy.REFUSE_FILES.search(".env.prod")
     assert policy.KEY_MATERIAL.search(b"-----BEGIN " + b"RSA PRIVATE KEY-----")
-    assert policy.LINT_SIZE_LIMIT == 5_000_000
-    assert ".html" in policy.SHARE_LINT_EXT
+    assert policy.KEY_SCAN_LIMIT == 5_000_000
+    assert ".html" in policy.SHARE_LINT_EXT and ".yaml" in policy.SHARE_LINT_EXT
 
 
 # ---------------------------------------------------------------- share internal-link lint (story 2.3)
@@ -217,15 +238,65 @@ def test_an_internal_artifact_is_never_linted():
     assert check({"index.html": LEAKY}) is None
 
 
-def test_lint_scope_is_text_extensions_under_five_megabytes():
-    assert check_share({"index.html": "<p>ok</p>\n", "pic.png": LEAKY}) is None  # png is not a lint extension
+def test_lint_scope_is_text_like_files_of_any_size():
+    assert check_share({"index.html": "<p>ok</p>\n", "pic.png": LEAKY}) is None  # png is not text
     view, items = items_for(make_command(files={"index.html": "<p>ok</p>\n"}, share=True))
     spec = items[0].file
-    big = LEAKY.encode() + b"\n" * (policy.LINT_SIZE_LIMIT - len(LEAKY))  # not "x": the legacy regex is quadratic on a long word run
-    assert len(big) == policy.LINT_SIZE_LIMIT
-    assert ContentPolicy().check(view, [Material(spec, big)]).code == "internal_link"  # legacy: > 5 MB skips
-    assert ContentPolicy().check(view, [Material(spec, big + b"\n")]) is None
-    assert check_share({"index.html": "<p>ok</p>\n", "dotfile/.html": LEAKY}) is None  # Path(".html").suffix is ""
+    big = LEAKY.encode() + b"\n" * (6_000_000 - len(LEAKY))  # DW-18: the 5 MB skip is gone
+    assert ContentPolicy().check(view, [Material(spec, big)]).code == "internal_link"
+    assert check_share({"index.html": "<p>ok</p>\n", "dotfile/.html": LEAKY}) is None  # Path(".html").suffix is "" and the type is the default
+
+
+@pytest.mark.parametrize(
+    "path", ["data.yaml", "c.yml", "conf.toml", "app.js.map", "x.webmanifest", "nb.ipynb", "feed.xml", "t.csv", "t.tsv"],
+)
+def test_the_wider_text_extensions_are_linted(path):
+    refusal = check_share({"index.html": "<p>ok</p>\n", path: "see https://grafana.delo.sh/d/x\n"})
+    assert refusal is not None and refusal.code == "internal_link" and f"{path}: grafana.delo.sh" in refusal.message
+
+
+@pytest.mark.parametrize("media_type", ["text/plain", "text/x-unknown", "application/json", "application/ld+json",
+                                        "application/atom+xml", "application/xml", "text/html; charset=utf-8"])
+def test_a_text_media_type_is_linted_whatever_the_extension(media_type):
+    view, items = items_for(make_command(files={"index.html": "x"}, share=True))
+    spec = dataclasses.replace(items[0].file, path="blob.dat", media_type=media_type)
+    refusal = ContentPolicy().check(view, [Material(spec, b"see grafana.delo.sh")])
+    assert refusal is not None and refusal.code == "internal_link"
+
+
+def test_a_binary_media_type_with_no_text_extension_is_not_linted():
+    view, items = items_for(make_command(files={"index.html": "x"}, share=True))
+    spec = dataclasses.replace(items[0].file, path="blob.dat", media_type="application/octet-stream")
+    assert ContentPolicy().check(view, [Material(spec, b"see grafana.delo.sh")]) is None
+
+
+@pytest.mark.parametrize("codec", ["utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-8-sig"])
+def test_a_bom_marked_unicode_page_is_linted(codec):
+    import codecs
+
+    boms = {"utf-16": codecs.BOM_UTF16, "utf-16-le": codecs.BOM_UTF16_LE, "utf-16-be": codecs.BOM_UTF16_BE,
+            "utf-32": codecs.BOM_UTF32, "utf-8-sig": codecs.BOM_UTF8}
+    body = "<a href='https://grafana.delo.sh/d/x'>x</a>"
+    data = boms[codec] + body.encode("utf-16-le" if codec == "utf-16" else
+                                     "utf-32-le" if codec == "utf-32" else codec.replace("-sig", ""))
+    view, items = items_for(make_command(files={"index.html": "x"}, share=True))
+    refusal = ContentPolicy().check(view, [Material(items[0].file, data)])
+    assert refusal is not None and "grafana.delo.sh" in refusal.message
+
+
+def test_a_utf16_page_without_a_clean_link_passes():
+    view, items = items_for(make_command(files={"index.html": "x"}, share=True))
+    data = b"\xff\xfe" + "https://example.com/ok".encode("utf-16-le")
+    assert ContentPolicy().check(view, [Material(items[0].file, data)]) is None
+
+
+def test_a_large_word_run_over_the_old_limit_is_still_linted_in_linear_time():
+    import time
+
+    view, items = items_for(make_command(files={"index.html": "x"}, share=True))
+    start = time.monotonic()
+    assert ContentPolicy().check(view, [Material(items[0].file, b"a" * 20_000_000)]) is None
+    assert time.monotonic() - start < 5
 
 
 def test_lint_extension_is_case_insensitive_and_binary_decodes_with_replace():

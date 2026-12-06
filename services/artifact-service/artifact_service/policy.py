@@ -1,16 +1,16 @@
 """Content policy (AD-14), the one copy. Stdlib only.
 
-``publish.py`` keeps its own ``guard()`` until story 5.5; this module is the canonical one. The
-semantics are the same: ``REFUSE_FILES`` is matched against the basename of each file ``path``,
-and ``KEY_MATERIAL`` is searched in the materialized bytes when they are under ``KEY_SCAN_LIMIT``.
+This module is the only copy: story 5.5 deleted the legacy ``guard()`` in publish.py. ``REFUSE_FILES``
+is matched, case-insensitively, against the basename of each file ``path``, and ``KEY_MATERIAL`` is
+searched in the materialized bytes when they are under ``KEY_SCAN_LIMIT``.
 The first file in manifest order wins, and for one file the credential-name rule runs before the
 key-material rule.
 
 The policy is a rule list every producer passes through: a rule is a callable
 ``(view, material) -> Refusal | None`` and ``ContentPolicy`` runs them in order. Story 2.3 adds
 the share ``internal_link`` lint by appending one rule to ``DEFAULT_RULES``: an outsider-facing
-artifact (host ``minio-share``) may not point back into private surfaces. The lint reads text-like
-files of at most 5 MB, and it never runs for an internal artifact. Its hits are links, never the share
+artifact (host ``minio-share``) may not point back into private surfaces. The lint reads every text-like
+file (by extension or media type, any size), and it never runs for an internal artifact. Its hits are links, never the share
 token, so the refusal message is safe to carry in the reply.
 
 Credential-file and key-material messages carry the relative path only. ``internal_link`` messages carry the
@@ -18,6 +18,7 @@ path plus the regex-matched link substrings (never any other content, never the 
 """
 from __future__ import annotations
 
+import codecs
 import re
 from pathlib import PurePosixPath
 from typing import Callable, Sequence
@@ -31,7 +32,6 @@ __all__ = [
     "KEY_SCAN_LIMIT",
     "REFUSE_FILES",
     "INTERNAL_LINK",
-    "LINT_SIZE_LIMIT",
     "SHARE_LINT_EXT",
     "ContentPolicy",
     "Rule",
@@ -40,17 +40,22 @@ __all__ = [
     "key_material",
 ]
 
-# Identical to publish.py (parity-tested while both exist).
-REFUSE_FILES = re.compile(r"(^\.env($|\.)|\.pem$|\.key$|^id_(rsa|ed25519|ecdsa)|^credentials|\.s3cfg$|\.pgpass$)")
-KEY_MATERIAL = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+# DW-10: case-insensitive (``.ENV``, ``ID_RSA``, ``Credentials.json``, ``x.PEM``), plus the keystore and
+# password-manager formats (.p12 .pfx .jks .keystore .ppk .kdbx) and ``.netrc``.
+REFUSE_FILES = re.compile(
+    r"(^\.env($|\.)|\.pem$|\.key$|^id_(rsa|ed25519|ecdsa)|^credentials|\.s3cfg$|\.pgpass$|"
+    r"\.(p12|pfx|jks|keystore|ppk|kdbx)$|\.netrc$)", re.I)
+# A PEM private key (any type), an armored PGP private key block, or a PuTTY .ppk header.
+KEY_MATERIAL = re.compile(rb"-----BEGIN (?:[A-Z ]*PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----|PuTTY-User-Key-File-")
 KEY_SCAN_LIMIT = 5_000_000
-# Links an outsider-facing page must not carry (identical to publish.py's legacy copy, parity-tested).
+# Links an outsider-facing page must not carry.
 INTERNAL_LINK = re.compile(
     r"(s3\.delo\.sh/(?!share/)[\w.-]+|s3\.delo\.sh:\d+|"
     r"(?<![\w.-])(?!s3\.delo\.sh\b|v\.delo\.sh\b)(?:[\w-]+\.)+delo\.sh|192\.168\.\d+\.\d+|"
     r"\b10\.\d+\.\d+\.\d+\b|(?<![\w-])[\w-]+\.ts\.net|op://|localhost:\d+|127\.0\.0\.1)", re.I)
-SHARE_LINT_EXT = {".html", ".htm", ".js", ".mjs", ".css", ".json", ".md", ".txt", ".svg"}
-LINT_SIZE_LIMIT = 5_000_000  # a file over this is not linted (legacy parity: ``> 5_000_000`` skips)
+# DW-18: text a share can carry. A file is linted when its suffix is here or its media type is text-like.
+SHARE_LINT_EXT = {".html", ".htm", ".js", ".mjs", ".css", ".json", ".md", ".txt", ".svg",
+                  ".xml", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".map", ".webmanifest", ".ipynb"}
 MAX_HITS = 12
 
 Rule = Callable[[CommandView, Material], "Refusal | None"]
@@ -71,16 +76,37 @@ def key_material(view: CommandView, item: Material) -> Refusal | None:
     return None
 
 
+def _is_lintable(path: str, media_type: str) -> bool:
+    if PurePosixPath(path).suffix.lower() in SHARE_LINT_EXT:
+        return True
+    bare = (media_type or "").split(";")[0].strip().lower()
+    return bare.startswith("text/") or bare.endswith(("json", "xml"))
+
+
+_BOMS = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
+         (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"), (codecs.BOM_UTF8, "utf-8-sig"))
+
+
+def _texts(data: bytes) -> list[str]:
+    """Every reading of the bytes worth linting: UTF-8 with replacement always (latin-1 text still shows its
+    ASCII links, and a stray BOM in front of ASCII does not hide them), plus UTF-16/32 when a BOM says so."""
+    out = [data.decode("utf-8", errors="replace")]
+    for bom, codec in _BOMS:
+        if data.startswith(bom):
+            out.append(data.decode(codec, errors="replace"))
+            break
+    return out
+
+
 def internal_link(view: CommandView, item: Material) -> Refusal | None:
     """Refuse a shared (``minio-share``) text file that links back into a private surface, unless
     the hit contains one of the command's ``options.allow_link`` substrings."""
     if view.host != "minio-share":
         return None
     path = item.file.path
-    if PurePosixPath(path).suffix.lower() not in SHARE_LINT_EXT or len(item.data) > LINT_SIZE_LIMIT:
+    if not _is_lintable(path, item.file.media_type):
         return None
-    text = item.data.decode("utf-8", errors="replace")
-    hits = {m.group(0) for m in INTERNAL_LINK.finditer(text)
+    hits = {m.group(0) for text in _texts(item.data) for m in INTERNAL_LINK.finditer(text)
             if not any(allowed.lower() in m.group(0).lower() for allowed in view.allow_link)}
     if not hits:
         return None
