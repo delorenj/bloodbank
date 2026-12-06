@@ -87,6 +87,11 @@ Usage:
                                 # object republished, unsafe-path under the current rules)
   python3 main.py --move-folder SRC DST [--no-remap] [--no-relink]
       # move/merge a vault folder, remap its slugs (--no-remap: this batch only)
+  python3 main.py --adopt-ownership [--split] [--apply] [--facts-file PATH]
+      # DW-37: files projected before ownership rows existed get their rows from the recorded facts' shas
+      # (a file equal to none of its artifact's revisions is a hand edit and is left alone); a -<sha8> sibling
+      # holding the current bytes replaces the stale primary; --split divides a folder two artifacts share.
+      # Dry run unless --apply; see adopt.py.
   # --hold-resolve-map, --resolve --apply and --hold-retry spend the same
   # --max-files/--max-bytes/--rate budget as --backfill; the rest stays held.
   python3 main.py --backfill    # dry run: counts of the recorded published facts
@@ -142,7 +147,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo
 
 _HERE = Path(__file__).resolve().parent
@@ -164,6 +169,7 @@ from artifact_lib import (
     sha256_bytes,
 )
 from sidecar import SidecarState  # state-db conventions shared for perms
+import adopt as adopt_mod
 import backfill as backfill_mod
 import fact_history
 import resolver
@@ -1257,6 +1263,15 @@ class ProjectorState:
                     )
         return n
 
+    def repoint_projections(self, artifact_id: str, old: str, new: str) -> int:
+        """Point ONE artifact's projection rows from folder `old` to `new` (a split of a folder two artifacts
+        shared; `rewrite_projection_paths` is by path and would drag the other artifact along)."""
+        with self._db:
+            return self._db.execute(
+                "UPDATE projections SET vault_path = ? WHERE vault_path = ? AND artifact_id = ?",
+                (new, old, artifact_id),
+            ).rowcount
+
     # ── the published input's own files ───────────────────────────────────
 
     def owned_file(self, vault_path: str) -> dict[str, Any] | None:
@@ -1340,9 +1355,14 @@ class Projector:
         mapping_path: Path | None = None,
         fetcher: Fetcher | None = None,
         projects_base_url: str | None = None,
+        history: Callable[[str], Mapping[str, Mapping[str, int]]] | None = None,
     ):
         self.state = state
         self.writer = writer
+        # artifact_id -> {manifest path: {sha256: bytes}} over every fact the artifact ever published. Only
+        # asked on the rare republish whose primary file has no ownership row (a file written before the
+        # epic 4 gate); None (tests, offline runs) keeps the old behaviour: the new bytes take a sibling.
+        self.history = history
         self.store_root = store_root
         self.tz = tz
         self.mapping_path = mapping_path
@@ -1679,6 +1699,8 @@ class Projector:
             target = folder.joinpath(*item.path.split("/"))
             owned = self.state.owned_file(str(target))
             owned_sha = owned["sha256"] if owned and owned["artifact_id"] == plan.artifact_id else None
+            if owned is None:
+                owned_sha = self._adopt_stale_primary(plan, folder, target, item)
             try:
                 write, actual = self.writer.write(
                     path=target,
@@ -1744,6 +1766,41 @@ class Projector:
         if plan.skipped:
             where += f"; not copied: {len(plan.skipped)} hidden/over-long path(s) ({', '.join(x[:40] for x in plan.skipped[:3])})"
         return {"kind": "projected", "detail": f"{kind}: {where} ({summary})", "write": kind}
+
+    def _adopt_stale_primary(self, plan: PublishedPlan, folder: Path, target: Path, item: PublishedFile) -> str | None:
+        """DW-37 self-heal. A file the sink wrote before ownership rows existed has no row, so a republish
+        never took it over: the new bytes landed in a `-<sha8>` sibling, and the next republish replaced
+        that sibling and left the stale primary beside it forever. When this artifact already owns such a
+        sibling for the same path, and the primary holds bytes one of THIS artifact's own earlier facts
+        listed for it (the sink's own copy, not a hand edit), record the primary as owned with those bytes
+        and return them: the write below then replaces it in place and the sibling goes with the manifest
+        sweep. None (nothing adopted) in every other case, and when no history source is configured."""
+        if self.history is None:
+            return None
+        existing = self.writer.read_existing(target)
+        if existing is None or sha256_bytes(existing) == item.sha256:
+            return None
+        head, _, leaf = item.path.rpartition("/")
+        stem, suffix = Path(leaf).stem, Path(leaf).suffix
+        sibling = re.compile(rf"^{re.escape(stem)}-[0-9a-f]{{8}}{re.escape(suffix)}$")
+        owns_sibling = any(
+            (row["rel"].rpartition("/")[0] == head) and sibling.match(row["rel"].rpartition("/")[2])
+            for row in self.state.owned_files_in(str(folder), plan.artifact_id)
+        )
+        if not owns_sibling:
+            return None
+        try:
+            known = self.history(plan.artifact_id).get(item.path) or {}
+        except Exception as exc:  # noqa: BLE001  (a source error means: behave as before, never fail the fact)
+            log.warning("sha history of %s unavailable (%s): %s", plan.artifact_id, type(exc).__name__, exc)
+            return None
+        have = sha256_bytes(existing)
+        if have not in known:
+            return None  # not a revision this artifact ever published: a hand edit, left alone
+        self.state.own_file(
+            vault_path=str(target), artifact_id=plan.artifact_id, folder=str(folder), rel=item.path, sha256=have
+        )
+        return have
 
     def _write_note(self, date_dir: Path, plan: PublishedPlan, note: bytes) -> tuple[str, Path]:
         """Write the pointer note, unless this location's note is already there.
@@ -2525,6 +2582,30 @@ def run_backfill(projector: Projector, args: argparse.Namespace) -> int:
     return 0
 
 
+def run_adopt_ownership(projector: Projector, args: argparse.Namespace) -> int:
+    """--adopt-ownership: give the files the sink wrote before ownership rows existed their rows (and collapse
+    `-<sha8>` siblings into the primary); --split also divides folders two artifacts share. Dry run unless
+    --apply. One JSON document on stdout; exit 2 when the fact history cannot be read."""
+    try:
+        facts_file = getattr(args, "facts_file", None)
+        facts, _unreadable = (
+            fact_history.read_jsonl(facts_file) if facts_file else fact_history.read_candystore()
+        )
+    except fact_history.FactSourceError as exc:
+        print(f"adopt source error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        job = adopt_mod.Adoption(projector, facts, split=getattr(args, "split", False),
+                                 apply=getattr(args, "apply", False), log=log.info,
+                                 strip_frontmatter=strip_editor_frontmatter, note_identity=pointer_note_identity)
+        report = job.run()
+    except vault_moves.MoveError as exc:
+        print(f"adopt refused: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2))
+    return 0
+
+
 async def amain(args: argparse.Namespace) -> int:
     try:
         mapping = load_mapping(args.mapping or _env("ARTIFACT_VAULT_MAPPING", ""))
@@ -2542,7 +2623,8 @@ async def amain(args: argparse.Namespace) -> int:
         tz = _env("ARTIFACT_VAULT_TZ", "America/New_York")
         mapping_file = args.mapping or _env("ARTIFACT_VAULT_MAPPING", "")
         projector = Projector(state=state, writer=writer, store_root=store_root, tz=tz,
-                              mapping_path=Path(mapping_file) if mapping_file else None)
+                              mapping_path=Path(mapping_file) if mapping_file else None,
+                              history=fact_history.artifact_shas)
 
         if args.holds:
             print(json.dumps(state.holds(include_resolved=args.all), indent=2))
@@ -2581,6 +2663,8 @@ async def amain(args: argparse.Namespace) -> int:
             return 0
         if getattr(args, "backfill", False):
             return run_backfill(projector, args)
+        if getattr(args, "adopt_ownership", False):
+            return run_adopt_ownership(projector, args)
         if getattr(args, "resolve", None) is not None:
             # Dry run unless --apply: show what the resolver would do per held slug.
             registry = resolver.fetch_registry(_env("ARTIFACT_VAULT_REGISTRY_URL", resolver.DEFAULT_REGISTRY_URL))
@@ -2755,7 +2839,15 @@ def main() -> int:
         "--backfill", action="store_true",
         help="project recorded published facts that never reached the vault (dry-run counts unless --apply)",
     )
-    parser.add_argument("--facts-file", metavar="PATH", help="with --backfill: read facts from a JSONL file, not Candystore")
+    parser.add_argument("--facts-file", metavar="PATH",
+                        help="with --backfill or --adopt-ownership: read facts from a JSONL file, not Candystore")
+    parser.add_argument(
+        "--adopt-ownership", action="store_true",
+        help=("record ownership of the files the sink wrote before ownership rows existed (a file equal to one of "
+              "its artifact's own fact revisions), collapse their -<sha8> siblings; dry run unless --apply"),
+    )
+    parser.add_argument("--split", action="store_true",
+                        help="with --adopt-ownership: divide folders two artifacts share, one folder per artifact")
     parser.add_argument("--max-files", type=int, default=backfill_mod.DEFAULT_MAX_FILES,
                         help="per-run budget of planned vault files for --backfill --apply, --hold-retry, --hold-resolve-map and --resolve --apply (default %(default)s)")
     parser.add_argument("--max-bytes", type=int, default=backfill_mod.DEFAULT_MAX_BYTES,
