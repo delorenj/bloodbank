@@ -216,7 +216,13 @@ def test_two_slugs_sending_one_name_share_an_ordering_location_and_one_url(v):
     v.deliver(a)
     outcome, _ = v.deliver(b)
     assert outcome.state == "published", terminal(v)  # not token_conflict
-    assert v.ledger.head(f"r2-video|{NAME}")["head_key"] == contract.validate_command(b).dedupe_key
+    # DW-40: the location keeps the identity of the project that first published the name, so beta's
+    # head key is alpha's formula and every fact and reply names alpha's artifact id.
+    head = v.ledger.head(f"r2-video|{NAME}")
+    claimed_b = contract.validate_command(b).with_identity("alpha", "alpha", va.artifact_id)
+    assert (head["slug"], head["head_key"]) == ("alpha", claimed_b.dedupe_key)
+    assert {d["data"]["artifact"]["artifact_id"] for d in replies(v) if "artifact" in d["data"]} == {va.artifact_id}
+    assert {d["data"]["project"]["slug"] for d in v.bus.fact_docs()} == {"alpha"}
     assert len(v.bus.fact_docs()) == 2
     assert {d["data"]["artifact"]["entry_url"] for d in replies(v)} == {url_of(T1)}
     assert paths_under(v, T1) and v.vsink.deletes  # beta replaced alpha's media under the one URL
@@ -245,7 +251,9 @@ def test_two_slugs_sending_one_name_serialize_on_one_head(v):
     for t in threads:
         t.join(30)
     assert peak and max(peak) == 1
-    assert sorted(v.states()).count("published") == 2
+    # Identical content under one name is one artifact whichever project sends it: whichever came
+    # second finds the head it just left (DW-21 for r2-video), so it is `duplicate`, not a second build.
+    assert sorted(s for s in v.states() if s != "accepted") == ["duplicate", "published"]
 
 
 # ---------------------------------------------------------------- partial upload, republish

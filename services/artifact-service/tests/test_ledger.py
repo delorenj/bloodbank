@@ -15,7 +15,7 @@ COLUMNS = {
     "ledger": ["command_id", "idempotency_key", "artifact_id", "state", "final", "reply_json", "updated_at"],
     "location": [
         "location", "artifact_id", "head_key", "head_meta_sha256", "watermark", "deleted",
-        "share_token_sha256", "head_seq", "head_fact_id",
+        "share_token_sha256", "head_seq", "head_fact_id", "slug", "project_name",
     ],
     "outbox": ["event_id", "command_id", "envelope_json", "created_at", "published_at"],
     "video_token": ["name", "token", "basis", "command_id", "decided_at"],
@@ -220,8 +220,8 @@ def test_an_older_ledger_gains_head_seq_without_losing_rows(tmp_path):
     path = tmp_path / "state.sqlite3"
     Ledger(path).close()
     db = sqlite3.connect(path)
-    db.execute("ALTER TABLE location DROP COLUMN head_fact_id")
-    db.execute("ALTER TABLE location DROP COLUMN head_seq")
+    for column in ("project_name", "slug", "head_fact_id", "head_seq"):
+        db.execute(f"ALTER TABLE location DROP COLUMN {column}")
     db.execute(
         "INSERT INTO location VALUES('L','a','k','m','2026-12-04T16:00:00Z',0,NULL)"
     )
@@ -366,7 +366,8 @@ def test_an_older_ledger_gains_head_fact_id_without_losing_rows(tmp_path):
     path = tmp_path / "state.sqlite3"
     Ledger(path).close()
     db = sqlite3.connect(path)
-    db.execute("ALTER TABLE location DROP COLUMN head_fact_id")
+    for column in ("project_name", "slug", "head_fact_id"):
+        db.execute(f"ALTER TABLE location DROP COLUMN {column}")
     db.execute("INSERT INTO location VALUES('L','a','k','m','2026-12-04T16:00:00Z',0,NULL,7)")
     db.commit()
     db.close()
@@ -455,5 +456,83 @@ def test_a_deleted_command_counts_as_a_success_for_the_seed(tmp_path):
             reply_json="{}", now="2026-12-05T10:00:00Z",
         )
         assert ledger.last_success_time() == "2026-12-05T10:00:00Z"
+    finally:
+        ledger.close()
+
+
+# ---------------------------------------------------------------- DW-40/41: the location's identity
+
+
+def test_the_location_head_remembers_its_project_identity(tmp_path):
+    ledger = Ledger(tmp_path / "state.sqlite3")
+    try:
+        loc = {
+            "location": "L", "artifact_id": "a", "head_key": "k", "head_meta_sha256": "m",
+            "watermark": NOW, "deleted": 0, "share_token_sha256": None, "head_seq": None,
+            "slug": "alpha", "project_name": "Alpha",
+        }
+        commit(ledger, location=loc)
+        head = ledger.head("L")
+        assert (head["slug"], head["project_name"]) == ("alpha", "Alpha")
+        # a write that does not know the identity (no columns) never erases it
+        commit(ledger, command_id="c2", location={k: v for k, v in loc.items() if k not in ("slug", "project_name")})
+        head = ledger.head("L")
+        assert (head["slug"], head["project_name"]) == ("alpha", "Alpha")
+        # a write that does know it replaces it (a tombstoned location claimed by another project)
+        commit(ledger, command_id="c3", location={**loc, "slug": "beta", "project_name": "Beta"})
+        assert ledger.head("L")["slug"] == "beta"
+    finally:
+        ledger.close()
+
+
+def test_an_older_ledger_recovers_each_locations_identity_from_its_facts(tmp_path):
+    """The live file predates the identity columns: opening it names every location whose fact the outbox
+    still holds, and leaves the rest NULL (the sending command's identity then stands)."""
+    import json
+
+    path = tmp_path / "state.sqlite3"
+    ledger = Ledger(path)
+    fact = {"data": {"project": {"slug": "alpha", "name": "Alpha Project"}, "artifact": {"artifact_id": "a-known"}}}
+    commit(ledger, "c1", outbox={"event_id": "e1", "envelope_json": json.dumps(fact)})
+    for loc, aid in (("known", "a-known"), ("unknown", "a-unknown")):
+        commit(ledger, f"c-{loc}", location={
+            "location": loc, "artifact_id": aid, "head_key": "k", "head_meta_sha256": "m",
+            "watermark": NOW, "deleted": 0, "share_token_sha256": None, "head_seq": None,
+        })
+    ledger.close()
+    db = sqlite3.connect(path)
+    for column in ("project_name", "slug"):
+        db.execute(f"ALTER TABLE location DROP COLUMN {column}")
+    db.commit()
+    db.close()
+    ledger = Ledger(path)
+    try:
+        known, unknown = ledger.head("known"), ledger.head("unknown")
+        assert (known["slug"], known["project_name"]) == ("alpha", "Alpha Project")
+        assert (unknown["slug"], unknown["project_name"]) == (None, None)
+    finally:
+        ledger.close()
+
+
+# ---------------------------------------------------------------- DW-22: a terminal fate for an orphan
+
+
+def test_an_old_failed_row_is_abandoned_final_and_still_open_to_a_resend(tmp_path):
+    from artifact_service.ledger import ABANDONED
+
+    ledger = Ledger(tmp_path / "state.sqlite3")
+    try:
+        commit(ledger, "old", state="failed", final=False)  # updated_at NOW
+        commit(ledger, "pub")  # a final row is never touched
+        assert ledger.abandon_stale("2026-12-03T00:00:00Z") == []  # not older than the cutoff
+        assert ledger.abandon_stale("2026-12-05T00:00:00Z") == ["old"]
+        row = ledger.row("old")
+        assert (row["state"], row["final"]) == (ABANDONED, 1)
+        assert row["reply_json"] == '{"id":"r"}'  # the record of what was last said stays
+        assert ledger.row("pub")["state"] == "published"
+        assert ledger.abandon_stale("2026-12-05T00:00:00Z") == []  # idempotent
+        assert ledger.final_reply("old") is None  # a resend that still arrives re-runs the pipeline
+        assert commit(ledger, "old") is True  # and its answer replaces the abandoned row
+        assert ledger.row("old")["state"] == "published"
     finally:
         ledger.close()

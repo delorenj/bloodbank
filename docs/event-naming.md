@@ -1024,6 +1024,22 @@ destination only subscribes to the fact.
   receipt. For `r2-video` the ordering location is `r2-video|<name>` (the URL
   `<token>/<name>` does not depend on the project), and the head also stores
   `head_fact_id`, the fact the head answers a duplicate with.
+- **Location identity (DW-21, DW-40, DW-41).** An existing location's identity
+  is the ledger's, never the sender's. The location row stores the `slug`,
+  project `name` and `artifact_id` of the project that first published it, and
+  while the location is live every later command at it (create or delete) is
+  answered, and its fact built, with that identity: `data.project`, the
+  `ordering_key` bucket and `artifact_id` are the first project's, so a share URL
+  (`<token>/<name>`) or an `r2-video` name published from a second project is ONE
+  artifact. The same bytes from another project are `duplicate`; new bytes are a
+  new event of the same `artifact_id`; a `deleted` fact and reply carry the id of
+  the fact they retire. The reply's `idempotency_key` stays the sending command's.
+  A deleted location is free again (the next sender claims it), a row that
+  predates the identity columns and no fact names keeps the sender's identity,
+  and `minio-projects` and `minio-private` locations hold the slug, so they never
+  cross projects. A second project is mapped, not rejected: video.py takes its
+  slug from the current directory, so rejecting would break republishing a URL
+  from another directory.
 - **Reply data.** `schema_version`, `command_id`, `idempotency_key`, `state`,
   `artifact? {artifact_id, host, kind, name, url_date?, entry_url?,
   share_token_sha256?, file_count, bytes_total, manifest_sha256}` (host
@@ -1041,9 +1057,11 @@ destination only subscribes to the fact.
   `ordering_key` bucket is the only carrier of the slug. Envelope: producer and
   service `artifact-service`; `causationid` equals `data.command_id`;
   `correlationid` and `actor` are the command's. The validator recomputes
-  `artifact_id` (the location) and, except for `r2-video`, `idempotency_key`
-  (location plus manifest) whenever `artifact` is present; a video key also
-  covers options a reply does not carry, so the command binds it. A `minio-share` reply never carries `entry_url`
+  `artifact_id` (the location) and, except for `r2-video` and `minio-share`,
+  `idempotency_key` (location plus manifest) whenever `artifact` is present; a
+  video key also covers options a reply does not carry, so the command binds it,
+  and a share key is the sending command's own (see **Location identity**).
+  A `minio-share` reply never carries `entry_url`
   or the token (only `share_token_sha256`); a `minio-private` reply carries no
   URL field at all; `indexes` accompany a `minio-projects` artifact only.
 - **State machine.** `state` is `accepted` | `published` | `duplicate` |
@@ -1071,7 +1089,7 @@ destination only subscribes to the fact.
   in exactly one field, `command.data.artifact.share_token`; replies and facts
   carry `share_token_sha256` only, and a `share_token` key in either is refused.
 - Fixtures: `services/agent-hooks/tests/fixtures/project.artifact.create.command.{inline,ref,share,video,gallery}.json`,
-  `project.artifact.create.reply.{accepted,published,duplicate,superseded,rejected,failed,video.published}.json`,
+  `project.artifact.create.reply.{accepted,published,duplicate,superseded,rejected,failed,video.published,share.claimed}.json`,
   `project.artifact.published.{service,video}.json`. Tests:
   `test_project_artifact_create.py`, `test_project_artifact_published.py`,
   `test_bb_emit_artifact_create.py`, chained into `mise run smoketest:schemas` and
@@ -1117,6 +1135,13 @@ the fact. No client deletes storage itself.
   named by the token's hash, never the token). `event_ids` is present exactly when the
   state is `deleted`; `error` exactly when it is `rejected` or `failed` (a `rejected`
   error is not retryable).
+- **Identity of what a delete retires (DW-40, DW-41).** The `artifact_id` of the reply and
+  of the `deleted` fact is the ledger's id for the location (see "Location identity" in
+  11.4.1), not a fresh uuid5 of the sending project: a share or `r2-video` delete sent from
+  another project names the project that published it (`data.project`, the reply's
+  `ordering_key` bucket) and the id of the `published` fact it retires, so a consumer joins
+  create to delete on `artifact_id`. The command's own `idempotency_key` still follows the
+  sender's slug. A delete of a location with no head names the sender's own id.
 - **States.** `deleted`: objects were removed, or a live head existed with its storage
   already gone (`objects_deleted` 0); one fact. `absent`: nothing there or already
   deleted; no fact, but the watermark still moves so an older create resend cannot

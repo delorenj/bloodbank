@@ -863,6 +863,23 @@ class NegativeReply(Gates):
         env["data"]["artifact"]["share_token_sha256"] = SHA_A  # artifact_id/key no longer match
         self.contract_fails(env, "artifact_id")
 
+    def test_share_reply_of_a_location_another_project_published_keeps_the_senders_key(self):
+        """DW-21: a share URL is one location whichever project sends, so the reply names the location's
+        artifact id (the first project's slug, in the ordering_key) and the SENDING command's own key."""
+        env = load("reply.share.claimed")
+        self.assertEqual(env["ordering_key"], "project:alpha")
+        self.ok(env)
+        # the id is still recomputed: it must be made of the slug the reply names
+        env["ordering_key"] = "project:bloodbank"
+        self.contract_fails(env, "artifact_id")
+        # the key of a share reply is not recomputed (the sender's slug is not in the reply) ...
+        env = load("reply.share.claimed")
+        env["data"]["idempotency_key"] = str(uuid.uuid4())
+        self.ok(env)
+        # ... but every other host's key still is
+        env = self.mutate(lambda e: e["data"].update(idempotency_key=str(uuid.uuid4())))
+        self.contract_fails(env, "idempotency_key must recompute")
+
     def test_reply_without_artifact_does_not_recompute(self):
         self.ok(reply("rejected"))
 

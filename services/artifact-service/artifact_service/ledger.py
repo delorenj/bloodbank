@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-__all__ = ["Ledger", "default_path", "fake_storage_path", "read_dead_letters", "read_snapshot"]
+__all__ = ["ABANDONED", "Ledger", "default_path", "fake_storage_path", "read_dead_letters", "read_snapshot"]
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger (
@@ -34,7 +34,10 @@ CREATE TABLE IF NOT EXISTS location (
     watermark         TEXT NOT NULL,
     deleted           INTEGER NOT NULL DEFAULT 0,
     share_token_sha256 TEXT,
-    head_seq          INTEGER
+    head_seq          INTEGER,
+    head_fact_id      TEXT,
+    slug              TEXT,
+    project_name      TEXT
 );
 CREATE TABLE IF NOT EXISTS outbox (
     event_id      TEXT PRIMARY KEY,
@@ -75,6 +78,8 @@ CREATE TABLE IF NOT EXISTS dead_letter (
 );
 """
 
+ABANDONED = "abandoned"  # DW-22: the terminal fate of a retryable ``failed`` row nobody can rescue
+
 _LOCATION_COLUMNS = (
     "location",
     "artifact_id",
@@ -85,8 +90,10 @@ _LOCATION_COLUMNS = (
     "share_token_sha256",
     "head_seq",
     "head_fact_id",
+    "slug",
+    "project_name",
 )
-_OPTIONAL_LOCATION_COLUMNS = ("head_seq", "head_fact_id")  # absent from a row means NULL
+_OPTIONAL_LOCATION_COLUMNS = ("head_seq", "head_fact_id", "slug", "project_name")  # absent from a row means NULL
 
 
 def default_path() -> Path:
@@ -197,6 +204,34 @@ class Ledger:
             self._db.execute("ALTER TABLE location ADD COLUMN head_seq INTEGER")
         if "head_fact_id" not in columns:  # epic 3 gate: the fact a video head answers a duplicate with
             self._db.execute("ALTER TABLE location ADD COLUMN head_fact_id TEXT")
+        if "slug" not in columns:  # DW-40/41: the project the location's artifact_id is made of
+            self._db.execute("ALTER TABLE location ADD COLUMN slug TEXT")
+        if "project_name" not in columns:
+            self._db.execute("ALTER TABLE location ADD COLUMN project_name TEXT")
+        self._backfill_identity()
+
+    def _backfill_identity(self) -> None:
+        """Give a location row written before the identity columns its slug and project name, read from the
+        facts the outbox holds (a fact names its artifact_id, slug and project name). A row no fact names
+        stays NULL: its identity is then the sending command's, exactly as before."""
+        todo = self._db.execute(
+            "SELECT location, artifact_id FROM location WHERE slug IS NULL OR project_name IS NULL"
+        ).fetchall()
+        if not todo:
+            return
+        identity: dict[str, tuple[str, str]] = {}
+        for (envelope_json,) in self._db.execute("SELECT envelope_json FROM outbox ORDER BY created_at"):
+            try:
+                data = json.loads(envelope_json)["data"]
+                identity[data["artifact"]["artifact_id"]] = (data["project"]["slug"], data["project"]["name"])
+            except (ValueError, KeyError, TypeError):
+                continue
+        for location, artifact_id in todo:
+            found = identity.get(artifact_id)
+            if found:
+                self._db.execute(
+                    "UPDATE location SET slug = ?, project_name = ? WHERE location = ?", (*found, location)
+                )
 
     def _secure(self) -> None:
         for suffix in ("", "-wal", "-shm"):
@@ -225,9 +260,10 @@ class Ledger:
 
     def final_reply(self, command_id: str) -> str | None:
         """The stored reply of a FINAL row (published|duplicate|superseded|rejected), else None.
-        A ``failed`` row is not final: a resend re-runs the pipeline (AD-7)."""
+        A ``failed`` row is not final: a resend re-runs the pipeline (AD-7). An ``abandoned`` row (DW-22)
+        is final for counting but answers nothing: a resend that still arrives re-runs the pipeline too."""
         found = self.row(command_id)
-        if found is not None and found["final"]:
+        if found is not None and found["final"] and found["state"] != ABANDONED:
             return found["reply_json"]
         return None
 
@@ -352,9 +388,9 @@ class Ledger:
             db.execute("BEGIN IMMEDIATE")
             try:
                 existing = db.execute(
-                    "SELECT final FROM ledger WHERE command_id = ?", (command_id,)
+                    "SELECT final, state FROM ledger WHERE command_id = ?", (command_id,)
                 ).fetchone()
-                if existing is not None and existing[0]:
+                if existing is not None and existing[0] and existing[1] != ABANDONED:
                     db.execute("ROLLBACK")
                     return False
                 db.execute(
@@ -378,14 +414,16 @@ class Ledger:
                     )
                     db.execute(
                         "INSERT INTO location(location, artifact_id, head_key, head_meta_sha256, "
-                        "watermark, deleted, share_token_sha256, head_seq, head_fact_id) "
-                        "VALUES(?,?,?,?,?,?,?,?,?) "
+                        "watermark, deleted, share_token_sha256, head_seq, head_fact_id, slug, project_name) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?) "
                         "ON CONFLICT(location) DO UPDATE SET artifact_id=excluded.artifact_id, "
                         "head_key=excluded.head_key, head_meta_sha256=excluded.head_meta_sha256, "
                         "watermark=excluded.watermark, deleted=excluded.deleted, "
                         "share_token_sha256=excluded.share_token_sha256, "
                         "head_seq=MAX(COALESCE(location.head_seq, 0), COALESCE(excluded.head_seq, 0)), "
-                        "head_fact_id=excluded.head_fact_id",
+                        "head_fact_id=excluded.head_fact_id, "
+                        "slug=COALESCE(excluded.slug, location.slug), "
+                        "project_name=COALESCE(excluded.project_name, location.project_name)",
                         values,
                     )
                 if dead_letter is not None:
@@ -483,6 +521,27 @@ class Ledger:
                 "UPDATE outbox SET published_at = ? WHERE event_id = ? AND published_at IS NULL",
                 (now, event_id),
             )
+
+    def abandon_stale(self, older_than: str) -> list[str]:
+        """DW-22: give a retryable ``failed`` row nobody can rescue a terminal fate. A row still ``failed``
+        and not updated since ``older_than`` (an ISO time) becomes ``abandoned`` and final: its stored reply
+        stays for the record, it stops counting as non-final, and a resend that still arrives re-runs the
+        pipeline anyway (``final_reply`` and ``commit`` both treat it as open). Returns the command ids."""
+        with self._lock:
+            found = [
+                row[0]
+                for row in self._db.execute(
+                    "SELECT command_id FROM ledger WHERE final = 0 AND state = 'failed' AND updated_at < ? "
+                    "ORDER BY updated_at",
+                    (older_than,),
+                )
+            ]
+            for command_id in found:
+                self._db.execute(
+                    "UPDATE ledger SET state = ?, final = 1 WHERE command_id = ? AND final = 0 AND state = 'failed'",
+                    (ABANDONED, command_id),
+                )
+            return found
 
     def tombstone(self, location: str) -> bool:
         """Mark a location deleted (AD-17) so the same content republished later is applied,

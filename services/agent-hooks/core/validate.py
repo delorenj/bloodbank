@@ -1649,6 +1649,11 @@ def _create_reply_artifact(artifact: object, slug: str, data: dict) -> dict:
     if host == PROJECT_ARTIFACT_CREATE_VIDEO_HOST:
         # The video key also covers the options, which a reply does not carry: the command binds it.
         return artifact
+    if host == "minio-share":
+        # A share URL is token + name, whatever project sent the command, so the service answers with the
+        # identity the ledger holds for that URL (the project that first published it), while the reply's
+        # idempotency_key stays the SENDING command's own (its slug can differ). The command binds the key.
+        return artifact
     expected_key = project_artifact_idempotency_key(*location_args[:4], artifact["manifest_sha256"], location_args[4])
     if data.get("idempotency_key") != expected_key:
         raise ContractViolation(

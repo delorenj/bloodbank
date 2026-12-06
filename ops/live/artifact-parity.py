@@ -64,7 +64,8 @@ Legs (each answers "is everything that exists also on the bus / downstream?"):
              the exit code (all through leg_clean); systemic hook loss (a CLI's PostToolUse broken) is far over
              its budget, so it still breaks the streak and alerts. --hook-unpaired-budget 0 is strict.
   command    the artifact.create command door (artifact-service, I-16): ledger rows that are
-             not terminal (`failed`, final 0), `published` rows (within --window-days) whose
+             not terminal (`failed`, final 0; the service gives a retryable failed row nobody
+             resent for 14 days the final state `abandoned`, DW-22), `published` rows (within --window-days) whose
              fact is not in Candystore (fact id = outbox event_id, else idempotency_key),
              outbox rows never published, client spool `.rejected/` records and stale
              pending spool entries. Reads the service sqlite (--service-db, mode=ro) and the

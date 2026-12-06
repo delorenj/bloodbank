@@ -20,7 +20,7 @@ import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Mapping, Protocol
 
@@ -76,6 +76,10 @@ MAX_NAK_DELAY = 300
 LOCK_POLL_S = 10.0  # a worker waiting for a lock sends +WPI at least this often
 FAST_LANE_MAX_BYTES = 1 << 30  # DW-17: the fast lane holds every file in memory; mirrored in skillex bus.py
 DISK_MESSAGE = "not enough free disk on the encoder to take this source; free space and resend"
+# DW-22: a retryable `failed` row nobody has resent for this long is `abandoned`. Longer than everything that
+# can still rescue it: the staging ILM is 10 days, the command stream keeps a message 1 day, and the client's
+# resend backoff tops out at 1 day. A resend that still arrives re-runs the pipeline regardless.
+ABANDON_AFTER = timedelta(days=14)
 HEARTBEAT_S = 10.0  # +WPI cadence while a blocking port call (a staging download, a sink upload) runs
 
 
@@ -373,6 +377,14 @@ class Pipeline:
                 published += 1
         return published
 
+    def sweep_orphans(self) -> list[str]:
+        """DW-22: mark retryable ``failed`` rows older than ``ABANDON_AFTER`` as ``abandoned`` (final, so
+        they stop counting as non-final in parity). Returns the command ids; ids only are logged."""
+        found = self.ledger.abandon_stale(contract.iso(self.ports.clock() - ABANDON_AFTER))
+        for command_id in found:
+            log.info("command %s abandoned: failed and not resent for %d days", command_id, ABANDON_AFTER.days)
+        return found
+
     # ------------------------------------------------------------------ bookkeeping
 
     def _begin(self, command_id: str) -> bool:
@@ -545,6 +557,7 @@ class Pipeline:
         with self._location(view.location, delivery):
             delivery.progress()
             head = self.ledger.head(view.location)
+            view = self._claimed(view, head)
             now = ports.clock()
 
             if (
@@ -676,6 +689,7 @@ class Pipeline:
         with self._location(view.location, delivery):
             delivery.progress()
             head = self.ledger.head(view.location)
+            view = self._retiring(view, head)
             now = ports.clock()
 
             # The same watermark and sequence rules as create: an older intent that arrives late
@@ -794,6 +808,10 @@ class Pipeline:
             "share_token_sha256": view.share_token_sha256,
             "head_seq": head_seq,
             "head_fact_id": None,
+            # The identity the row already had (this view carries it when it was known); an unrecovered
+            # legacy row stays unrecovered rather than being given a slug its artifact_id was not made of.
+            "slug": view.slug if head is None else head.get("slug"),
+            "project_name": view.project_name if head is None else head.get("project_name"),
         }
 
     # ------------------------------------------------------------------ video
@@ -812,7 +830,9 @@ class Pipeline:
         sent = view.video["token"]  # type: ignore[index]
         token, basis = self._resolve_token(delivery, view)
         view = self._with_token(view, token)
-        self._announce(delivery, view, url_changed=token != sent)
+        # The interim reply names the identity the location already has (a read; the terminal reply is
+        # built from the head read again under the lock).
+        self._announce(delivery, self._claimed(view, self.ledger.head(view.location)), url_changed=token != sent)
 
         with self._location(view.location, delivery):
             delivery.progress()
@@ -827,6 +847,7 @@ class Pipeline:
             if changed:
                 self._record_override(view, sent, bound, now)
             head = self.ledger.head(view.location)
+            view = self._claimed(view, head)
             now = ports.clock()
 
             fact_id = self._video_duplicate(delivery, view, head)
@@ -1122,6 +1143,30 @@ class Pipeline:
             "actor": view.actor,
         }
 
+    @staticmethod
+    def _claimed(view: CommandView, head: dict | None) -> CommandView:
+        """DW-21/40: a create applied to a location that is live in the ledger carries THAT location's
+        identity (artifact id, project slug and name), whatever project sent it. A share URL is token + name
+        and an r2-video URL is token + name too, so a second project's command is the same artifact: the
+        fact, the reply and the duplicate check all name what the ledger already holds. A deleted location
+        is free again (the sender claims it), a location with no recoverable identity keeps the sender's,
+        and a host whose location holds the slug (minio-projects, minio-private) is never rebound."""
+        if head is None or head["deleted"]:
+            return view
+        known = contract.head_identity(head)
+        if known is None or known[0] == view.slug:
+            return view
+        return view.with_identity(*known)
+
+    @staticmethod
+    def _retiring(view: DeleteView, head: dict | None) -> DeleteView:
+        """DW-40/41: a delete retires the artifact the ledger holds at its location, so its fact and reply
+        carry that artifact's id and slug (also for a tombstoned head: the id of what was retired)."""
+        known = contract.head_identity(head)
+        if known is None or known[0] == view.slug:
+            return view
+        return view.with_identity(*known)
+
     def _location_row(
         self, delivery: Delivery, view: CommandView, head: dict | None, fact_id: str | None = None
     ) -> dict:
@@ -1144,6 +1189,8 @@ class Pipeline:
             "share_token_sha256": view.share_token_sha256,
             "head_seq": head_seq,
             "head_fact_id": fact_id,
+            "slug": view.slug,
+            "project_name": view.project_name,
         }
 
     @staticmethod

@@ -47,6 +47,7 @@ BRIDGE_TIMEOUT_S = 10.0
 FETCH_MAX = 8
 OUTBOX_EVERY_S = 5.0
 METRICS_EVERY_S = 30.0
+SWEEP_EVERY_S = 3600.0  # DW-22: the orphan sweep
 FETCH_RETRY_S = 2.0
 MAX_FETCH_FAILURES = 15
 
@@ -232,7 +233,8 @@ class Runtime:
             await asyncio.to_thread(self.pipeline.drain_outbox)
             await self._seed_last_success()
             await self._write_metrics(js)
-            last_drain = last_metrics = time.monotonic()
+            await asyncio.to_thread(self._sweep_orphans)
+            last_drain = last_metrics = last_sweep = time.monotonic()
             fetch_failures = 0
 
             while not self._stop.is_set():
@@ -243,6 +245,9 @@ class Runtime:
                 if now - last_metrics >= METRICS_EVERY_S:
                     await self._write_metrics(js)
                     last_metrics = time.monotonic()
+                if now - last_sweep >= SWEEP_EVERY_S:
+                    await asyncio.to_thread(self._sweep_orphans)
+                    last_sweep = time.monotonic()
                 await asyncio.to_thread(lanes.tick)
 
                 free = lanes.free_slots()
@@ -326,6 +331,13 @@ class Runtime:
                 self.stats.seed_last_success(contract.parse_time(newest).timestamp())
         except Exception as exc:
             log.warning("last success time unavailable (%s)", type(exc).__name__)
+
+    def _sweep_orphans(self) -> None:
+        """Hourly, and once at start: never fatal (a sweep that fails is tried again next hour)."""
+        try:
+            self.pipeline.sweep_orphans()
+        except Exception as exc:
+            log.warning("orphan sweep failed (%s)", type(exc).__name__)
 
     async def _write_metrics(self, js: Any) -> None:
         snapshot: dict[str, Any] = {"fake_storage": self.settings.fake_storage, "timestamp": time.time()}

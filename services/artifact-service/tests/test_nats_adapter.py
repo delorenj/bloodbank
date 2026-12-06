@@ -292,6 +292,41 @@ def test_fetch_that_keeps_failing_exits_after_15_in_a_row(nb, tmp_path, monkeypa
     assert settings.textfile.exists()  # only a CLEAN stop removes it
 
 
+def test_the_runtime_sweeps_an_unrescued_failed_row_to_abandoned_at_start(nb, tmp_path, monkeypatch):
+    """DW-22: the service itself gives a retryable failed row nobody resent for 14 days its terminal fate."""
+    monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
+    monkeypatch.setattr(nb, "FETCH_RETRY_S", 0)
+
+    class Sub:
+        async def fetch(self, n, timeout=None):
+            raise RuntimeError("consumer deleted")
+
+    rt, ledger, _settings = _runtime(nb, tmp_path, Sub())
+    try:
+        for command_id, when in (("old", "2020-01-01T00:00:00Z"), ("young", "2999-01-01T00:00:00Z")):
+            ledger.commit(command_id=command_id, idempotency_key="k", artifact_id="a", state="failed",
+                          final=False, reply_json="{}", now=when)
+        with pytest.raises(RuntimeRefused):
+            asyncio.run(rt.run())
+        assert ledger.row("old")["state"] == "abandoned" and ledger.row("old")["final"] == 1
+        assert ledger.row("young")["state"] == "failed" and ledger.row("young")["final"] == 0
+    finally:
+        ledger.close()
+
+
+def test_a_failing_orphan_sweep_never_stops_the_runtime(nb, tmp_path):
+    rt, ledger, _settings = _runtime(nb, tmp_path, object())
+    try:
+        class Boom:
+            def sweep_orphans(self):
+                raise RuntimeError("db locked")
+
+        rt.pipeline = Boom()
+        rt._sweep_orphans()  # logged, not raised
+    finally:
+        ledger.close()
+
+
 def test_an_empty_batch_resets_the_failure_count(nb, tmp_path, monkeypatch):
     monkeypatch.setattr(nb, "fetch_jsz", lambda url: (_ for _ in ()).throw(OSError("monitor down")))
     monkeypatch.setattr(nb, "FETCH_RETRY_S", 0)

@@ -1379,6 +1379,16 @@ class CommandLeg(unittest.TestCase):
         path.write_text(doc if isinstance(doc, str) else json.dumps(doc))
         return path
 
+    def test_an_abandoned_failed_row_is_final_so_it_is_no_longer_a_non_final_miss(self):
+        """DW-22: the service gives an unrescued retryable failed row the terminal state `abandoned`
+        (final = 1): parity counts it in the ledger states and no longer reports it as non-final."""
+        reply = json.dumps({"data": {"error": {"code": "staged_blob_missing", "message": "x"}}})
+        before, _ = self.leg(ledger=[self.row(1, "failed", 0, 600, reply=reply)])
+        self.assertEqual([m["id"] for m in before["misses"]], [f"command-ledger:{uid(1)}"])
+        after, _ = self.leg(ledger=[self.row(1, "abandoned", 1, 600, reply=reply)])
+        self.assertEqual((after["status"], after["missing"]), ("ok", 0))
+        self.assertEqual((after["detail"]["non_final"], after["detail"]["ledger_states"]), (0, {"abandoned": 1}))
+
     def test_an_acknowledged_non_final_row_is_not_a_miss_but_is_reported(self):
         ledger = [self.row(1, "failed", 0, 600), self.row(2, "failed", 0, 600)]
         src = CommandSources(self.tmp, ledger=ledger)

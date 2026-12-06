@@ -1,0 +1,44 @@
+{
+  "specversion": "1.0",
+  "id": "c0000000-0000-4000-8000-000000000042",
+  "source": "urn:33god:service:artifact-service",
+  "type": "bloodbank.project.artifact.create",
+  "subject": "bloodbank.rpy.project.artifact.create",
+  "time": "2026-12-04T16:00:02Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.artifact.create/versions/1",
+  "correlationid": "a41e6b07-35c9-4d82-9b10-6e7f2c8d1a53",
+  "causationid": "a41e6b07-35c9-4d82-9b10-6e7f2c8d1a53",
+  "producer": "artifact-service",
+  "service": "artifact-service",
+  "domain": "project",
+  "kind": "reply",
+  "schemaref": "bloodbank.project.artifact.create.v1",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.skill.artifacts",
+    "cli": null,
+    "provider": null,
+    "model": null
+  },
+  "ordering_key": "project:alpha",
+  "data": {
+    "schema_version": 1,
+    "command_id": "a41e6b07-35c9-4d82-9b10-6e7f2c8d1a53",
+    "idempotency_key": "0a959c86-0be9-586b-a3cf-f29eb1e099f4",
+    "state": "published",
+    "artifact": {
+      "artifact_id": "d4585f1e-bab8-5933-a819-c48c9befdbee",
+      "host": "minio-share",
+      "kind": "page",
+      "name": "contract-probe-artifact-create-share",
+      "file_count": 1,
+      "bytes_total": 58,
+      "manifest_sha256": "0c047c63dd8ea5fd6b8d4d91e2f760745a8d30705609d118376e03a7d11dfc9a",
+      "share_token_sha256": "3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9"
+    },
+    "event_ids": [
+      "2afa6105-e8e7-5cf6-ab33-89983d40c880"
+    ]
+  }
+}

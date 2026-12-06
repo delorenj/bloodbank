@@ -18,7 +18,7 @@ import re
 import sys
 import urllib.parse
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -40,6 +40,7 @@ from core.validate import (  # noqa: E402
     project_artifact_create_host,
     project_artifact_create_idempotency_key,
     project_artifact_delete_idempotency_key,
+    project_artifact_idempotency_key,
     project_artifact_location,
     project_artifact_manifest_sha256,
     project_artifact_published_ids,
@@ -74,6 +75,7 @@ __all__ = [
     "deleted_fact_id",
     "build_deleted_fact",
     "build_fact",
+    "head_identity",
     "build_reply",
     "cap_files",
     "content_type_for",
@@ -353,6 +355,13 @@ class CommandView:
     def secrets(self) -> tuple[str, ...]:
         return (self.share_token,) if self.share_token else ()
 
+    def with_identity(self, slug: str, project_name: str, artifact_id: str) -> "CommandView":
+        """This command applied to a location that already has an identity (the ledger's head): the
+        artifact id, project slug and project name of the fact and reply come from the location, never
+        from the project that happens to send. ``idempotency_key`` stays the command's own (a reply
+        answers the key it was sent)."""
+        return replace(self, slug=slug, project_name=project_name, artifact_id=artifact_id)
+
     @property
     def dedupe_key(self) -> str:
         """The key the location head compares to answer ``duplicate`` (AD-5).
@@ -365,6 +374,12 @@ class CommandView:
         own and the validator recomputes it); this key is service-internal and only ever stored in
         the location head. The token still decides WHERE: the duplicate check reads the stored
         objects under the bound token, whose page names its own URL."""
+        if self.host == "minio-share":
+            # The same formula as the wire key, over the slug the view NOW carries: a share claimed by
+            # its location's first project (``with_identity``) compares equal to that project's head key.
+            return project_artifact_idempotency_key(
+                self.host, self.slug, None, self.name, self.manifest_sha256, self.share_token_sha256
+            )
         if self.host != VIDEO_HOST or self.video is None:
             return self.idempotency_key
         options: dict = {"video": {k: v for k, v in self.video.items() if k not in ("token", "token_source")}}
@@ -374,6 +389,18 @@ class CommandView:
         options_sha = hashlib.sha256(blob.encode("utf-8")).hexdigest()
         location = project_artifact_location(self.host, self.slug, None, self.name)
         return str(uuid.uuid5(PROJECT_ARTIFACT_PUBLISHED_NAMESPACE, f"{location}|{self.manifest_sha256}|{options_sha}"))
+
+
+def head_identity(head: dict | None) -> tuple[str, str, str] | None:
+    """``(slug, project_name, artifact_id)`` the ledger holds for a location, or None when there is no
+    head or it predates the identity columns and could not be recovered (the command's own identity
+    then stands, as it always did)."""
+    if not head:
+        return None
+    slug, name, artifact_id = head.get("slug"), head.get("project_name"), head.get("artifact_id")
+    if isinstance(slug, str) and isinstance(name, str) and isinstance(artifact_id, str) and slug and name and artifact_id:
+        return slug, name, artifact_id
+    return None
 
 
 MAX_URL_CHARS = 2048  # the reply and fact schemas' https_url limit (the command schema has none)
@@ -772,6 +799,12 @@ class DeleteView:
     @property
     def secrets(self) -> tuple[str, ...]:
         return (self.share_token,) if self.share_token else ()
+
+    def with_identity(self, slug: str, project_name: str, artifact_id: str) -> "DeleteView":
+        """This delete applied to the identity the ledger holds for its location: the deleted fact and
+        the reply carry the artifact id of the fact they retire, and the slug that id is made of."""
+        wire = project_artifact_location(self.host, slug, self.url_date, self.name, self.share_token_sha256)
+        return replace(self, slug=slug, project_name=project_name, artifact_id=artifact_id, wire_location=wire)
 
 
 def validate_delete(envelope: object) -> DeleteView:
