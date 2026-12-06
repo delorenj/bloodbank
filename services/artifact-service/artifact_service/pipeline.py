@@ -754,7 +754,8 @@ class Pipeline:
                 with _heartbeat(delivery):
                     self.ports.video.delete(key)  # type: ignore[union-attr]
             else:
-                self.ports.store.delete(view.host, key)
+                with _heartbeat(delivery):
+                    self.ports.store.delete(view.host, key)
 
     def _purge_queued(self, delivery: Delivery, view: DeleteView) -> None:
         """Purge this command's queued edge URLs (pages first, as queued). A failure is transient: the
@@ -1166,7 +1167,9 @@ class Pipeline:
         touch the ledger) or a lost object makes the answer false, so the write path runs."""
         for spec in view.files:
             delivery.progress()
-            if self.ports.verifier.sha256(view.host, view.prefix + spec.path) != spec.sha256:
+            with _heartbeat(delivery):
+                served = self.ports.verifier.sha256(view.host, view.prefix + spec.path)
+            if served != spec.sha256:
                 return False
         return True
 
@@ -1191,7 +1194,8 @@ class Pipeline:
         for index, spec in enumerate(view.files):
             delivery.progress()
             if spec.ref is not None:
-                data = self.ports.staging.fetch(spec.sha256)  # type: ignore[union-attr]
+                with _heartbeat(delivery):
+                    data = self.ports.staging.fetch(spec.sha256)  # type: ignore[union-attr]
             else:
                 data = self._decode_inline(spec, index)
             if len(data) != spec.bytes or hashlib.sha256(data).hexdigest() != spec.sha256:

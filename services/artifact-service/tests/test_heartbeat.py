@@ -66,3 +66,49 @@ def test_no_heartbeat_thread_outlives_the_command(r, monkeypatch):
     assert r.pipeline.handle(FakeDelivery(make_command(), 1, None, r.log, r.chaos)).state == "published"
     time.sleep(BEAT * 3)
     assert not [t for t in threading.enumerate() if t.name == "artifact-heartbeat"]
+
+
+def test_a_blocking_delete_on_every_minio_host_sends_progress_while_it_runs(r, monkeypatch):
+    """DW-16 review: ``_delete_objects`` wrapped only the r2-video branch; a MinIO delete blocked mute."""
+    from conftest import make_delete_command
+
+    for host, kwargs in (
+        ("minio-projects", {}),
+        ("minio-share", {"share": True}),
+        ("minio-private", {"private": True}),
+    ):
+        assert r.pipeline.handle(
+            FakeDelivery(make_command(**kwargs), 1, None, r.log, r.chaos)
+        ).state == "published"
+        monkeypatch.setattr(pipeline_mod, "HEARTBEAT_S", BEAT)
+        quiet = FakeDelivery(make_delete_command(host=host), 1, None, r.log, r.chaos)
+        during: list[int] = []
+        with monkeypatch.context() as m:
+            m.setattr(r.store, "delete", blocking(quiet, r.store.delete, during))
+            assert r.pipeline.handle(quiet).state == "deleted"
+        assert during, f"{host}: store.delete was never called"
+        assert min(during) >= 5, f"{host}: delete blocked with only {during} progress calls"
+
+
+def test_a_blocking_claim_check_fetch_sends_progress_while_it_runs(r, monkeypatch):
+    files = {"index.html": "<h1>staged</h1>"}
+    env = make_command(files=files, refs={"index.html"})
+    r.stage(files, {"index.html"})
+    monkeypatch.setattr(pipeline_mod, "HEARTBEAT_S", BEAT)
+    quiet = FakeDelivery(env, 1, None, r.log, r.chaos)
+    during: list[int] = []
+    monkeypatch.setattr(r.staging, "fetch", blocking(quiet, r.staging.fetch, during))
+    assert r.pipeline.handle(quiet).state == "published"
+    assert during and min(during) >= 5, f"staging.fetch blocked with only {during} progress calls"
+
+
+def test_a_blocking_duplicate_head_check_sends_progress_while_it_runs(r, monkeypatch):
+    """The ledger head matches, so the command answers ``duplicate`` after ``_head_is_served``'s one
+    verifier read per file; nothing else on this path calls the verifier."""
+    assert r.pipeline.handle(FakeDelivery(make_command(), 1, None, r.log, r.chaos)).state == "published"
+    monkeypatch.setattr(pipeline_mod, "HEARTBEAT_S", BEAT)
+    quiet = FakeDelivery(make_command(requested_at="2026-12-04T18:00:00Z"), 1, None, r.log, r.chaos)
+    during: list[int] = []
+    monkeypatch.setattr(r.verifier, "sha256", blocking(quiet, r.verifier.sha256, during))
+    assert r.pipeline.handle(quiet).state == "duplicate"
+    assert during and min(during) >= 5, f"verifier.sha256 blocked with only {during} progress calls"
