@@ -158,7 +158,8 @@
         "code/*/ops/live/artifact-writer-inventory.*",
         "code/*/ops/live/test_artifact_writer_inventory.py",
         "code/*/ops/live/artifact-scoped-credentials-proof.py",
-        "code/*/ops/live/artifact-lock-proof.py"
+        "code/*/ops/live/artifact-lock-proof.py",
+      "code/*/ops/live/artifact-rollback-rehearsal.sh"
       ],
       "disposition": "read-only",
       "needs": "",
