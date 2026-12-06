@@ -30,7 +30,7 @@ location: services/artifact-service/artifact_service/pipeline.py _exhausted (dea
 source_spec: `spec-1-2-ledger-outbox-pipeline.md`
 severity: medium
 reason: maybe-false: the fake ports raise plain messages, and no real store/verify adapter exists yet. Settle in story 1.4 by checking what text the boto3 and https-verify adapters put in their exceptions for a minio-share key (prefix "<token>/<name>/"); if it can carry an encoded token, store the exception type only. (declared severity: medium (unverified))
-status: open
+status: resolved (stale, checked 2026-12-05: share tokens are `[0-9a-f]{16,64}` (agent-hooks/core/validate.py), so percent-encoding leaves them unchanged; the only adapter text that carries a key is botocore's endpoint-URL errors, which hold the raw token and are replaced by `contract._scrub` (contract.py:216); `https_verify` raises messages with no URL (adapters/https_verify.py:53-64); pipeline.py scrubs the full text before the [:500] cut, so truncation happens after the token is gone; live `dead_letter` table has 0 rows)
 
 ### DW-5: BLOODBANK_COMMANDS holds 19 bloodbank.cmd.cron.candybar.invoke messages, the oldest about 18.6 h old, while the candybar-executor-invoke durable exists and its guard has a 2-minute BACKLOG_MAX_AGE.
 origin: spec-deferred 9c81c69b9ec4
@@ -82,7 +82,7 @@ location: services/artifact-service/artifact_service/policy.py:37-38
 source_spec: `spec-1-5-policy-hubs-metrics.md`
 severity: low
 reason: Pre-existing: publish.py REFUSE_FILES / KEY_MATERIAL (lines 61-62) have the same gaps today, and story 1.5 AC1 requires the service to behave exactly like the legacy path (moved, not copied; parity-tested). Widening the rules is a policy change: make it once in artifact_service/policy.py (append to DEFAULT_RULES or widen the patterns with re.IGNORECASE and a PGP alternative) and either mirror it in publish.py with the parity tests updated, or land it after story 5.5 deletes the legacy copy.
-status: open
+status: resolved (f01b96f, 2026-12-05: REFUSE_FILES is case-insensitive and adds .p12 .pfx .jks .keystore .ppk .kdbx .netrc; KEY_MATERIAL adds armored PGP private key blocks and the PuTTY .ppk header; policy.py is the only copy since 5.5, tests in test_policy.py incl. near-miss negatives)
 
 ### DW-11: Hub page hrefs are HTML-escaped but not URL-quoted, so an entry path containing '#', '?', '%' or a space yields a broken link (the reply's index URLs are quoted, the page links are not).
 origin: spec-deferred 4acabb1233d7
@@ -90,7 +90,7 @@ location: services/artifact-service/artifact_service/hubs.py:render_day
 source_spec: `spec-1-5-policy-hubs-metrics.md`
 severity: low
 reason: Pre-existing: publish.py build_indexes renders the same href (html.escape only), and story 1.5 AC2 requires byte-identical hub output to the legacy path (golden fixture plus live parity). Artifact names are slug-safe (^[a-z0-9][a-z0-9._-]*$) but entry paths are only safe_path. Fix in hubs.render_day by quoting name/entry in the href, deliberately regenerating tests/fixtures/hubs/*.html, once parity with the legacy renderer no longer binds (story 5.5) or with publish.py changed in the same commit.
-status: open
+status: resolved (0dcffc9, 2026-12-05: render_day quotes name and entry (entry keeps '/') then html-escapes; the legacy renderer is gone since 5.5; golden day pages regenerated deliberately because `café` and the notes row are not quote-safe; new test with 'a b#c?.html')
 
 ### DW-12: The artifacts client suite (artifacts/scripts: test_publish_service.py, test_bus.py) was gated only by bloodbank's bmad-loop [verify]; nothing in the skills repo ran it.
 origin: spec-1-6 `deferred:` item 1 (a bare string the orchestrator could not parse; re-filed by hand in the epic 1 gate)
@@ -140,7 +140,7 @@ location: services/artifact-service/artifact_service/pipeline.py:493
 source_spec: `spec-2-1-staging-bucket-and-ref-reads.md`
 severity: medium
 reason: Pipeline._materialize builds a list of Material(bytes) for every file before _write (pipeline.py L493-509, L397-402); this predates story 2.1, but refs now let a command carry far more than 512 KiB. 2000 files at the schema's per-file maximum is unbounded. Matters for epic 3 video; settle it with a cumulative materialized-bytes cap or streaming writes when the heavy lane lands.
-status: open
+status: resolved (c975795, 2026-12-05: one `FAST_LANE_MAX_BYTES` = 1 GiB in pipeline.py, checked against the declared bytes_total at the top of `_materialize` before any fetch: rejected `too_large`, non-retryable, nothing written; skillex bus.py mirrors it (`check_fast_lane_bytes`, skills e9278fb) and publish.py refuses on stat before spooling. Streaming writes were not needed)
 
 ### DW-18: The share link lint misses some internal links: non-UTF-8 text, text types outside SHARE_LINT_EXT (.xml, .csv, .yaml, .map, .webmanifest, .ipynb) and files over 5 MB.
 origin: spec-deferred 95c5ca65f81c
@@ -148,7 +148,7 @@ location: services/artifact-service/artifact_service/policy.py:48 (INTERNAL_LINK
 source_spec: `spec-2-3-share-through-the-service.md`
 severity: medium
 reason: (Multi-label hosts fixed at the epic 2 gate: legacy parity was no reason to wait, story 2.3's review had already changed both copies together, and the service lint is the only enforcement on the default path.) Verified on the regex: at `b` the lookbehind (?<![\w.-]) fails after a dot, and from `a` the run [\w-]+ cannot cross `.b`, so a.b.delo.sh has no hit. The regex, extension list and 5 MB limit are publish.py's legacy lint, copied by design (spec Always: parity-tested; matrix row "Lint scope": legacy parity), so the gap predates this story and lives in both copies. Fixing it changes both copies and the parity test together.
-status: open (epic 2 gate: multi-label hosts (a.b.delo.sh, api.hs.delo.sh) and `s3.delo.sh:<port>` are now linted, in both copies and the parity test; the extension list, the 5 MB limit and non-UTF-8 text remain)
+status: resolved (f01b96f, 2026-12-05: the lint covers .xml .csv .tsv .yaml .yml .toml .map .webmanifest .ipynb plus any text/*, *json or *xml media type, the 5 MB skip is gone (a 20 MB word run still lints in linear time, tested), and UTF-16/32 text is read when a BOM says so, the UTF-8 reading always runs too; BOM-less UTF-16 is still not detected)
 
 ### DW-19: The ops/live harness tests (test_artifact_caller_compat.py, like the sibling test_artifact_parity.py and test_bb41_consumer_retirement.py) run in no mise task or CI step, so the anchor-drift and
 origin: spec-deferred 936a0ebc43d6
@@ -172,7 +172,7 @@ location: services/agent-hooks/core/validate.py (`project_artifact_location`), s
 source_spec: `spec-2-3-share-through-the-service.md`
 severity: low
 reason: The gate fixed the harmful part (ordering, locking, watermark and prune now key on `minio-share|<token_sha>|<name>`, so a late older resend from another slug is superseded and two slugs cannot interleave puts). The AD-5 id formula is the wire contract shared with the legacy publisher and every consumer of `project.artifact.published`; changing it re-ids every share fact ever published. Consequence left: a republish of one share URL from another slug is announced as a new artifact id (and answers `published`, not `duplicate`, because the head key differs). Existing share rows in the ledger `location` table are keyed by the old slug form, so the first command per share URL after the gate re-publishes once. Revisit only if a consumer needs one id per share URL.
-status: open
+status: open (deferred 2026-12-05, re-checked: still true, but the harmful part is fixed and no consumer needs one id per share URL; changing the AD-5 formula re-ids every share fact and breaks assert_contract on replay. Revisit when such a consumer appears)
 
 ### DW-22: A `failed` retryable ledger row has no terminal fate of its own: an orphan (its blob gone for good, its spool entry removed) stays non-final and counts as a parity `command` miss until someone acknowledges it by hand.
 origin: epic 2 gate (finding: the 2.1 proof's ghost row blocked the soak gate)
@@ -236,7 +236,7 @@ location: services/artifact-service/artifact_service/video.py `VideoEncoder.has_
 source_spec: `spec-3-2-service-video-encode.md`
 severity: low
 reason: A low-bitrate source transcoded at maxrate 8M can exceed its source. The estimate needs the duration, which exists only after the probe (after the disk check), and ENOSPC already answers `insufficient_disk` (failed, retryable) with the workspace removed, so the failure is clean and only late. Move the check behind the probe if a real clip ever fills the disk.
-status: open
+status: open (deferred 2026-12-05: still true, but out-of-space mid-encode already answers insufficient_disk (retryable, workspace removed) and the volume has 438 GB free; move the check behind the probe (duration x maxrate) if a real clip ever comes close)
 
 ### DW-30: Missing service-video tests: a real HDR tone-map encode, `build_fact` failing after an encode, concurrent same-key deliveries on a lane wider than one.
 origin: epic 3 gate (re-filed from spec-3-2 review #11 and #18)
@@ -252,7 +252,7 @@ location: services/artifact-service/artifact_service/pipeline.py (`_check_token`
 source_spec: `spec-3-3-r2-publish-and-token-authority.md`
 severity: low
 reason: The location lock is per name and `_check_token` refuses a prefix that already holds another name's page, but the check and the first put are not atomic across two names. The window needs two producers handing the same hand-picked token to two names within one encode; minted tokens are random and the token lookup binds a name to its token first. If it ever happens the next publish of either name answers `token_conflict`, nothing is lost silently. A per-token lock would close it.
-status: open
+status: resolved (stale, checked 2026-12-05: `LANE_SIZES = {'fast': 4, 'heavy': 1}` is a constant with no env override (runtime.py:70) and every video/gallery create goes to the single heavy lane (lane_for, HEAVY_KINDS), so two names can never encode or put at once; live video_token has 10 rows, 10 distinct tokens. If the heavy lane is ever widened, make ledger.bind_video_token refuse a token already bound to another name inside the same lock (token_conflict))
 
 ### DW-32: The service writes R2 and purges Cloudflare with the credentials legacy `video.py` uses, not its own.
 origin: epic 3 gate (review of story 3.3)
@@ -277,7 +277,7 @@ location: services/artifact-vault-projector/test_published.py TwoInputTests (add
 source_spec: `spec-4-1-projector-consumes-published.md`
 severity: low
 reason: VaultWriter._walk substitutes every component from subst_from on (index >= subst_from), and commit_published passes subst_from = len(project_parts) + 1. TwoInputTests plants a clash only at the artifact folder itself; a regression to index == subst_from would pass every test and turn a nested clash into MappingError -> retry-exhausted hold. Review pass 2 verification-gap layer.
-status: open
+status: resolved (dd95a74, 2026-12-05: TwoInputTests case with a human file at <folder>/assets; asserts projected, the file untouched, assets-<artifact_id[:8]>/style.css written, replay lands in the same sibling; mutation-checked: `index == subst_from` at main.py:856 fails it)
 
 ### DW-35: The production unit bloodbank-artifact-vault-projector still runs the shared checkout's epic-3 code, so the published durable has no consumer until epic 4 lands and the unit restarts.
 origin: spec-deferred bfe2b9dcd5a4
@@ -325,7 +325,7 @@ location: services/artifact-service/artifact_service/contract.py:736
 source_spec: `spec-5-3-delete-through-the-service.md`
 severity: low
 reason: video.py takes the project slug from the current directory (video_project). The r2-video ledger location is name-only (`r2-video|<name>`), but artifact_id is uuid5 of the wire location, which includes the slug (contract.py:736-744). The delete still removes the right objects because the lock and head key on the name. Create from a second directory already has the same mismatch, so the root cause is the pre-existing r2-video identity model (story 3.x), not the delete path. Settle it by choosing one rule: make r2-video artifact_id name-only, or use the head's artifact_id in the deleted fact and reply.
-status: open
+status: open (deferred 2026-12-05, re-checked: still true; the validator ties a deleted fact's artifact_id to that fact's own project.slug (_delete_artifact_shape), so using the head id needs the original slug too. No consumer of project.artifact.deleted exists yet (only producer, validator and ops/live/artifact-service-delete-proof.py). Fix with DW-41 when the first consumer lands: a slug column on the location row, and the deleted fact and reply carry the head's slug and artifact_id)
 
 ### DW-41: A minio-share delete sent under a different project than the share's create carries a deleted fact and reply whose artifact_id differs from the published fact's.
 origin: spec-deferred 356593121a39
@@ -333,7 +333,7 @@ location: services/artifact-service/artifact_service/contract.py:737
 source_spec: `spec-5-3-delete-through-the-service.md`
 severity: low
 reason: The share ordering location is `minio-share|<token_sha>|<name>` (no slug), so the delete finds and removes the right share whatever project it names. But DeleteView.artifact_id is uuid5 of the wire location `minio-share|<slug>||<name>|<token_sha>`, which includes the slug. publish.py --delete takes the project from the current directory. This is the same pre-existing identity model as the r2-video item above (slug-free ordering location, slug-scoped artifact_id), on a second host. Settle it with the same one-rule choice for both hosts.
-status: open
+status: open (deferred 2026-12-05 with DW-40: same model, same fix when a deleted-fact consumer lands; the right objects are still deleted)
 
 ### DW-42: The writer inventory exits 0 while four registered read-only consumers still depend on root `delo`/`deloroot` or the shared R2 item, so a PASS does not by itself mean root and the shared token can be
 origin: spec-deferred 25cf4af9fa41
@@ -389,7 +389,7 @@ location: ops/live/artifact-parity.py (leg_published coverage)
 source_spec: `spec-5-6-parity-and-live-status.md`
 severity: low
 reason: A direct rewrite needs a write path that no longer exists since 5.5 (the lock refuses it), so the mask needs a refused write plus a later ledger touch. The fix needs a ledger column the service does not carry, which is a schema change for a case the lock already closes. Revisit if the ledger gains pruning.
-status: open
+status: resolved (ec588c0, 2026-12-05: read_service_locations ignores duplicate/superseded/rejected/absent ledger rows when taking the newest time per artifact_id; failed stays. No schema change: ledger.state already tells writes from non-writes, so the 'needs a ledger column' reason was wrong. Tests in test_artifact_parity.py; live read-only run unchanged at 23 expected, 0 missing)
 
 ### DW-49: No soak stall signal: nothing alerts when the zero streak stays at 0 for N days.
 origin: spec-deferred (spec-5-6 frontmatter item 3, re-filed at the epic 5 gate)
