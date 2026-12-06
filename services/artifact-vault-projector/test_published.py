@@ -1095,6 +1095,28 @@ class TwoInputTests(PublishedBase):
         self.assertEqual(self._created_write(proj, "probe-page", data)[0], "kept-new")
         self.assertEqual(len([p for p in self.folder.parent.iterdir()]), 3)  # folder, created sibling, note
 
+    def test_a_human_file_named_assets_inside_the_folder_sends_assets_to_a_sibling_directory(self):
+        """DW-34: the substitution runs on every component from subst_from on, not only the folder itself
+        (index >= subst_from). A regression to == would turn this nested clash into MappingError -> a hold."""
+        fact = make_fact(PAGE)
+        proj = self.projector(FakeFetcher(fact, PAGE))
+        self.folder.mkdir(parents=True)
+        human = self.folder / "assets"
+        human.write_bytes(b"a file a human wrote, not a projection")
+        result = proj.handle(fact)
+        self.assertEqual(result["kind"], "projected", result)
+        self.assertEqual(human.read_bytes(), b"a file a human wrote, not a projection")  # untouched
+        self.assertTrue(human.is_file() and not human.is_symlink())
+        self.assertEqual((self.folder / "index.html").read_bytes(), PAGE["index.html"])
+        sub = self.folder / f"assets-{fact['data']['artifact']['artifact_id'].replace('-', '')[:8]}"
+        self.assertEqual((sub / "style.css").read_bytes(), PAGE["assets/style.css"])
+        # replay lands in the same sibling directory, no third entry
+        proj.state._db.execute("DELETE FROM projections")
+        proj.state._db.commit()
+        files = self.tree()
+        self.assertEqual(proj.handle(fact)["kind"], "projected")
+        self.assertEqual(self.tree(), files)
+
     def test_a_symlink_where_the_folder_goes_is_still_refused(self):
         fact = make_fact(PAGE)
         proj = self.projector(FakeFetcher(fact, PAGE))
