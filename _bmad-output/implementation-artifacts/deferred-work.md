@@ -483,4 +483,4 @@ origin: operator request 2026-12-07 (deferred work becomes tickets going forward
 location: n/a
 severity: low
 reason: Probe entry, not real work: it is committed open to prove the post-commit hook files a BB ticket, then marked done to prove the ticket closes.
-status: open
+status: done 2026-12-07 (probe verified: post-commit hook filed BB-81 from 24a6a97)
