@@ -477,3 +477,10 @@ evidence: Tests: hermes-gateway 526 passed (10 new in tests/test_command_stalene
 repair: review of 4ad83fc found 4 minor defects, all fixed. (1) `command-stream-report.py` staleness_audit now treats live max_age 0/absent as 0 (unbounded) and reports drift against streams.json, so a stream recreated unbounded no longer passes `--strict`. (2) a row that had already started past the bound is closed with COMMAND_EXPIRED_STARTED_MESSAGE (a turn began and may have partly run, not rerun) instead of claiming no turn ran. (3) stale `max_age 1d` text corrected in the artifact-service building.md rollback step, the unit template, docs/interactive-command-lane.md and docs/event-naming.md. (4) the hermes-gateway suite is now in the loop [verify] list, `mise run test:hermes-gateway` and a `hermes-gateway-tests` CI job, guarded by ops/test_gate_wiring.py; the candybar/pilot/infra guard suites live in their own repos and stay under those repos' gates.
 left open: a command with a missing or unparseable envelope time is judged by action cost per consumer (refused by the sentinel and hermes lanes via their schema/time checks, run by pilot publish); no per-message TTL (needs NATS 2.11+).
 status: resolved 2026-12-06
+
+### DW-58: Live probe for deferred-work tickets (px deferred sync): this entry exists to prove a new ledger entry becomes a BB ticket and closes when marked done
+origin: operator request 2026-12-07 (deferred work becomes tickets going forward), live proof of pilot fac75ee
+location: n/a
+severity: low
+reason: Probe entry, not real work: it is committed open to prove the post-commit hook files a BB ticket, then marked done to prove the ticket closes.
+status: open
