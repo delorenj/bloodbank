@@ -256,6 +256,16 @@ class TestVerifyEnvelopeSchema(unittest.TestCase):
         r = run(BB, "verify-envelope", "--schema", stdin="[]")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
+    def test_a_missing_registered_schema_is_cannot_check_not_fail(self):
+        # The checker's own fault must never read as a refusal of a valid command (exit 1 would make a consumer refuse it for good).
+        import os
+        env = dict(os.environ, BLOODBANK_SCHEMAS_DIR="/nonexistent-bloodbank-schemas")
+        r = subprocess.run([sys.executable, str(BB), "verify-envelope", "--schema"], input=json.dumps(self.envelope()),
+                           text=True, capture_output=True, check=False, env=env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertFalse(r.stdout.startswith("FAIL"), r.stdout)
+        self.assertIn("cannot check", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

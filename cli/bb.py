@@ -142,7 +142,7 @@ def cmd_verify_envelope(args: argparse.Namespace) -> int:
     sys.path.insert(0, str(bloodbank_root() / "services" / "agent-hooks"))
     try:
         from core.validate import (  # noqa: WPS433
-            assert_contract, validate_envelope, ContractViolation, EnvelopeInvalid, ValidationUnavailable,
+            assert_contract, validate_envelope, ContractViolation, EnvelopeInvalid, SchemaUnavailable, ValidationUnavailable,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"verify-envelope: cannot import validator: {exc!r}", file=sys.stderr)
@@ -173,7 +173,8 @@ def cmd_verify_envelope(args: argparse.Namespace) -> int:
         return 1
     try:
         (validate_envelope if args.schema else assert_contract)(env)
-    except ValidationUnavailable as exc:
+    except (ValidationUnavailable, SchemaUnavailable) as exc:
+        # The checker's own fault (no jsonschema, a missing or unreadable registered schema) is "cannot check", never a FAIL.
         print(f"verify-envelope: cannot check the schema: {exc}", file=sys.stderr)
         return 2
     except (ContractViolation, EnvelopeInvalid) as exc:

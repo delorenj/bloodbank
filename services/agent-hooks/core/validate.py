@@ -227,6 +227,14 @@ class EnvelopeInvalid(ValueError):
     """Raised when an envelope fails JSON Schema validation against its schema."""
 
 
+class SchemaUnavailable(EnvelopeInvalid):
+    """The registered schema could not be loaded: a fault in the checker, not the envelope.
+
+    Still an EnvelopeInvalid, so every caller that refuses on EnvelopeInvalid keeps refusing; a caller that
+    must not refuse a command for its own missing schema (bb verify-envelope, exit 2) can tell the two apart.
+    """
+
+
 # --------------------------------------------------------------------------
 # Stdlib-only contract assertions
 # --------------------------------------------------------------------------
@@ -2881,7 +2889,7 @@ def validate_envelope(envelope: dict) -> None:
     try:
         schema = _load_schema(str(schema_path))
     except (FileNotFoundError, OSError, json.JSONDecodeError) as exc:
-        raise EnvelopeInvalid(
+        raise SchemaUnavailable(
             f"registered schema for {envelope['type']!r} is unavailable or invalid: "
             f"{schema_path}"
         ) from exc
@@ -2941,6 +2949,7 @@ __all__ = [
     "PROJECT_AUDIENCES",
     "SUBJECT_REGEX",
     "TYPE_REGEX",
+    "SchemaUnavailable",
     "ValidationUnavailable",
     "assert_action_tense",
     "assert_banned_tokens",
