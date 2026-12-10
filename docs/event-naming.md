@@ -824,6 +824,18 @@ enrollment emits no fact; an adb identity mismatch is a `failed` reply with
 on `device:<device_name>`. The hub acts on a command at most 900 s after its `time`
 and answers `failed`/`expired` past it (docs/command-staleness.md).
 
+Any producer that must not lose or double a message can publish with `bb-emit --ack`:
+the envelope goes through JetStream (`HPUB` with `Nats-Msg-Id` = the envelope id) and
+bb-emit exits 0 only on a PubAck from the stream that holds the kind's subjects
+(`BLOODBANK_EVENTS` for events, `BLOODBANK_COMMANDS` for commands and replies);
+`--print-ids` then adds `stream`, `seq` and `duplicate`. `--id <uuid>` fixes an event's
+envelope id before it is sent (commands use `--command-id`; device.enroll replies derive
+theirs), so a producer that republishes after a crash sends the same fact, which
+JetStream drops inside its duplicate window and a reader dedupes by id after it. The
+enroll consumer publishes every reply and fact this way, each fact with
+`uuid5(NAMESPACE_URL, "<fact type>|fact|<command_id>")`. Without `--ack` the publish is
+a core `PUB` confirmed only by a PONG, as before.
+
 `bloodbank.project.artifact.created` (LEGACY since story 5.2: no producer emits it; the
 artifact-sidecar sends an `artifact.create` command, 11.4.1; the schema and validator
 stay until Candystore's readers stop querying it) also shares only the bucket rule and the

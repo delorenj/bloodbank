@@ -230,6 +230,70 @@ def _nats_publish_jetstream(subject, body, host, port, timeout=5.0):
                 return {"stream": ack["stream"], "seq": ack["seq"], "duplicate": ack.get("duplicate") is True}
 
 
+# The JetStream stream each kind's subjects land in (compose/nats/streams.json): what an --ack PubAck must name.
+_ACK_STREAMS = {"event": "BLOODBANK_EVENTS", "command": "BLOODBANK_COMMANDS", "reply": "BLOODBANK_COMMANDS"}
+
+
+def _nats_publish_acked(subject, body, host, port, msg_id, expect_stream, timeout=5.0):
+    """Publish through JetStream (HPUB with Nats-Msg-Id) and return only after its PubAck.
+
+    --ack (MOBI-60): a core PUB is confirmed by a PONG, which says the server read the bytes, not that a
+    stream stored them. Nats-Msg-Id is the envelope id, so a producer that republishes the same id after a
+    crash (inside the stream's duplicate window) gets `duplicate: true` back instead of a second message.
+    """
+    inbox = "_INBOX.bbemit." + uuid.uuid4().hex
+    headers = ("NATS/1.0\r\nNats-Msg-Id: " + msg_id + "\r\n\r\n").encode()
+    with socket.create_connection((host, port), timeout=timeout) as s:
+        s.settimeout(timeout)
+        f = s.makefile("rwb")
+        f.readline()  # INFO
+        f.write(b'CONNECT {"verbose":false,"pedantic":false,"headers":true,"name":"bb-emit","lang":"py-stdlib"}\r\n')
+        f.write(b"SUB " + inbox.encode() + b" 1\r\nPING\r\n")
+        f.flush()
+        while True:
+            line = f.readline()
+            if not line:
+                raise IOError("NATS closed before the subscription was ready")
+            if line.startswith(b"-ERR"):
+                raise IOError(line.decode(errors="replace").strip())
+            if line == b"PING\r\n":
+                f.write(b"PONG\r\n")
+                f.flush()
+            if line.startswith(b"PONG"):
+                break
+        f.write(b"HPUB " + subject.encode() + b" " + inbox.encode() + b" " + str(len(headers)).encode() + b" "
+                + str(len(headers) + len(body)).encode() + b"\r\n" + headers + body + b"\r\n")
+        f.flush()
+        while True:
+            line = f.readline()
+            if not line:
+                raise IOError("NATS closed before the JetStream PubAck")
+            if line.startswith(b"-ERR"):
+                raise IOError(line.decode(errors="replace").strip())
+            if line == b"PING\r\n":
+                f.write(b"PONG\r\n")
+                f.flush()
+                continue
+            if line.startswith(b"MSG ") or line.startswith(b"HMSG "):
+                parts = line.strip().split()
+                if len(parts) < 4 or parts[1] != inbox.encode():
+                    raise IOError("unexpected frame while waiting for the JetStream PubAck")
+                size = int(parts[-1])
+                if not 0 < size < 65536:
+                    raise IOError("invalid JetStream PubAck size")
+                payload = f.read(size)
+                f.read(2)
+                if line.startswith(b"HMSG "):
+                    # A no-responders status (no stream holds this subject) arrives as headers only.
+                    raise IOError("no JetStream stream answered for " + subject)
+                ack = json.loads(payload)
+                if not isinstance(ack, dict) or "error" in ack:
+                    raise IOError("JetStream refused the message: " + json.dumps(ack.get("error") if isinstance(ack, dict) else ack))
+                if ack.get("stream") != expect_stream or type(ack.get("seq")) is not int or ack["seq"] < 1:
+                    raise IOError(f"JetStream PubAck names {ack.get('stream')!r}, not {expect_stream}")
+                return {"stream": ack["stream"], "seq": ack["seq"], "duplicate": ack.get("duplicate") is True}
+
+
 def _feedback_command(data):
     if _HOOKS_DIR.is_dir() and _VALIDATE_ENVELOPE is None:
         raise RuntimeError("feedback validation unavailable")
@@ -342,6 +406,13 @@ def main():
     ap.add_argument("--command-id",
                     help="explicit command_id (uuid) for --kind command; default uuid4. Lets a "
                          "caller persist the id BEFORE publishing so a crash cannot lose it")
+    ap.add_argument("--id", dest="event_id",
+                    help="explicit envelope id (uuid) for --kind event; default uuid4. Lets a producer fix "
+                         "a fact's id BEFORE publishing, so a republish after a crash is the same fact")
+    ap.add_argument("--ack", action="store_true",
+                    help="publish through JetStream and wait for its PubAck (Nats-Msg-Id = the envelope "
+                         "id); without it a core PUB is confirmed only by a PONG. --print-ids then adds "
+                         "stream, seq and duplicate")
     ap.add_argument("--print-ids", action="store_true",
                     help="after a successful publish (or --check), print one JSON line on stdout "
                          "with id, command_id, idempotency_key, correlationid, subject, type")
@@ -590,6 +661,16 @@ def main():
         if isinstance(data.get("command_id"), str) and isinstance(data.get("state"), str):
             envelope["id"] = _DEVICE_ENROLL_REPLY_ID(data["command_id"], data["state"])
 
+    if a.event_id is not None:
+        if kind != "event":
+            print("bb-emit: --id only applies to --kind event (a command's id is its --command-id, a reply's is derived)", file=sys.stderr)
+            return usage_rc
+        try:
+            envelope["id"] = str(uuid.UUID(a.event_id))
+        except ValueError:
+            print(f"bb-emit: --id {a.event_id!r} is not a uuid", file=sys.stderr)
+            return usage_rc
+
     if _ASSERT_CONTRACT is not None:
         try:
             _ASSERT_CONTRACT(envelope)
@@ -602,7 +683,7 @@ def main():
         print(f"bb-emit: WARNING — core/validate.py is present but failed to import "
               f"({_IMPORT_ERROR!r}); publishing UNVALIDATED", file=sys.stderr)
 
-    def _ids_line():
+    def _ids_line(receipt=None):
         return json.dumps({
             "id": envelope["id"],
             "type": ce_type,
@@ -611,6 +692,7 @@ def main():
             "command_id": envelope.get("command_id"),
             "idempotency_key": envelope.get("idempotency_key"),
             "ordering_key": envelope["ordering_key"],
+            **(receipt or {}),
         }, separators=(",", ":"))
 
     if a.command_id is not None and kind != "command":
@@ -663,8 +745,12 @@ def main():
         return 0
 
     body = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+    receipt = None
     try:
-        _nats_publish(subject, body, a.host, a.port)
+        if a.ack:
+            receipt = _nats_publish_acked(subject, body, a.host, a.port, envelope["id"], _ACK_STREAMS[kind])
+        else:
+            _nats_publish(subject, body, a.host, a.port)
     except Exception as e:  # noqa: BLE001 — fail-open at the bus boundary
         # The message must describe what THIS invocation actually did, because
         # the two modes do opposite things. It used to say "failing open"
@@ -677,9 +763,10 @@ def main():
             outcome = "failing open: NOT published, exiting 0 (caller continues)"
         print(f"bb-emit: publish FAILED ({e}); {outcome}", file=sys.stderr)
         return fail_rc
-    print(f"bb-emit: published {ce_type} -> {subject} (corr={correlationid[:8]})", file=sys.stderr)
+    acked = f", {receipt['stream']} seq {receipt['seq']}{' duplicate' if receipt['duplicate'] else ''}" if receipt else ""
+    print(f"bb-emit: published {ce_type} -> {subject} (corr={correlationid[:8]}{acked})", file=sys.stderr)
     if a.print_ids:
-        print(_ids_line())
+        print(_ids_line(receipt))
     return 0
 
 

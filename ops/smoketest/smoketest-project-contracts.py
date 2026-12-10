@@ -443,6 +443,7 @@ class ProjectDeviceContractTests(unittest.TestCase):
 sys.path.insert(0, str(ROOT / "services" / "agent-hooks" / "tests"))
 from test_project_device_enroll import DeviceEnrollCommandTests, DeviceEnrollReplyTests  # noqa: E402,F401
 from test_bb_emit_device_enroll import BbEmitDeviceEnroll  # noqa: E402,F401
+from test_bb_emit_ack import BbEmitAck  # noqa: E402,F401
 
 
 if __name__ == "__main__":
