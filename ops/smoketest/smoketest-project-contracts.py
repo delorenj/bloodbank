@@ -438,5 +438,12 @@ class ProjectDeviceContractTests(unittest.TestCase):
             self.assertIn("schema      yes", proc.stdout)
 
 
+# MOBI-60: the device.enroll command/reply suites run with the device facts (unittest.main collects
+# every TestCase in this module's namespace).
+sys.path.insert(0, str(ROOT / "services" / "agent-hooks" / "tests"))
+from test_project_device_enroll import DeviceEnrollCommandTests, DeviceEnrollReplyTests  # noqa: E402,F401
+from test_bb_emit_device_enroll import BbEmitDeviceEnroll  # noqa: E402,F401
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

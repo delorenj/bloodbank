@@ -801,6 +801,29 @@ the path hygiene above. `data` is `additionalProperties: false`: `enrolled` carr
 `serial|udid|model`, `value`, `existing_device_id`, `existing_device_name`,
 `severity`). Never a pairing code, credential or stderr dump.
 
+`bloodbank.project.device.enroll` (MOBI-60) is the command any producer sends to
+enroll a device (Holocene first, HOLOC-83), on `bloodbank.cmd.project.device.enroll`;
+the hub's `mobile-deploy-hub-enroll` durable answers on
+`bloodbank.rpy.project.device.enroll`. Command and reply share the one schema
+`schemas/bloodbank/project/device.enroll.json` (contract release 1.0.0 = `.v1`).
+Scope is authorized-only: the device must already be authorized for adb on the hub
+host, and both payloads are closed (in the schema and in `_assert_project_device_enroll`,
+so the stdlib publish path refuses a pairing code too; the pairing journey is MOBI-82).
+Command data: `platform` (`android|ios`), `device_name`, `requested_by`, and for
+android `model` + `serial`; optional `display_name`, `host`, `why`, `udid` (ios).
+The envelope id is the `command_id`, the correlation defaults to it, and
+`idempotency_key = uuid5(NAMESPACE_URL, "bloodbank.project.device.enroll|<platform>|<device_name>|<serial>|<udid>")`;
+`bb-emit` derives all three. A reply comes from `mobile-deploy-hub`, is caused by its
+command (`causationid == data.command_id`) and has the id
+`uuid5(NAMESPACE_URL, "bloodbank.project.device.enroll|reply|<command_id>|<state>")`, so a
+replayed reply carries the same id. States: `pending` (interim), `confirmed`
+(`device_id`, `already_enrolled`), `failed` and `unavailable` (`error.code`,
+`message`, `retryable`; iOS is always `unavailable`/`platform_unavailable`). A refused
+enrollment emits no fact; an adb identity mismatch is a `failed` reply with
+`identity_mismatch`, never `device.verified` or `device.collision`. Both kinds bucket
+on `device:<device_name>`. The hub acts on a command at most 900 s after its `time`
+and answers `failed`/`expired` past it (docs/command-staleness.md).
+
 `bloodbank.project.artifact.created` (LEGACY since story 5.2: no producer emits it; the
 artifact-sidecar sends an `artifact.create` command, 11.4.1; the schema and validator
 stay until Candystore's readers stop querying it) also shares only the bucket rule and the

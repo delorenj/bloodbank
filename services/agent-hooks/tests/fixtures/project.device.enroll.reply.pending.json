@@ -1,0 +1,30 @@
+{
+  "specversion": "1.0",
+  "id": "9d8b9419-28a1-51ea-9228-cd4aaacb30b2",
+  "source": "urn:33god:service:mobile-deploy-hub",
+  "type": "bloodbank.project.device.enroll",
+  "subject": "bloodbank.rpy.project.device.enroll",
+  "time": "2026-12-10T12:00:00Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.device.enroll/versions/1",
+  "schemaref": "bloodbank.project.device.enroll.v1",
+  "correlationid": "0b8a6c1e-5d2f-4c3a-9e7b-1f2a3b4c5d6e",
+  "causationid": "4f6d8e2a-1b3c-4d5e-8f70-a1b2c3d4e5f6",
+  "producer": "mobile-deploy-hub",
+  "service": "mobile-deploy-hub",
+  "domain": "project",
+  "kind": "reply",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.service.mobile-deploy-hub"
+  },
+  "ordering_key": "device:pixel-lab",
+  "data": {
+    "command_id": "4f6d8e2a-1b3c-4d5e-8f70-a1b2c3d4e5f6",
+    "idempotency_key": "da185488-ca66-5374-ba23-99bafe06cc35",
+    "device_name": "pixel-lab",
+    "state": "pending",
+    "host": "linux",
+    "timestamp": "2026-12-10T12:00:05Z"
+  }
+}

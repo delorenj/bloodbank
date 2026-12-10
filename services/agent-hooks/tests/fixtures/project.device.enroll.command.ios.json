@@ -1,0 +1,31 @@
+{
+  "specversion": "1.0",
+  "id": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "source": "urn:33god:service:holocene",
+  "type": "bloodbank.project.device.enroll",
+  "subject": "bloodbank.cmd.project.device.enroll",
+  "time": "2026-12-10T12:00:00Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.device.enroll/versions/1",
+  "schemaref": "bloodbank.project.device.enroll.v1",
+  "correlationid": "0b8a6c1e-5d2f-4c3a-9e7b-1f2a3b4c5d6e",
+  "causationid": null,
+  "producer": "holocene",
+  "service": "holocene",
+  "domain": "project",
+  "kind": "command",
+  "actor": {
+    "type": "operator",
+    "agent_id": "holocene.operator"
+  },
+  "ordering_key": "device:iphone-lab",
+  "data": {
+    "platform": "ios",
+    "device_name": "iphone-lab",
+    "udid": "00008110-001A2B3C4D5E",
+    "requested_by": "holocene"
+  },
+  "command_id": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "idempotency_key": "083bcca5-0fd4-5990-b2df-66632f099880",
+  "delivery": "single_consumer"
+}

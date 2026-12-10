@@ -129,7 +129,7 @@ class Staleness(unittest.TestCase):
             "bloodbank-hermes-gateway", "bloodbank-hermes-gateway-cancel", "bloodbank-hermes-gateway-feedback",
             "bloodbank-hermes-gateway-interactive", "candybar-executor-invoke", "candybar-steward",
             "milkshake-farm-invoice", "milkshake-mercury-hook", "pilot-harvest-worker", "zellij-sentinel",
-            "bloodbank-artifact-service",
+            "bloodbank-artifact-service", "mobile-deploy-hub-enroll",
         }
         got = csr.staleness_audit([consumer(n, None) for n in sorted(known)], declared, max_age, 7 * 86400.0)
         self.assertEqual((got["undeclared"], got["malformed"], got["declared_absent"]), ([], [], []))

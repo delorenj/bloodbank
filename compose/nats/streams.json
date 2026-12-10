@@ -104,6 +104,7 @@
           "milkshake-mercury-hook": {"bound_s": null, "exempt": "idempotent transaction sync with a covered check: lateness only delays"},
           "pilot-harvest-worker": {"bound_s": 86400, "on_expiry": "audio.harvest.failed reason 'expired: ...', ack", "config": "pilot.harvest.worker.START_MAX_AGE_MS", "note": "harvest.start only; harvest.publish is exempt (files what a person accepted, idempotent by journal)"},
           "zellij-sentinel": {"bound_s": 600, "on_expiry": "multiplexer.resumed outcome noop, error 'expired: ...', ack", "config": "zellij-sentinel STALE_COMMAND_S"},
+          "mobile-deploy-hub-enroll": {"bound_s": 900, "on_expiry": "project.device.enroll reply state failed, error.code expired (retryable), ack", "config": "mobile-deploy-hub tools/device/enroll-consumer.mjs COMMAND_MAX_AGE_MS", "note": "MOBI-60: an operator click acts on a device in front of them; a 15-minute-old enroll is answered, not run"},
           "bloodbank-artifact-service": {"bound_s": null, "exempt": "idempotent replay ordered by the producer's intent (ledger final row, watermark and stream sequence => superseded/duplicate); the client spool resends until a terminal reply, so a late command is the same bytes the client wants (docs/command-staleness.md)"}
         },
         "reply_cost": "A published reply is about 1.4 KiB of payload (measured live 2026-12-04); replies are never acked, so they stay until max_age: roughly 1 MiB per 700 artifacts held at 1d, seven times that at 7d. Reproduce with ops/live/command-stream-report.py."

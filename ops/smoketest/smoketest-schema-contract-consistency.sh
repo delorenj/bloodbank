@@ -111,6 +111,10 @@ def minimal_envelope(ce_type: str, kind: str) -> dict:
         # Command and reply share one type and one schema, as create's do.
         fixture = {"command": "command.projects", "reply": "reply.deleted"}[kind]
         return json.loads(Path(f"services/agent-hooks/tests/fixtures/project.artifact.delete.{fixture}.json").read_text())
+    if ce_type == "bloodbank.project.device.enroll":
+        # MOBI-60: command and reply share one type and one schema, as artifact.create's do.
+        fixture = {"command": "command.android", "reply": "reply.confirmed"}[kind]
+        return json.loads(Path(f"services/agent-hooks/tests/fixtures/project.device.enroll.{fixture}.json").read_text())
     if ce_type == "bloodbank.project.artifact.deleted":
         return json.loads(Path("services/agent-hooks/tests/fixtures/project.artifact.deleted.projects.json").read_text())
     if domain == "project":

@@ -97,6 +97,9 @@ _ARTIFACT_PUBLISHED_TYPE = None
 _ARTIFACT_PUBLISHED_IDS = None
 _ARTIFACT_CREATE_TYPE = None
 _ARTIFACT_CREATE_KEY = None
+_DEVICE_ENROLL_TYPE = None
+_DEVICE_ENROLL_KEY = None
+_DEVICE_ENROLL_REPLY_ID = None
 _COMMAND_ONLY_ACTIONS = frozenset()
 _HOOKS_DIR = Path(__file__).resolve().parent.parent / "services" / "agent-hooks"
 if _HOOKS_DIR.is_dir():
@@ -115,6 +118,9 @@ if _HOOKS_DIR.is_dir():
             project_artifact_create_idempotency_key as _ARTIFACT_CREATE_KEY,
             PROJECT_ARTIFACT_DELETE_TYPE as _ARTIFACT_DELETE_TYPE,
             project_artifact_delete_idempotency_key as _ARTIFACT_DELETE_KEY,
+            PROJECT_DEVICE_ENROLL_TYPE as _DEVICE_ENROLL_TYPE,
+            project_device_enroll_idempotency_key as _DEVICE_ENROLL_KEY,
+            project_device_enroll_reply_id as _DEVICE_ENROLL_REPLY_ID,
             COMMAND_ACTIONS as _COMMAND_ACTIONS,
             EVENT_ACTIONS as _EVENT_ACTIONS,
         )
@@ -132,6 +138,9 @@ if _HOOKS_DIR.is_dir():
         _ARTIFACT_PUBLISHED_IDS = None
         _ARTIFACT_CREATE_TYPE = None
         _ARTIFACT_CREATE_KEY = None
+        _DEVICE_ENROLL_TYPE = None
+        _DEVICE_ENROLL_KEY = None
+        _DEVICE_ENROLL_REPLY_ID = None
         _COMMAND_ONLY_ACTIONS = frozenset()
         _IMPORT_ERROR = _e
 
@@ -561,6 +570,25 @@ def main():
                     _ARTIFACT_DELETE_KEY if ce_type == _ARTIFACT_DELETE_TYPE else _ARTIFACT_CREATE_KEY)(data)
             except (KeyError, TypeError, AttributeError, ValueError):  # ValueError: UnicodeEncodeError
                 pass
+        if ce_type == _DEVICE_ENROLL_TYPE:
+            # project.device.enroll (MOBI-60): as artifact.create, the envelope id IS the command_id,
+            # the command roots its own correlation unless given one, and the idempotency_key is
+            # uuid5 over the device identity (platform|device_name|serial|udid).
+            envelope["id"] = command_id
+            if not a.correlation:
+                correlationid = envelope["correlationid"] = (
+                    os.environ.get("BLOODBANK_CORRELATION_ID", "").strip() or command_id)
+            try:
+                envelope["idempotency_key"] = _DEVICE_ENROLL_KEY(data)
+            except (KeyError, TypeError):
+                pass
+    if kind == "reply" and _DEVICE_ENROLL_TYPE is not None and ce_type == _DEVICE_ENROLL_TYPE:
+        # A device.enroll reply is caused by its command and carries one id per (command, state),
+        # so a reply the hub replays after a crash carries the same id and a reader dedupes on it.
+        if not a.causation and isinstance(data.get("command_id"), str):
+            envelope["causationid"] = data["command_id"]
+        if isinstance(data.get("command_id"), str) and isinstance(data.get("state"), str):
+            envelope["id"] = _DEVICE_ENROLL_REPLY_ID(data["command_id"], data["state"])
 
     if _ASSERT_CONTRACT is not None:
         try:

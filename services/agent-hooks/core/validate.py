@@ -2136,6 +2136,121 @@ def assert_watch_invariants(envelope: dict) -> None:
         )
 
 
+PROJECT_DEVICE_ENROLL_PRODUCER = "mobile-deploy-hub"
+PROJECT_DEVICE_ENROLL_STATES = frozenset({"pending", "confirmed", "failed", "unavailable"})
+# The closed payloads, mirrored from device.enroll.json so the stdlib publish path refuses an unknown
+# field too: bb-emit runs the JSON Schema only under --check, and this is what keeps a pairing code,
+# pairing handle or secret reference off the bus (authorized-only scope; the pairing journey is MOBI-82).
+PROJECT_DEVICE_ENROLL_COMMAND_KEYS = frozenset({
+    "platform", "device_name", "display_name", "model", "serial", "udid", "host", "why", "requested_by",
+})
+PROJECT_DEVICE_ENROLL_REPLY_KEYS = frozenset({
+    "command_id", "idempotency_key", "device_name", "state", "device_id", "host", "already_enrolled",
+    "event_ids", "error", "timestamp",
+})
+PROJECT_DEVICE_ENROLL_ERROR_KEYS = frozenset({"code", "message", "retryable"})
+
+
+def project_device_enroll_idempotency_key(data: dict) -> str:
+    """The device.enroll command's idempotency_key (MOBI-60): uuid5(NAMESPACE_URL,
+    'bloodbank.project.device.enroll|<platform>|<device_name>|<serial>|<udid>'), the empty string for
+    an absent serial/udid. Two clicks for the same device are one key; the model, label and reason are
+    not part of it. Raises KeyError/TypeError on a payload too broken to derive it."""
+    parts = [PROJECT_DEVICE_ENROLL_TYPE, data["platform"], data["device_name"],
+             data.get("serial") or "", data.get("udid") or ""]
+    if not all(isinstance(part, str) for part in parts):
+        raise TypeError("device.enroll identity fields must be strings")
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "|".join(parts)))
+
+
+def project_device_enroll_reply_id(command_id: str, state: str) -> str:
+    """A device.enroll reply's envelope id: uuid5(NAMESPACE_URL, '<type>|reply|<command_id>|<state>').
+    One id per (command, state), so a reply replayed after a crash carries the same id and a reader
+    dedupes on it."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{PROJECT_DEVICE_ENROLL_TYPE}|reply|{command_id}|{state}"))
+
+
+def _assert_project_device_enroll(envelope: dict) -> None:
+    """bloodbank.project.device.enroll, command and reply (MOBI-60).
+
+    Like the device facts it names no project: the bucket is device:<data.device_name> for both kinds.
+    A command's envelope id IS its command_id and its idempotency_key recomputes from the device
+    identity. A reply comes from mobile-deploy-hub, is caused by its command (causationid ==
+    data.command_id) and carries the deterministic reply id, so a replay dedupes. The payloads are
+    closed in the schema, which is what keeps pairing material off the bus.
+    """
+    data = envelope.get("data")
+    if not isinstance(data, dict):
+        raise ContractViolation("project device.enroll data must be an object")
+    name = data.get("device_name")
+    if not isinstance(name, str) or not name.strip():
+        raise ContractViolation("project device.enroll data.device_name must be a non-empty string")
+    if envelope.get("ordering_key") != f"device:{name}":
+        raise ContractViolation(
+            f"project device.enroll envelope.ordering_key must be 'device:{name}' (§11.1), "
+            f"got {envelope.get('ordering_key')!r}"
+        )
+    _project_refuse_paths_anywhere(data, "data")
+    kind = envelope.get("kind")
+    allowed = PROJECT_DEVICE_ENROLL_COMMAND_KEYS if kind == "command" else PROJECT_DEVICE_ENROLL_REPLY_KEYS
+    unknown = sorted(set(data) - allowed)
+    if unknown:
+        raise ContractViolation(
+            f"project device.enroll {kind} data carries unknown field(s) {unknown}: the payload is closed, "
+            "and no pairing code, pairing handle or secret reference ever travels in it"
+        )
+    error = data.get("error")
+    if isinstance(error, dict) and set(error) - PROJECT_DEVICE_ENROLL_ERROR_KEYS:
+        raise ContractViolation(
+            f"project device.enroll reply data.error carries unknown field(s) "
+            f"{sorted(set(error) - PROJECT_DEVICE_ENROLL_ERROR_KEYS)}"
+        )
+    if kind == "command":
+        command_id = _create_uuid(envelope.get("command_id"), "device.enroll envelope.command_id")
+        if envelope.get("id") != command_id:
+            raise ContractViolation(
+                "project device.enroll envelope.id must equal command_id (one uuid minted once, "
+                "persisted by the producer before it publishes)"
+            )
+        try:
+            expected = project_device_enroll_idempotency_key(data)
+        except (KeyError, TypeError):
+            raise ContractViolation(
+                "project device.enroll command data needs platform and device_name to derive its idempotency_key"
+            ) from None
+        if envelope.get("idempotency_key") != expected:
+            raise ContractViolation(
+                "project device.enroll envelope.idempotency_key must be uuid5(NAMESPACE_URL, "
+                f"'{PROJECT_DEVICE_ENROLL_TYPE}|<platform>|<device_name>|<serial>|<udid>') = {expected}"
+            )
+        return
+    if kind != "reply":
+        raise ContractViolation(f"project device.enroll kind must be command or reply, got {kind!r}")
+    for field in ("producer", "service"):
+        if envelope.get(field) != PROJECT_DEVICE_ENROLL_PRODUCER:
+            raise ContractViolation(
+                f"project device.enroll reply envelope.{field} must be {PROJECT_DEVICE_ENROLL_PRODUCER!r}"
+            )
+    command_id = _create_uuid(data.get("command_id"), "device.enroll reply data.command_id")
+    _create_uuid(data.get("idempotency_key"), "device.enroll reply data.idempotency_key")
+    if envelope.get("causationid") != command_id:
+        raise ContractViolation(
+            "project device.enroll reply envelope.causationid must equal data.command_id "
+            "(a reply is caused by its command)"
+        )
+    state = data.get("state")
+    if not isinstance(state, str) or state not in PROJECT_DEVICE_ENROLL_STATES:
+        raise ContractViolation(
+            f"project device.enroll reply data.state must be one of {sorted(PROJECT_DEVICE_ENROLL_STATES)}"
+        )
+    expected_id = project_device_enroll_reply_id(command_id, state)
+    if envelope.get("id") != expected_id:
+        raise ContractViolation(
+            "project device.enroll reply envelope.id must be uuid5(NAMESPACE_URL, "
+            f"'{PROJECT_DEVICE_ENROLL_TYPE}|reply|<command_id>|<state>') = {expected_id}"
+        )
+
+
 def assert_project_device_invariants(envelope: dict) -> None:
     """project.device.enrolled / .verified / .collision (mobile-deploy-hub device enrollment).
 
@@ -2174,6 +2289,11 @@ def assert_project_invariants(envelope: dict) -> None:
 
     if envelope.get("type") in PROJECT_DEVICE_EVENT_TYPES:
         assert_project_device_invariants(envelope)
+        return
+
+    if envelope.get("type") == PROJECT_DEVICE_ENROLL_TYPE:
+        # Command and reply share one type; neither carries a project object.
+        _assert_project_device_enroll(envelope)
         return
 
     if envelope.get("type") == PROJECT_ARTIFACT_CREATE_TYPE:

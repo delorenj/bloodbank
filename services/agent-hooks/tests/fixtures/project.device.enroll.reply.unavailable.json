@@ -1,0 +1,35 @@
+{
+  "specversion": "1.0",
+  "id": "d7b3ccbb-522b-5c1f-9a77-2e9628d53edc",
+  "source": "urn:33god:service:mobile-deploy-hub",
+  "type": "bloodbank.project.device.enroll",
+  "subject": "bloodbank.rpy.project.device.enroll",
+  "time": "2026-12-10T12:00:00Z",
+  "datacontenttype": "application/json",
+  "dataschema": "apicurio://holyfields/bloodbank.project.device.enroll/versions/1",
+  "schemaref": "bloodbank.project.device.enroll.v1",
+  "correlationid": "0b8a6c1e-5d2f-4c3a-9e7b-1f2a3b4c5d6e",
+  "causationid": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "producer": "mobile-deploy-hub",
+  "service": "mobile-deploy-hub",
+  "domain": "project",
+  "kind": "reply",
+  "actor": {
+    "type": "service",
+    "agent_id": "bloodbank.service.mobile-deploy-hub"
+  },
+  "ordering_key": "device:iphone-lab",
+  "data": {
+    "command_id": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "idempotency_key": "083bcca5-0fd4-5990-b2df-66632f099880",
+    "device_name": "iphone-lab",
+    "state": "unavailable",
+    "host": "linux",
+    "error": {
+      "code": "platform_unavailable",
+      "message": "iOS enrollment is not available on this hub",
+      "retryable": false
+    },
+    "timestamp": "2026-12-10T12:00:05Z"
+  }
+}

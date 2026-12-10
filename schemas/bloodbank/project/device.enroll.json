@@ -1,0 +1,461 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/project/device.enroll.json",
+  "title": "Project Device Enroll Command and Reply",
+  "description": "The one door for enrolling a test device in mobile-deploy-hub's device Registry from any producer (MOBI-60; Holocene is the first, HOLOC-83). The command bloodbank.project.device.enroll asks the hub's enroll consumer (durable mobile-deploy-hub-enroll) to verify an ALREADY-AUTHORIZED Android device over adb (serial and model read back with getprop) and register it; the hub answers on bloodbank.rpy.project.device.enroll. One file holds both shapes, as artifact.create does: kind=command validates data against $defs.command_data, kind=reply against $defs.reply_data. Scope: authorized-only. No pairing code, pairing handle, credential or secret reference ever travels in this contract (both payloads are closed; the pairing journey is MOBI-82). iOS is answered unavailable before any discovery, adb call or Registry write. Reply states: pending (accepted, work in progress), confirmed (identity matched and the Registry holds the device; already_enrolled true when it already did), failed (invalid, expired, mismatched or refused; error says which and whether a resend can help), unavailable (the platform or a required host capability is absent). A refused enrollment emits no fact: an adb identity mismatch is a failed reply only (device.verified and device.collision describe enrolled devices and Registry clashes, never a pre-write refusal); a Registry clash also emits device.collision, a new add also emits device.enrolled. Contract release 1.0.0 is schemaref .v1 (dataschema versions/1); a breaking change is .v2, never a new address token. Cross-field invariants (ordering_key == device:<data.device_name>, command id == command_id, idempotency_key recomputation, reply causationid == data.command_id, reply id recomputation, reply producer) are checked by services/agent-hooks/core/validate.py (_assert_project_device_enroll). Staleness: the hub acts on a command at most 900 s after its time and answers failed/expired past it (docs/command-staleness.md).",
+  "$comment": "Like the device facts this names no project: a device belongs to the hub's Registry. No data.project, no data.schema_version; the bucket is the device (ordering_key device:<data.device_name>).",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../../_common/cloudevent_base.v1.json"
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "command_id",
+          "idempotency_key",
+          "delivery"
+        ],
+        "properties": {
+          "subject": {
+            "const": "bloodbank.cmd.project.device.enroll"
+          },
+          "delivery": {
+            "const": "single_consumer"
+          },
+          "data": {
+            "$ref": "#/$defs/command_data"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "reply"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "subject": {
+            "const": "bloodbank.rpy.project.device.enroll"
+          },
+          "producer": {
+            "const": "mobile-deploy-hub"
+          },
+          "service": {
+            "const": "mobile-deploy-hub"
+          },
+          "causationid": {
+            "type": "string",
+            "description": "A reply is caused by its command: the uuid of command_id (checked equal to data.command_id)."
+          },
+          "data": {
+            "$ref": "#/$defs/reply_data"
+          }
+        }
+      }
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "bloodbank.project.device.enroll"
+    },
+    "domain": {
+      "const": "project"
+    },
+    "kind": {
+      "enum": [
+        "command",
+        "reply"
+      ]
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "apicurio://holyfields/bloodbank.project.device.enroll/versions/1"
+    },
+    "schemaref": {
+      "const": "bloodbank.project.device.enroll.v1"
+    },
+    "ordering_key": {
+      "type": "string",
+      "pattern": "^device:[A-Za-z0-9_-]{1,64}$",
+      "description": "Section 11.1 bucket device:<device_name>, equal to 'device:' + data.device_name for both kinds, so the command, its replies and the device's facts order together."
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "correlationid",
+    "causationid",
+    "producer",
+    "service",
+    "kind",
+    "domain",
+    "schemaref",
+    "actor",
+    "ordering_key",
+    "data"
+  ],
+  "$defs": {
+    "device_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "The Registry name of the device, as mobile-deploy-hub validates it. It is the bucket key."
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+    },
+    "command_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What to enroll. Closed: a pairing code, pairing handle or any secret is refused by shape.",
+      "properties": {
+        "platform": {
+          "enum": [
+            "android",
+            "ios"
+          ],
+          "description": "android: verified over adb and registered as kind phone. ios: always answered unavailable (no iOS enrollment exists)."
+        },
+        "device_name": {
+          "$ref": "#/$defs/device_name"
+        },
+        "display_name": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/text"
+            }
+          ],
+          "maxLength": 80,
+          "description": "Optional human label for the Registry record; defaults to device_name."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9\\s\\-_]+$",
+          "description": "Expected model (ro.product.model), e.g. SM-S948U. Required for android."
+        },
+        "serial": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9]+$",
+          "description": "Expected adb serial (ro.serialno). Required for android: the device must already be authorized for adb on the hub host."
+        },
+        "udid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9-]+$",
+          "description": "iOS UDID, when the caller has one (ios is answered unavailable regardless)."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "The hub host key the device is attached to (e.g. linux). Default: the consumer's own host; a different host is answered unavailable."
+        },
+        "why": {
+          "$ref": "#/$defs/text",
+          "description": "Optional reason, recorded on the Registry change."
+        },
+        "requested_by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[A-Za-z0-9_.@:-]+$",
+          "description": "Who asked, e.g. holocene or an operator id. Recorded as the Registry change's holder."
+        }
+      },
+      "required": [
+        "platform",
+        "device_name",
+        "requested_by"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "android"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "required": [
+              "model",
+              "serial"
+            ],
+            "not": {
+              "required": [
+                "udid"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "ios"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "serial"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "reply_error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid_request",
+            "expired",
+            "idempotency_conflict",
+            "identity_mismatch",
+            "device_unreachable",
+            "registry_collision",
+            "registry_refused",
+            "registry_unavailable",
+            "platform_unavailable",
+            "host_unavailable",
+            "internal"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "^[^\\u0000-\\u0008\\u000b-\\u001f\\u007f]*$",
+          "description": "One human line: what was refused and why. Never a stderr dump, path or secret."
+        },
+        "retryable": {
+          "type": "boolean",
+          "description": "True when the same request may succeed later (device unplugged, Registry down)."
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    "reply_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command_id": {
+          "$ref": "../../_common/types.v1.json#/$defs/uuid"
+        },
+        "idempotency_key": {
+          "$ref": "../../_common/types.v1.json#/$defs/uuid"
+        },
+        "device_name": {
+          "$ref": "#/$defs/device_name"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "confirmed",
+            "failed",
+            "unavailable"
+          ],
+          "description": "pending is interim; every other state is terminal and final for its command_id."
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "The Registry resource id. Only and always for confirmed."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "The hub host that handled the command."
+        },
+        "already_enrolled": {
+          "type": "boolean",
+          "description": "confirmed only: true when the Registry already held this name and identity (no write, no fact)."
+        },
+        "event_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "../../_common/types.v1.json#/$defs/uuid"
+          },
+          "description": "Ids of the device facts this command produced (enrolled, collision). Terminal states only."
+        },
+        "error": {
+          "$ref": "#/$defs/reply_error"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the hub built the reply (UTC)."
+        }
+      },
+      "required": [
+        "command_id",
+        "idempotency_key",
+        "device_name",
+        "state",
+        "timestamp"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "confirmed"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "device_id",
+              "already_enrolled"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "device_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "already_enrolled"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "failed",
+                  "unavailable"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "error"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "unavailable"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "enum": [
+                      "platform_unavailable",
+                      "host_unavailable"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "pending"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "event_ids"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
