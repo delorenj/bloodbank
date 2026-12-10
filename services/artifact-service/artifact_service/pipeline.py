@@ -34,6 +34,7 @@ from .contract import (
     DeleteView,
     EnvelopeInvalid,
     Recovered,
+    SchemaUnavailable,
 )
 from .ledger import Ledger
 from .video import (
@@ -484,6 +485,8 @@ class Pipeline:
                         f"kind {view.kind!r} is not served yet", retryable=False,
                     )
                 self._prebuild(view)
+            except SchemaUnavailable:
+                raise  # a missing or unreadable registered schema is the checker's fault: transient (nak), never contract_violation
             except (ContractViolation, EnvelopeInvalid) as exc:
                 message = str(exc)
                 if isinstance(exc, EnvelopeInvalid):
@@ -641,6 +644,8 @@ class Pipeline:
                 contract.build_delete_reply(
                     **self._reply_ids(view), state="deleted", now=now, view=view, event_ids=[fact["id"]]
                 )
+            except SchemaUnavailable:
+                raise  # a missing or unreadable registered schema is the checker's fault: transient (nak), never contract_violation
             except (ContractViolation, EnvelopeInvalid) as exc:
                 message = str(exc)
                 if isinstance(exc, EnvelopeInvalid):

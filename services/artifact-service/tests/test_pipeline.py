@@ -933,3 +933,23 @@ def test_a_valid_video_command_is_rejected_kind_not_served_and_stores_nothing(r,
     assert r.bus.replies[1][0] == r.bus.replies[0][0]
     assert r.store.put_count == 0
 
+
+
+def test_a_missing_fact_schema_is_transient_not_a_contract_violation(r, monkeypatch):
+    # The checker's own fault (the published fact's registered schema cannot be loaded) must nak and retry, never answer a valid
+    # command contract_violation, retryable false (MOBI-60 return review: SchemaUnavailable).
+    import core.validate as validate
+
+    real = validate._load_schema
+
+    def load(path):
+        if path.endswith("artifact.published.json"):
+            raise FileNotFoundError(path)
+        return real(path)
+
+    monkeypatch.setattr(validate, "_load_schema", load)
+    outcome, delivery = r.deliver(make_command())
+    assert outcome.disposition == "nak" and delivery.acked == 0, outcome
+    assert not r.store.objects
+    monkeypatch.setattr(validate, "_load_schema", real)
+    assert r.deliver(make_command(), n=2)[0].state != "rejected"

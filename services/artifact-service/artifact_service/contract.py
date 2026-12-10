@@ -36,6 +36,7 @@ from core.validate import (  # noqa: E402
     PROJECT_ARTIFACT_PUBLISHED_NAMESPACE,
     ContractViolation,
     EnvelopeInvalid,
+    SchemaUnavailable,
     ValidationUnavailable,
     project_artifact_create_host,
     project_artifact_create_idempotency_key,
@@ -53,6 +54,7 @@ __all__ = [
     "VIDEO_HOST",
     "ContractViolation",
     "EnvelopeInvalid",
+    "SchemaUnavailable",
     "ValidationUnavailable",
     "CommandView",
     "DeleteView",
@@ -607,6 +609,8 @@ def _finish_reply(
         try:
             validate_envelope(envelope)
             return envelope
+        except SchemaUnavailable:
+            raise  # the checker's own fault, the same for every actor: transient, never a refusal
         except (ContractViolation, EnvelopeInvalid) as exc:
             last = exc
     assert last is not None
