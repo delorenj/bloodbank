@@ -128,6 +128,10 @@ def minimal_envelope(ce_type: str, kind: str) -> dict:
         # A device fact belongs to the hub's Registry, not to a project: its bucket is the device.
         env["ordering_key"] = (f"device:{payload['device_name']}" if ce_type.startswith("bloodbank.project.device.")
                                else f"project:{payload['project']['slug']}")
+        if ce_type == "bloodbank.project.device.mismatch":
+            # MOBI-60: a mismatch is caused by its enroll command and comes from the hub.
+            env["causationid"] = payload["command_id"]
+            env["producer"] = env["service"] = "mobile-deploy-hub"
         if "generator" in payload:
             env["correlationid"] = payload["generator"]["run_id"]
         if ce_type == "bloodbank.project.artifact.created":

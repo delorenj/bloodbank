@@ -363,7 +363,9 @@ class ProjectDeploymentContractTests(unittest.TestCase):
             self.assertIn("schema      yes", proc.stdout)
 
 
-DEVICE_TYPES = ("bloodbank.project.device.enrolled", "bloodbank.project.device.verified", "bloodbank.project.device.collision")
+DEVICE_TYPES = ("bloodbank.project.device.enrolled", "bloodbank.project.device.verified", "bloodbank.project.device.collision",
+                "bloodbank.project.device.mismatch")
+MISMATCH = "bloodbank.project.device.mismatch"
 
 
 def device_envelope(ce_type: str, **overrides) -> dict:
@@ -374,6 +376,9 @@ def device_envelope(ce_type: str, **overrides) -> dict:
                          service="mobile-deploy-hub", correlationid=str(uuid.uuid4()),
                          actor={"type": "service", "agent_id": "bloodbank.service.mobile-deploy-hub"},
                          ordering_key=f"device:{payload['device_name']}", data=payload)
+    if ce_type == MISMATCH:
+        # A mismatch is caused by the enroll command it answers (MOBI-60).
+        env["causationid"] = payload["command_id"]
     env.update(overrides)
     return env
 
@@ -401,6 +406,35 @@ class ProjectDeviceContractTests(unittest.TestCase):
         with self.assertRaises(ContractViolation):
             assert_contract(env)
 
+    def test_mismatch_is_caused_by_its_enroll_command_and_comes_from_the_hub(self):
+        validate_envelope(device_envelope(MISMATCH))
+        with self.assertRaises(ContractViolation):
+            assert_contract(device_envelope(MISMATCH, causationid=None))
+        with self.assertRaises(ContractViolation):
+            assert_contract(device_envelope(MISMATCH, causationid=str(uuid.uuid4())))
+        with self.assertRaises(ContractViolation):
+            assert_contract(device_envelope(MISMATCH, producer="holocene"))
+        env = device_envelope(MISMATCH)
+        env["data"]["command_id"] = "not-a-uuid"
+        env["causationid"] = "not-a-uuid"
+        with self.assertRaises(failure_types):
+            validate_envelope(env)
+        for broken in ({"mismatches": []}, {"against": "phone"},
+                       {"mismatches": [{"field": "pairing_code", "expected": "1", "observed": "2"}]}):
+            env = device_envelope(MISMATCH)
+            env["data"].update(broken)
+            with self.assertRaises(failure_types, msg=broken):
+                validate_envelope(env)
+        env = device_envelope(MISMATCH)
+        env["data"].pop("command_id")
+        with self.assertRaises(failure_types):
+            validate_envelope(env)
+
+    def test_mismatch_is_a_noun_only_for_device(self):
+        assert_contract(device_envelope(MISMATCH))
+        with self.assertRaises(ContractViolation):
+            assert_contract(device_envelope(MISMATCH, type="bloodbank.project.app_launch.mismatch"))
+
     def test_unknown_fields_bad_names_and_paths_are_rejected(self):
         for ce_type in DEVICE_TYPES:
             env = device_envelope(ce_type)
@@ -426,10 +460,11 @@ class ProjectDeviceContractTests(unittest.TestCase):
 
     def test_bb_emit_check_accepts_the_fixture_and_derives_the_device_bucket(self):
         for ce_type in DEVICE_TYPES:
+            causation = ["--causation", FIXTURES[ce_type]["command_id"]] if ce_type == MISMATCH else []
             proc = subprocess.run(
                 [sys.executable, str(BB_EMIT), "--check", "--type", ce_type,
                  "--source", "urn:33god:service:mobile-deploy-hub", "--producer", "mobile-deploy-hub",
-                 "--service", "mobile-deploy-hub"],
+                 "--service", "mobile-deploy-hub", *causation],
                 input=json.dumps(FIXTURES[ce_type]), capture_output=True, text=True, cwd=str(ROOT),
                 env={**os.environ, "BLOODBANK_SCHEMAS_DIR": str(ROOT / "schemas")},
             )

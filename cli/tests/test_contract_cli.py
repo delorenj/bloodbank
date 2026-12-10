@@ -224,5 +224,38 @@ class TestVerifyEnvelopeAdvertisesTheLiveGrammar(unittest.TestCase):
         self.assertIn("bloodbank.<domain>.<entity>.<action>", r.stdout)
 
 
+
+class TestVerifyEnvelopeSchema(unittest.TestCase):
+    """`bb verify-envelope --schema` is the whole Bloodbank check a consumer holds an inbound envelope to
+    (MOBI-60: the hub's enroll consumer rejects a Bloodbank-invalid command before it records anything)."""
+
+    FIXTURE = ROOT / "services" / "agent-hooks" / "tests" / "fixtures" / "project.device.enroll.command.android.json"
+
+    def envelope(self):
+        return json.loads(self.FIXTURE.read_text())
+
+    def test_a_valid_command_passes(self):
+        r = run(BB, "verify-envelope", "--schema", stdin=json.dumps(self.envelope()))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("PASS"), r.stdout)
+
+    def test_schema_only_violations_fail_with_schema_and_pass_without(self):
+        env = self.envelope()
+        env["time"] = "yesterday"  # format: date-time is the schema's rule, not the stdlib contract's
+        r = run(BB, "verify-envelope", "--schema", stdin=json.dumps(env))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("FAIL"), r.stdout)
+        r = run(BB, "verify-envelope", stdin=json.dumps(env))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_contract_violations_fail(self):
+        env = self.envelope()
+        env["data"]["pairing_code"] = "123456"
+        r = run(BB, "verify-envelope", "--schema", stdin=json.dumps(env))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        r = run(BB, "verify-envelope", "--schema", stdin="[]")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

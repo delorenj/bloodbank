@@ -27,4 +27,5 @@ cmd verify-envelope help="Check CloudEvents envelope against naming contract" {
     flag --file help="Envelope JSON path; default stdin" {
         arg <PATH>
     }
+    flag --schema help="Also hold it to the type's registered JSON Schema"
 }

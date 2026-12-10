@@ -371,5 +371,19 @@
         "severity": "conflict"
       }
     ]
+  },
+  "bloodbank.project.device.mismatch": {
+    "device_name": "schema-probe",
+    "timestamp": "2026-12-05T12:00:15.000Z",
+    "command_id": "0b9e8a52-3c1d-4f6e-9a7b-2c4d6e8f0a1b",
+    "against": "device",
+    "mismatches": [
+      {
+        "field": "model",
+        "expected": "SM-S948U",
+        "observed": "Pixel 9"
+      }
+    ],
+    "host": "linux"
   }
 }

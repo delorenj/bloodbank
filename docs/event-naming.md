@@ -486,8 +486,9 @@ covers every inbound human message, texts included.
 `closed`, `spawned`, `exited`, `checked_out`, `requested`, `invoked`,
 `recorded`, `triaged`, `updated`, `reached`, `resolved`, `detected`,
 `flagged`, `routed`, `breached`, `observed`, `clocked_in`, `clocked_out`, `enrolled`, `verified`,
-`collision` (the one noun here, registered for `project.device` alone: `project.device.collision`,
-an enrollment clashed with an enrolled device; the validator refuses it for any other entity),
+`collision` and `mismatch` (the only nouns here, registered for `project.device` alone: `project.device.collision`,
+an enrollment clashed with an enrolled device; `project.device.mismatch`, an enroll command's device identity
+disagreed with the phone or the Registry; the validator refuses either for any other entity),
 `delegated`, `raised`, `released`, `expired`, `skipped`, `notified`,
 `revoked` (`billing.rule.revoked`: a rule was revoked; the rule's recording stays), `issued` (`billing.invoice.issued`: a statement was frozen on the ledger), `delivered` (`billing.invoice.delivered`: an issued statement was raised on a delivery rail),
 `fired` (`cron.tick.fired`: the UTC minute heartbeat every candybar schedule keys off),
@@ -788,8 +789,8 @@ and the path hygiene above; `assert_project_invariants` skips the window,
 token and audience rules for them. `data.summary` is the one line a
 notification shows.
 
-`bloodbank.project.device.enrolled` / `.verified` / `.collision` (mobile-deploy-hub
-device enrollment, MOBI-8) name no project: a device belongs to the hub's Registry.
+`bloodbank.project.device.enrolled` / `.verified` / `.collision` / `.mismatch` (mobile-deploy-hub
+device enrollment, MOBI-8 and MOBI-60) name no project: a device belongs to the hub's Registry.
 They carry no `data.project` and no `data.schema_version` (the revision is `schemaref`
 `.v1`), and `assert_project_device_invariants` binds the bucket instead:
 `ordering_key == "device:" + data.device_name`, which `bb-emit` derives by itself, plus
@@ -799,7 +800,12 @@ the path hygiene above. `data` is `additionalProperties: false`: `enrolled` carr
 (`success|failure|warning`), `details` (what the phone reported) and `errors`;
 `collision` carries `device_name`, `timestamp` and `collisions[]` (`type`
 `serial|udid|model`, `value`, `existing_device_id`, `existing_device_name`,
-`severity`). Never a pairing code, credential or stderr dump.
+`severity`); `mismatch` carries `device_name`, `timestamp`, `command_id`, `against`
+(`device`: the adb readback differs from the command; `registry`: the phone verified but the
+Registry record differs), `mismatches[]` (`field` `model|serial|name|host`, `expected`,
+`observed`, null when absent) and, when known, `device_id` and `host`. A mismatch answers one
+enroll command: `causationid == data.command_id`, the command's correlation, and producer
+`mobile-deploy-hub`. Never a pairing code, credential or stderr dump.
 
 `bloodbank.project.device.enroll` (MOBI-60) is the command any producer sends to
 enroll a device (Holocene first, HOLOC-83), on `bloodbank.cmd.project.device.enroll`;
@@ -819,8 +825,12 @@ command (`causationid == data.command_id`) and has the id
 replayed reply carries the same id. States: `pending` (interim), `confirmed`
 (`device_id`, `already_enrolled`), `failed` and `unavailable` (`error.code`,
 `message`, `retryable`; iOS is always `unavailable`/`platform_unavailable`). A refused
-enrollment emits no fact; an adb identity mismatch is a `failed` reply with
-`identity_mismatch`, never `device.verified` or `device.collision`. Both kinds bucket
+enrollment emits no fact, except an identity mismatch: a `failed` reply with
+`identity_mismatch` whose `event_ids` name the `device.mismatch` fact it caused (and a
+`device.verified` failure when a Registry record already holds the device). A consumer holds
+each inbound command to `bb verify-envelope --schema` (the contract plus the JSON Schema)
+before it records anything, so an invalid first command never claims its correlation and a
+corrected command under the same correlation is acted on. Both kinds bucket
 on `device:<device_name>`. The hub acts on a command at most 900 s after its `time`
 and answers `failed`/`expired` past it (docs/command-staleness.md).
 

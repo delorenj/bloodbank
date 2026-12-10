@@ -394,16 +394,21 @@ PROJECT_DEVICE_ENROLL_TYPE = "bloodbank.project.device.enroll"
 PROJECT_DEVICE_ENROLL_ENROLLED_TYPE = "bloodbank.project.device.enrolled"
 PROJECT_DEVICE_ENROLL_VERIFIED_TYPE = "bloodbank.project.device.verified"
 PROJECT_DEVICE_COLLISION_TYPE = "bloodbank.project.device.collision"
+# MOBI-60: an enroll command whose device identity disagreed (adb readback or Registry record); caused by
+# that command and sharing its correlation.
+PROJECT_DEVICE_MISMATCH_TYPE = "bloodbank.project.device.mismatch"
 PROJECT_DEVICE_EVENT_TYPES = frozenset({
     PROJECT_DEVICE_ENROLL_ENROLLED_TYPE,
     PROJECT_DEVICE_ENROLL_VERIFIED_TYPE,
     PROJECT_DEVICE_COLLISION_TYPE,
+    PROJECT_DEVICE_MISMATCH_TYPE,
 })
-# project.device registers exactly these actions: the enroll command (and its reply) and the three facts.
-PROJECT_DEVICE_ACTIONS = frozenset({"enroll", "enrolled", "verified", "collision"})
-# `collision` is a noun, the one event action the past-tense rule (§8.1) lets through, and only for this
-# (entity, action) pair: mobile-deploy-hub emitted it before the contract existed.
-EVENT_NOUN_ACTIONS = frozenset({("device", "collision")})
+# project.device registers exactly these actions: the enroll command (and its reply) and the four facts.
+PROJECT_DEVICE_ACTIONS = frozenset({"enroll", "enrolled", "verified", "collision", "mismatch"})
+# `collision` and `mismatch` are nouns, the only event actions the past-tense rule (§8.1) lets through, and
+# only for these (entity, action) pairs: mobile-deploy-hub emitted collision before the contract existed,
+# and MOBI-60's acceptance criteria name device.mismatch.
+EVENT_NOUN_ACTIONS = frozenset({("device", "collision"), ("device", "mismatch")})
 # Fixed namespace for artifact.published ids (contract, not configuration): the
 # publisher and the validator derive artifact_id and the envelope id from it.
 PROJECT_ARTIFACT_PUBLISHED_NAMESPACE = uuid.UUID("6f1b0c4e-3d2a-5b8e-9c71-a0b1c2d3e4f5")
@@ -2252,7 +2257,7 @@ def _assert_project_device_enroll(envelope: dict) -> None:
 
 
 def assert_project_device_invariants(envelope: dict) -> None:
-    """project.device.enrolled / .verified / .collision (mobile-deploy-hub device enrollment).
+    """project.device.enrolled / .verified / .collision / .mismatch (mobile-deploy-hub device enrollment).
 
     A device belongs to the hub's Registry, not to one project, so these facts carry no project object and
     no schema_version (the revision is schemaref .v1). The bucket is the device: ordering_key is
@@ -2270,6 +2275,19 @@ def assert_project_device_invariants(envelope: dict) -> None:
             f"got {envelope.get('ordering_key')!r}"
         )
     _project_refuse_paths_anywhere(data, "data")
+    if envelope.get("type") == PROJECT_DEVICE_MISMATCH_TYPE:
+        # A mismatch answers one enroll command: it is caused by that command and comes from the hub.
+        command_id = _create_uuid(data.get("command_id"), "device.mismatch data.command_id")
+        if envelope.get("causationid") != command_id:
+            raise ContractViolation(
+                "project device.mismatch envelope.causationid must equal data.command_id "
+                "(the mismatch is caused by the enroll command it answers)"
+            )
+        for field in ("producer", "service"):
+            if envelope.get(field) != PROJECT_DEVICE_ENROLL_PRODUCER:
+                raise ContractViolation(
+                    f"project device.mismatch envelope.{field} must be {PROJECT_DEVICE_ENROLL_PRODUCER!r}"
+                )
 
 
 def assert_project_invariants(envelope: dict) -> None:

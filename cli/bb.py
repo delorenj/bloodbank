@@ -132,14 +132,18 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
 def cmd_verify_envelope(args: argparse.Namespace) -> int:
     """Validate a Bloodbank v1 envelope against the contract.
 
-    Reads JSON from ``--file`` or stdin, runs ``core.validate.assert_contract``,
-    and prints PASS / FAIL. Useful for replay scripts, ntfy debugging, and
+    Reads JSON from ``--file`` or stdin, runs ``core.validate.assert_contract``
+    (with ``--schema``, ``core.validate.validate_envelope``: the contract plus the
+    type's registered JSON Schema, the check every consumer can hold an inbound
+    envelope to), and prints PASS / FAIL. Exit 0 PASS, 1 FAIL, 2 cannot check. Useful for replay scripts, ntfy debugging, and
     CI gates that want to assert any envelope they touch matches the
     Bloodbank Event Naming Contract v1 (docs/event-naming.md).
     """
     sys.path.insert(0, str(bloodbank_root() / "services" / "agent-hooks"))
     try:
-        from core.validate import assert_contract, ContractViolation  # noqa: WPS433
+        from core.validate import (  # noqa: WPS433
+            assert_contract, validate_envelope, ContractViolation, EnvelopeInvalid, ValidationUnavailable,
+        )
     except Exception as exc:  # noqa: BLE001
         print(f"verify-envelope: cannot import validator: {exc!r}", file=sys.stderr)
         return 2
@@ -164,9 +168,15 @@ def cmd_verify_envelope(args: argparse.Namespace) -> int:
         print(f"verify-envelope: input is not JSON: {exc}", file=sys.stderr)
         return 2
 
+    if not isinstance(env, dict):
+        print("FAIL None: the envelope is not a JSON object")
+        return 1
     try:
-        assert_contract(env)
-    except ContractViolation as exc:
+        (validate_envelope if args.schema else assert_contract)(env)
+    except ValidationUnavailable as exc:
+        print(f"verify-envelope: cannot check the schema: {exc}", file=sys.stderr)
+        return 2
+    except (ContractViolation, EnvelopeInvalid) as exc:
         print(f"FAIL {env.get('type')!r}: {exc}")
         return 1
 
@@ -786,6 +796,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--file",
         default="-",
         help="path to envelope JSON; '-' or omitted reads from stdin",
+    )
+    p_verify.add_argument(
+        "--schema",
+        action="store_true",
+        help="also hold the envelope to its type's registered JSON Schema (core.validate.validate_envelope)",
     )
     p_verify.set_defaults(func=cmd_verify_envelope)
 
