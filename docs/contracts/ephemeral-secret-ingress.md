@@ -233,6 +233,67 @@ an exception or name a new command type. A future pairing command needs its
 own reviewed, registered schema and naming-contract-compliant address; do not
 reuse or silently broaden `project.device.enroll`.
 
+## Single-owner delivery and fencing
+
+`bb-ephemeral-1` supports **one active ingress-plus-executor process per stable
+consumer**, not active-active execution. The two roles and their process-local
+store share one owner lifetime. There are no competing queue subscribers, pull
+workers in other processes, or overlapping active rolling instances for that
+consumer. Concurrent handler tasks inside the sole owner may use the same
+process-local store and shared journal. A valid handle issued by the current
+owner is therefore delivered on its durable command subscription to that same
+owner; JetStream's single-consumer delivery alone does not establish affinity.
+
+A conforming deployment pins each stable consumer to one designated host and
+uses an exclusive nonblocking OS advisory `flock` on a single configured,
+protected **local-filesystem** lock file keyed by stable consumer. A supervisor
+obtains the lock before starting at most one ingress/executor process. It passes
+the locked open file description to that process and all action-capable children,
+which hold it throughout their lifetimes and must not unlock it; the supervisor
+also keeps it and waits for all of them to exit before closing it. Supervisor
+loss causes the process tree to stop; a surviving child keeps the lock and blocks
+replacement until conclusively stopped. The exclusive lock is never unlinked,
+replaced, or reacquired through a different path while
+in use; configuration and directory permissions prevent other processes from
+replacing it. A second start that cannot acquire the lock refuses activation:
+it must not subscribe, accept ingress, claim journal records, redeem, act, or
+ack/term a command. A lock on a per-container filesystem, network filesystem,
+or another host is not an equivalent single authority. A deployment unable to
+prove these assumptions must not activate this profile.
+
+An owner can accept ingress only after it owns the lock and has established the
+exclusive executor subscription. It stops accepting ingress before stopping that
+subscription. The supervisor and owner fail closed on lost ownership or inability
+to establish exclusivity: stop fetching, issuing handles and starting effects;
+do not claim, redeem, publish a terminal response, ack or term. Work already
+received by a nonowner must remain unacknowledged for redelivery to the owner;
+it cannot claim the journal or consume a secret. Permissions and deployment
+controls must prevent bypass subscribers; a lock that cooperative processes use
+is not itself a broker access control.
+
+For planned replacement, stop ingress and drain in-flight work, then confirm the
+old executor and its action-capable children exited and released the lock before
+starting the new owner. For a crash or unresponsive owner, conclusively stop its
+process tree or fence the designated host and confirm it cannot act before
+starting a replacement; a timeout, expired lease, missing heartbeat, or unlocked
+file alone is not proof of fencing. If proof is unavailable, remain unavailable.
+Do not activate on a second host under this profile without confirmed host fencing
+and an independently enforced single-host deployment. The replacement obtains
+the lock, starts with a fresh instance ID and empty store, and retains access to
+the same durable journal. An already-dispatched external effect can outlive a
+killed process; treat its journal intent as `execution_uncertain` and reconcile,
+never infer cancellation from fencing.
+
+Only after the previous owner is conclusively fenced or stopped may the new
+current owner process a verified command targeting an old instance. It checks
+the shared journal first: return a matching recorded result or uncertain state
+without rerunning; for a new claim it records and publishes the sanitized
+`secret_unavailable` terminal outcome, then ack/term. No old handle is searched,
+forwarded or redeemed. This yields a bounded failure on redelivery after
+replacement, not an assertion that an unconfirmed owner is dead. An arbitrary
+nonowner or a replacement attempted before fencing may neither do this nor
+ack/term on behalf of the current owner.
+
 ## Lifetime, state and failure semantics
 
 Ingress keeps secrets and handle records only in the issuing process's memory,
@@ -265,10 +326,11 @@ delivery or exactly-once external effect.
 
 ### Cross-instance journal and conflicts
 
-All instances that can execute the same consumer's commands MUST share a single
-linearizable transactional uniqueness authority, including during rolling
-restarts. Its namespace is the stable consumer token, not the process instance.
-No shared authority means no execution. In one atomic transaction, claim both
+All sequential owners of the same consumer MUST share a single linearizable
+transactional uniqueness authority across restarts and replacement. Its namespace
+is the stable consumer token, not the process instance. Only the fenced-in current
+owner may claim; active-active instances are forbidden. No shared authority means
+no execution. In one atomic transaction, claim both
 `(consumer, command_id)` and `(consumer, idempotency_key)`, storing immutable
 fingerprint, verified caller and intent state. A different command ID with an
 already claimed idempotency key, or either key associated with a different
@@ -308,7 +370,8 @@ redelivery remains possible is forbidden; journal unavailability fails closed.
 
 | Condition | Required safe behavior |
 | --- | --- |
-| Invalid, expired, already redeemed, disposed, wrong instance or restart | No secret and no action. Externally use `secret_unavailable`, with `retryable: true` meaning a **new submission and new command** may be attempted, not that this handle can be retried. Do not reveal which state existed. |
+| Invalid, expired, already redeemed or disposed | No secret and no action. Externally use `secret_unavailable`, with `retryable: true` meaning a **new submission and new command** may be attempted, not that this handle can be retried. Do not reveal which state existed. |
+| Wrong-instance delivery | A nonowner never claims, acks, terms or redeems; leave the message for the current owner. A replacement owner handles an old-instance command only after conclusive fencing as specified above. |
 | Unauthorized or scope/proof mismatch | Refuse before redemption and action; return the same non-enumerating `secret_unavailable` to an untrusted caller. Never consume another caller's valid entry. Configuration/authentication failure must fail closed. |
 | Concurrent redemptions | One authorized winner at most; all others get `secret_unavailable`; never duplicate the secret. |
 | Ingress unavailable, no responders, rejection, or timeout | Do not issue a command with a missing/unconfirmed handle. Report a fixed safe `ingress_unavailable` or `submission_unknown`; no secret or usable handle in the error. A timeout may mean the submission was accepted but its response lost: do not automatically retransmit the secret. Abandon the uncertain entry to expiry; explicitly start a fresh submission with a new command ID if the user/workflow can supply a fresh secret. |
@@ -363,9 +426,16 @@ streams, events, logs, metrics labels, traces, error reports or diagnostics.
   the exact vectors with the BB-86 producer. Exercise wrong-device and changed
   endpoint/effect scope even when re-signed; alter time, type, subject, source,
   actor, IDs, delivery and idempotency without re-signing and require rejection.
-  Prove cross-instance simultaneous claims, same-ID different handle/scope, and
-  same-idempotency different ID refuse safely; prove identical replay returns
-  only its own stored outcome and retained records survive the delivery horizon.
+  Prove concurrent start attempts yield exactly one active owner; force a
+  wrong-instance-first delivery and show the nonowner neither claims nor
+  acks/terms nor redeems and the current owner executes the valid handle.
+  Exercise duplicate races within the owner, same-ID different handle/scope,
+  same-idempotency different ID, and sequential-owner journal continuity. During
+  restart prove fencing before replacement, refuse activation when fencing is
+  unconfirmed, and deliver an old-instance command after fencing: a new claim
+  receives sanitized terminal `secret_unavailable`, while an existing terminal
+  or uncertain journal record is honored without re-execution. Verify retained
+  records survive the delivery horizon.
   Prove the actual live consumer execution path in isolated tests, including
   unauthorized callers, forged identities, wrong scope/instance, concurrent
   claims, expiry, restart, ingress timeout, crash before/after redemption and
@@ -402,9 +472,9 @@ requirements, not deferred format choices. Before enabling them:
   NATS account isolation, reply ACLs and stream non-overlap at deployment.
 * Provision and rotate the specified caller and journal keys; verify their
   principal mappings, effective access and retention against the redelivery bound.
-* Choose stricter operational timeout/rate limits and disposal scheduling; agree
-  instance selection and safe rolling updates. Five minutes is a handle maximum,
-  not the command staleness bound.
+* Choose stricter operational timeout/rate limits and disposal scheduling; prove
+  the prescribed single-owner lock, supervisor and fencing before activation.
+  Five minutes is a handle maximum, not the command staleness bound.
 * Implement the mandated shared journal and each command's terminal reply mapping
   and external-state reconciliation; establish the effective retention horizon
   and how callers obtain a genuinely fresh secret.
