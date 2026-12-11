@@ -222,6 +222,39 @@ test('recurrence references require a known, related fingerprint', () => {
     summary: 'Hermes gateways are not running' }), 'infra:hermes-gateway:units-not-running');
 });
 
+test('archive-validity recurrence handles asymmetric wording without declaring archives absent', () => {
+  const { validRecurrenceReference } = new Function(`${read('src/common.js')}\nreturn { validRecurrenceReference };`)();
+  const prior = { project_id: 'infra', area: 'report delivery',
+    failure_mode: 'Completion claims delivery without a valid archived report',
+    summary: 'Completion claims disagree with the archive' };
+  const current = { project_id: 'infra', area: 'report delivery',
+    failure_mode: 'Completion claims delivery without a valid archived report',
+    summary: 'Reconcile invalid archived reports against completion claims' };
+  assert.equal(validRecurrenceReference(current, prior), true);
+  assert.equal(validRecurrenceReference(current, null), false);
+  assert.equal(validRecurrenceReference(current, { project_id: 'infra', area: 'cron-jobs',
+    failure_mode: 'duplicate cron registration' }), false);
+});
+
+test('a rejected reference is not filed while other findings still proceed', async () => {
+  const env = store(['reports', 'findings', 'occurrences']);
+  env.data.get('dev_journal_reports').push({ report_key: '2026-12-10:gen', report_date: '2026-12-10',
+    backfill: true, payload: JSON.stringify({ markdown: '# Journal' }) });
+  const invalid = { project_id: 'infra', area: 'worker', failure_mode: 'worker unhealthy',
+    status: 'open', summary: 'Worker unhealthy', evidence: ['Worker unhealthy'],
+    existing_fingerprint: 'infra:unknown:missing', source_ids: ['one'] };
+  const independent = { project_id: 'infra', area: 'storage', failure_mode: 'storage full',
+    status: 'open', summary: 'Storage full', evidence: ['Storage full'], source_ids: ['two'] };
+  const input = { choices: [{ message: { content: JSON.stringify({ findings: [invalid, independent], non_issues: [] }) } }] };
+  const out = await execute('process-report', env, [input], { selected: {
+    report_key: '2026-12-10:gen', source_candidates: [{ id: 'one', text: 'Worker unhealthy' },
+      { id: 'two', text: 'Storage full' }],
+  } });
+  assert.equal(out[0].json.status, 'partial');
+  assert.match(out[0].json.errors.join('\n'), /Unverified recurrence reference infra:unknown:missing/);
+  assert.deepEqual(env.data.get('dev_journal_occurrences').map((row) => row.summary), ['Storage full']);
+});
+
 test('closed monthly rollup uses weekly day slices and includes missing archive days', async () => {
   const env = store(['reports', 'occurrences', 'rollups']);
   const report = { sections: [{ id: 'summary', body: 'A daily summary' }] };

@@ -177,6 +177,8 @@ for (const finding of normalized) {
     const reference = knownByFingerprint.get(finding.existing_fingerprint);
     if (!validRecurrenceReference(finding, reference)) {
       errors.push(`Unverified recurrence reference ${finding.existing_fingerprint} for ${finding.summary}`);
+      // Preserve the unresolved error without filing a second issue for this finding.
+      continue;
     } else if (!category) id = reference.fingerprint;
   }
   const previous = groups.get(id);

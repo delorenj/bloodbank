@@ -37,7 +37,7 @@ function semanticCategory(issue) {
     /(?:not running|not active|inactive|unknown to systemd|down|unavailable|missing systemd|service not found)/i.test(description);
   const reportSubject = area === 'report-delivery' ||
     /(?:report delivery|(?:daily|nightly|published|verified|staged) reports?|report archive|archived report|delivered streak)/i.test(description);
-  const reportFailure = /(?:missing|invalid|degraded|no valid|no published|no staged|skipped|delivery gap)/i.test(description);
+  const reportFailure = /(?:missing|invalid|no valid|without (?:a )?valid (?:archived |published |staged |daily )?report|degraded|no published|no staged|skipped|delivery gap)/i.test(description);
   if (area === 'report-delivery' && reportFailure) return 'infra:report-delivery:missing-or-invalid-report';
   if (duplicateCron && missingSkills) return '';
   if (gatewayDown && (missingSkills || duplicateCron) && area !== 'gateway-units') return '';
