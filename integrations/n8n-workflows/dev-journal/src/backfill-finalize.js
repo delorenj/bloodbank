@@ -96,7 +96,7 @@ for (const finding of unresolved) {
   const boardId = finding.board_id || (linked ? source.board_id : infra.board_id);
   const boardKey = finding.ticket_key?.split('-')[0] || (linked ? source.identifier : infra.identifier || 'INFR');
   const info = await boardInfo(boardId);
-  const marker = `[dev-journal:${finding.fingerprint}]`;
+  let marker = `[dev-journal:${finding.fingerprint}]`;
   const matches = info.issues.filter((issue) => String(issue.description_html || '').includes(marker) ||
     (finding.ticket_id && issue.id === finding.ticket_id && finding.ticket_key &&
       (issue.identifier || `${boardKey}-${issue.sequence_id}`) === finding.ticket_key));
@@ -112,11 +112,36 @@ for (const finding of unresolved) {
       state: info.states.find((state) => state.id === issue.state) });
   }
   const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
-  const decision = reconciliationDecision(finding, candidates, boardLabels);
+  let decision = reconciliationDecision(finding, candidates, boardLabels);
+  let episode = null;
+  if (decision.reason === 'terminal ticket requires owner reconciliation' && candidates.length === 1 &&
+      candidates[0].issue.id === finding.ticket_id && candidates[0].key === finding.ticket_key) {
+    const priorObservations = [];
+    for (const old of occurrencesByFingerprint.get(finding.fingerprint) || []) {
+      if (old.occurrence_id === finding.last_occurrence_id) continue;
+      const lines = JSON.parse(old.evidence || '[]');
+      for (const line of lines) if (typeof line === 'string' && line.startsWith('[reconciliation-source] ')) {
+        const meta = JSON.parse(line.slice('[reconciliation-source] '.length));
+        priorObservations.push(...(meta.source_observations || []).map(sourceObservation).filter(Boolean));
+      }
+    }
+    episode = laterEpisode(finding, candidates[0], sourceMeta.source_observations || [], priorObservations);
+    if (episode) {
+      marker = `[dev-journal:${episode.fingerprint}]`;
+      const episodeCandidates = [];
+      for (const item of info.issues.filter((item) => String(item.description_html || '').includes(marker))) {
+        const comments = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/issues/${item.id}/comments/`);
+        episodeCandidates.push({ issue: item, comments, key: item.identifier || `${boardKey}-${item.sequence_id}`,
+          match: 'marker', state: info.states.find((state) => state.id === item.state) });
+      }
+      decision = reconciliationDecision(finding, episodeCandidates, boardLabels);
+    }
+  }
   if (decision.action === 'unresolved' || decision.action === 'hold') {
     await savePending(finding, { action: decision.action, reason: decision.reason,
       ticket_key: decision.key || null, ticket_url: decision.ticket_url || null,
-      evidence: decision.evidence || [], claimed_original_tickets: decision.claimed_original_tickets || null });
+      evidence: decision.evidence || [], claimed_original_tickets: decision.claimed_original_tickets || null,
+      original_tickets: validatedOriginals(finding, decision, await rows('findings'), info.issues, boardKey, boardId) });
     continue;
   }
   let issue = decision.issue;
@@ -130,7 +155,7 @@ for (const finding of unresolved) {
     const description = `<p>${escapeHtml(finding.summary)}</p>` +
       `<p>Unresolved in the verified Dev Journal archive. First seen ${finding.first_seen}; last seen ${finding.last_seen}. Source project: ${escapeHtml(finding.project_id)}.</p>` +
       `<ul>${evidence.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` +
-      `<p>${escapeHtml(marker)}</p>`;
+      `<p>${escapeHtml(marker)}</p>` + (episode ? `<p>Earlier episode: ${escapeHtml(episode.earlier_key)}</p>` : '');
     const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
     const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
     if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
@@ -143,6 +168,15 @@ for (const finding of unresolved) {
     created++;
   } else attached++;
   const ticketKey = issue.identifier || `${boardKey}-${issue.sequence_id}`;
+  if (episode) {
+    const episodeId = `${metadataOccurrence.report_date}:${episode.fingerprint}`;
+    await upsert('occurrences', 'occurrence_id', episodeId, { ...metadataOccurrence,
+      occurrence_id: episodeId, fingerprint: episode.fingerprint, ticket_key: ticketKey });
+    await upsert('findings', 'fingerprint', episode.fingerprint, { ...finding,
+      fingerprint: episode.fingerprint, board_id: boardId, ticket_id: issue.id, ticket_key: ticketKey,
+      last_occurrence_id: episodeId, active: true });
+    continue;
+  }
   await upsert('findings', 'fingerprint', finding.fingerprint, {
     fingerprint: finding.fingerprint, board_id: boardId, ticket_id: issue.id,
     ticket_key: ticketKey, active: true,

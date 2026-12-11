@@ -87,6 +87,30 @@ function validRecurrenceReference(issue, known) {
   }
   return substantive.length >= 2;
 }
+// A new observation must carry source-owned identity and time, never report time or model timing.
+function sourceObservation(candidate) {
+  const text = String(candidate?.text || '').trim();
+  const id = text.match(/\b(?:observation_id|event_id)\s*[:=]\s*([A-Za-z0-9._:-]+)/i)?.[1];
+  const timestamp = text.match(/\b(?:observed_at|observed at)\s*[:=]\s*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))/i)?.[1];
+  const evidence = text.replace(/\b(?:observation_id|event_id)\s*[:=]\s*[A-Za-z0-9._:-]+/ig, '')
+    .replace(/\b(?:observed_at|observed at)\s*[:=]\s*\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/ig, '').trim();
+  return id && timestamp && evidence && Number.isFinite(Date.parse(timestamp)) ? { id, timestamp, text } : null;
+}
+function laterEpisode(finding, candidate, observations, priorObservations) {
+  // Episode production is held until replay identity and source provenance are independently verified.
+  return null;
+}
+function validatedOriginals(finding, decision, known, issues, boardKey, boardId) {
+  const refs = decision.claimed_original_tickets || [];
+  const accepted = [];
+  for (const ref of refs) {
+    const rows = known.filter((row) => row.ticket_key === ref && row.ticket_id && row.board_id === boardId &&
+      row.fingerprint && validRecurrenceReference(finding, row));
+    const matches = issues.filter((issue) => (issue.identifier || `${boardKey}-${issue.sequence_id}`) === ref);
+    if (rows.length === 1 && matches.length === 1 && rows[0].ticket_id === matches[0].id) accepted.push(ref);
+  }
+  return accepted.length ? accepted : null;
+}
 // The caller supplies only resolved board labels and candidates joined by a
 // complete marker or independently validated exact key. Text is not authority.
 function reconciliationDecision(finding, candidates, boardLabels) {

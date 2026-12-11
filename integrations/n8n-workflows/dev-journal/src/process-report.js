@@ -135,11 +135,11 @@ async function states(board) {
 function keyOf(issue, boardKey) {
   return issue?.identifier || (issue?.sequence_id ? `${boardKey}-${issue.sequence_id}` : '');
 }
-async function matchTicket(board, marker, referencedKey, previousKey) {
+async function matchTicket(board, marker, referencedKey, previousKey, previousId = '') {
   const all = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/`);
   const boardStates = await states(board.board_id);
   const matches = all.filter((issue) => String(issue.description_html || '').includes(marker) ||
-    [referencedKey, previousKey].filter(Boolean).includes(keyOf(issue, board.key)));
+    (previousId && issue.id === previousId && [referencedKey, previousKey].filter(Boolean).includes(keyOf(issue, board.key))));
   const candidates = [];
   for (const issue of matches) {
     const comments = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/${issue.id}/comments/`);
@@ -173,7 +173,7 @@ for (const finding of normalized) {
     }
     id = reference.fingerprint;
   } else {
-    const matches = known.filter((prior) => validRecurrenceReference(finding, prior));
+    const matches = known.filter((prior) => !String(prior.fingerprint).includes(':episode:') && validRecurrenceReference(finding, prior));
     if (matches.length > 1) {
       errors.push(`Ambiguous recurrence for ${finding.summary}; owning PM review required`);
       continue;
@@ -195,7 +195,7 @@ for (const finding of groups.values()) {
     errors.push(`Fingerprint collision for ${finding.summary}; owning PM review required`);
     continue;
   }
-  const occurrenceId = `${date}:${finding.fingerprint}`;
+  let occurrenceId = `${date}:${finding.fingerprint}`;
   const board = previous?.board_id ? { board_id: previous.board_id,
     key: previous.ticket_key?.split('-')[0] || route(finding.project_id).key } : route(finding.project_id);
   let ticketId = previous?.ticket_id || '';
@@ -210,13 +210,36 @@ for (const finding of groups.values()) {
       const safeReference = finding.existing_ticket_key && finding.existing_ticket_key === previous?.ticket_key
         ? finding.existing_ticket_key : '';
       if (finding.existing_ticket_key && !safeReference) throw new Error('Unverified ticket reference; owning PM review required');
-      const candidates = await matchTicket(board, marker, safeReference, ticketKey);
+      const candidates = await matchTicket(board, marker, safeReference, ticketKey, ticketId);
       if ((finding.existing_ticket_key || ticketKey) && !candidates.length) throw new Error('Referenced ticket not found; owning PM review required');
       const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
-      const decision = reconciliationDecision(finding, candidates, boardLabels);
+      let decision = reconciliationDecision(finding, candidates, boardLabels);
+      if (decision.reason === 'terminal ticket requires owner reconciliation' && candidates.length === 1 && previous?.ticket_id &&
+          candidates[0].issue.id === previous.ticket_id && candidates[0].key === previous.ticket_key) {
+        const priorObservations = [];
+        for (const occurrence of await rows('occurrences')) {
+          if (occurrence.fingerprint !== finding.fingerprint) continue;
+          const lines = JSON.parse(occurrence.evidence || '[]');
+          for (const line of lines) if (typeof line === 'string' && line.startsWith('[reconciliation-source] ')) {
+            const meta = JSON.parse(line.slice('[reconciliation-source] '.length));
+            priorObservations.push(...(meta.source_observations || []).map(sourceObservation).filter(Boolean));
+          }
+        }
+        const episode = laterEpisode(finding, candidates[0], finding.source_observations, priorObservations);
+        if (episode) {
+          finding.fingerprint = episode.fingerprint;
+          occurrenceId = `${date}:${finding.fingerprint}`;
+          finding.earlier_key = episode.earlier_key;
+          const episodeCandidates = await matchTicket(board, `[dev-journal:${episode.fingerprint}]`, '', '');
+          decision = reconciliationDecision(finding, episodeCandidates, boardLabels);
+          ticketId = ''; ticketKey = ''; active = false;
+        }
+      }
       if (decision.action === 'unresolved' || decision.action === 'hold') {
+        const boardIssues = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/`);
+        const originals = validatedOriginals(finding, decision, known, boardIssues, board.key, board.board_id);
         const audit = JSON.stringify({ reason: decision.reason, action: decision.action, ticket_key: decision.key || null,
-          ticket_url: decision.ticket_url || null, evidence: decision.evidence || [], original_tickets: null,
+          ticket_url: decision.ticket_url || null, evidence: decision.evidence || [], original_tickets: originals,
           claimed_original_tickets: decision.claimed_original_tickets || null });
         errors.push(`Plane ${finding.fingerprint}: reconciliation pending ${audit}`);
         handled.push({ ...finding, ticket_key: decision.key || '', error: `reconciliation pending ${audit}` });
@@ -231,10 +254,10 @@ for (const finding of groups.values()) {
           const backlog = boardStates.find((s) => s.name === 'Backlog') ||
             boardStates.find((s) => s.group === 'backlog');
           if (!backlog) throw new Error(`No Backlog state on board ${board.board_id}`);
-          const linked = previous?.ticket_key ? `<p>Earlier episode: ${escapeHtml(previous.ticket_key)}</p>` : '';
+          const linked = finding.earlier_key ? `<p>Earlier episode: ${escapeHtml(finding.earlier_key)}</p>` : '';
           const description = `<p>${escapeHtml(finding.summary)}</p><p>First observed ${date} in the Dev Journal.</p>` +
             `<ul>${finding.evidence.map((e) => `<li>${escapeHtml(e)}</li>`).join('')}</ul>` +
-            `<p>${escapeHtml(marker)}</p>${linked}`;
+            `<p>${escapeHtml(`[dev-journal:${finding.fingerprint}]`)}</p>${linked}`;
           const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
           const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
           if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
@@ -268,10 +291,10 @@ for (const finding of groups.values()) {
       occurrence_id: occurrenceId, fingerprint: finding.fingerprint, report_date: date,
       project_id: finding.project_id, area: finding.area, failure_mode: finding.failure_mode,
       status: finding.status, severity: finding.severity, summary: finding.summary,
-      evidence: JSON.stringify([...finding.evidence, ...(reportRow.backfill ?
-        [`[reconciliation-source] ${JSON.stringify({ existing_fingerprint: finding.existing_fingerprint || null,
+      evidence: JSON.stringify([...finding.evidence,
+        `[reconciliation-source] ${JSON.stringify({ existing_fingerprint: finding.existing_fingerprint || null,
           existing_ticket_key: finding.existing_ticket_key || null, source_observations: finding.source_observations || [],
-          resolution_evidence: finding.resolution_evidence || null })}`] : [])]), source_event_id: reportRow.source_event_id,
+          resolution_evidence: finding.resolution_evidence || null })}`]), source_event_id: reportRow.source_event_id,
       ticket_key: ticketKey, observed_at: observedAt, event_sent: false,
     });
   }

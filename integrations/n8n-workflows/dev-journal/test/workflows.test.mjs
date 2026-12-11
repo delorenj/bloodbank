@@ -419,6 +419,124 @@ test('backfill pending without an occurrence falls back to the report errors', a
   assert.match(report.errors, /stored ticket identity not found/);
 });
 
+test('later episode creation remains fail-closed pending provenance and replay proof', async () => {
+  for (const backfill of [false, true]) for (const scenario of ['later', 'before', 'missing', 'held', 'ambiguous']) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const date = '2026-12-05', fp = 'infra:storage:checksum-verification-failure';
+    const report = { report_key: `${date}:g`, report_date: date, backfill,
+      status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    const old = { fingerprint: fp, project_id: 'infra', area: 'storage', failure_mode: 'checksum verification failure',
+      summary: 'checksum verification failure', status: 'open', severity: 'high', board_id: 'infra-board',
+      ticket_id: 'old', ticket_key: 'INFR-1', first_seen: date, last_seen: date, last_occurrence_id: 'current' };
+    env.data.get('dev_journal_findings').push(old);
+    const text = scenario === 'missing' ? 'checksum failed' : `checksum failed observation_id=event-2 observed_at=${scenario === 'before' ? '2026-12-05' : '2026-12-07'}T10:00:00Z`;
+    const observations = [{ id: 'selected-1', text }];
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'current', fingerprint: fp, report_date: date,
+      evidence: JSON.stringify(backfill ? ['checksum failed', `[reconciliation-source] ${JSON.stringify({ source_observations: observations })}`] : ['historical observation']) });
+    const issues = [{ id: 'old', identifier: 'INFR-1', state: 'done', completed_at: '2026-12-06T00:00:00Z',
+      labels: scenario === 'held' ? ['human'] : [], description_html: `[dev-journal:${fp}]` }];
+    if (scenario === 'ambiguous') issues.push({ ...issues[0], id: 'old2', identifier: 'INFR-2' });
+    const comments = new Map(); let creates = 0;
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.url.endsWith('/states/')) return [{ id: 'done', group: 'completed' }, { id: 'backlog', group: 'backlog' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'human', name: 'lifecycle:human' }, { id: 'agent', name: 'agent-filed' }];
+      if (req.url.endsWith('/issues/') && req.method === 'GET') return { results: issues };
+      if (req.url.endsWith('/issues/') && req.method === 'POST') {
+        creates++; assert.deepEqual(req.body.labels, ['agent']); assert.match(req.body.description_html, /Earlier episode: INFR-1/);
+        const item = { id: 'new', identifier: 'INFR-9', state: 'backlog', labels: ['agent'], description_html: req.body.description_html };
+        issues.push(item); return item;
+      }
+      if (req.url.endsWith('/comments/') && req.method === 'GET') return comments.get(req.url) || [];
+      if (req.url.endsWith('/comments/') && req.method === 'POST') {
+        const list = comments.get(req.url) || []; list.push({ comment_html: req.body.comment_html }); comments.set(req.url, list); return {};
+      }
+      throw new Error('unexpected Plane call');
+    };
+    const raw = { project_id: 'infra', area: 'storage', failure_mode: old.failure_mode, summary: old.summary,
+      status: 'open', severity: 'high', evidence: ['checksum failed'], source_ids: ['selected-1'], existing_fingerprint: fp };
+    const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+    for (let i = 0; i < 2; i++) {
+      if (backfill) await execute('backfill-finalize', env, [{}]);
+      else await execute('process-report', env, [input], { selected: { report_key: report.report_key, source_candidates: observations } });
+    }
+    assert.equal(creates, 0, `${backfill} ${scenario}`);
+  }
+});
+
+test('normal Plane failure retains error while independent issue succeeds', async () => {
+  const env = store(['reports', 'findings', 'occurrences']);
+  const report = { report_key: '2026-12-10:g', report_date: '2026-12-10', backfill: false,
+    payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+  env.data.get('dev_journal_reports').push(report);
+  let posts = 0; const issues = [], comments = [];
+  env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+    if (req.url.endsWith('/states/')) return [{ id: 'backlog', group: 'backlog' }];
+    if (req.url.endsWith('/labels/')) return [{ id: 'h', name: 'lifecycle:human' }, { id: 'a', name: 'agent-filed' }];
+    if (req.url.endsWith('/issues/') && req.method === 'GET') return issues;
+    if (req.url.endsWith('/issues/') && req.method === 'POST') {
+      posts++; if (posts === 1) throw new Error('isolated fake Plane failure');
+      const issue = { id: 'i2', identifier: 'INFR-2', state: 'backlog', labels: ['a'], description_html: req.body.description_html };
+      issues.push(issue); return issue;
+    }
+    if (req.url.endsWith('/comments/') && req.method === 'GET') return comments;
+    if (req.url.endsWith('/comments/') && req.method === 'POST') { comments.push(req.body); return {}; }
+    throw new Error('unexpected request');
+  };
+  const findings = ['worker unhealthy', 'storage full'].map((summary, index) => ({ project_id: 'infra',
+    area: index ? 'storage' : 'worker', failure_mode: summary, summary, status: 'open',
+    evidence: [summary], source_ids: [`s${index}`] }));
+  const input = { choices: [{ message: { content: JSON.stringify({ findings, non_issues: [] }) } }] };
+  const result = await execute('process-report', env, [input], { selected: { report_key: report.report_key,
+    source_candidates: findings.map((f, i) => ({ id: `s${i}`, text: f.summary })) } });
+  assert.equal(result[0].json.status, 'partial');
+  assert.match(report.errors, /isolated fake Plane failure/);
+  assert.equal(posts, 2);
+  assert.deepEqual(env.data.get('dev_journal_occurrences').map((v) => v.summary), ['storage full']);
+});
+
+test('INFR archive validity reference reconciles existing ticket in both writer paths', async () => {
+  for (const backfill of [false, true]) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const date = '2026-12-10', fp = 'infra:report-delivery:completioneventsclaimdeliverywithoutvalidarchive';
+    const report = { report_key: `${date}:g`, report_date: date, backfill, status: backfill ? 'complete' : 'processing',
+      payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    const prior = { fingerprint: fp, project_id: 'infra', area: 'report delivery',
+      failure_mode: 'Completion claims delivery without a valid archived report',
+      summary: 'Completion claims disagree with the archive', status: 'open', severity: 'high',
+      board_id: 'infra-board', ticket_id: 'i82', ticket_key: 'INFR-82', first_seen: date, last_seen: date,
+      last_occurrence_id: 'old' };
+    env.data.get('dev_journal_findings').push(prior);
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'old', fingerprint: fp, report_date: date,
+      evidence: '["archive validity"]' });
+    const writes = [];
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.method !== 'GET') { writes.push(req); throw new Error('no ticket writes'); }
+      if (req.url.endsWith('/states/')) return [{ id: 'done', group: 'completed' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'h', name: 'lifecycle:human' }];
+      if (req.url.endsWith('/issues/')) return [{ id: 'i82', identifier: 'INFR-82', state: 'done', labels: [],
+        description_html: `[dev-journal:${fp}]` }];
+      if (req.url.endsWith('/comments/')) return [{ id: 'evidence', comment_html: 'https://example.test/archive-receipt' }];
+      throw new Error('unexpected');
+    };
+    const raw = { ...prior, summary: 'Reconcile invalid archived reports against completion claims',
+      existing_fingerprint: fp, evidence: ['archive validity'], source_ids: ['s'] };
+    const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+    if (backfill) {
+      await execute('process-report', env, [input], { selected: { report_key: report.report_key,
+        source_candidates: [{ id: 's', text: 'archive validity' }] } });
+      const result = await execute('backfill-finalize', env, [{}]);
+      assert.equal(result[0].json.pending[0].ticket_key, 'INFR-82');
+    } else {
+      await execute('process-report', env, [input], { selected: { report_key: report.report_key,
+        source_candidates: [{ id: 's', text: 'archive validity' }] } });
+      assert.match(report.errors, /INFR-82/);
+    }
+    assert.deepEqual(writes, []);
+  }
+});
+
 test('recurrence references require a known, related fingerprint', () => {
   const helpers = new Function(`${read('src/common.js')}\nreturn { semanticCategory, validRecurrenceReference };`)();
   const report = { project_id: 'delonet-daily-report', area: 'report delivery',
