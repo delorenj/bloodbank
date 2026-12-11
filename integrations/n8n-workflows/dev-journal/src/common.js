@@ -109,15 +109,19 @@ function reconciliationDecision(finding, candidates, boardLabels) {
   });
   if (labelNames.some((name) => !name)) return { action: 'unresolved', issue, key, reason: 'unresolved issue label' };
   const text = [issue.description_html || '', ...comments.map((c) => c.comment_html || '')].join(' ');
+  const evidence = comments.map((c) => ({ id: c.id || null, created_at: c.created_at || null,
+    links: [...new Set(String(c.comment_html || '').match(/https?:\/\/[^\s<>"']+/g) || [])],
+    referenced_tickets: [...new Set(String(c.comment_html || '').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) || [])]
+      .filter((ref) => ref !== key) }));
+  const claimed_original_tickets = [...new Set(evidence.flatMap((item) => item.referenced_tickets))];
+  const audit = { ticket_url: `https://plane.delo.sh/33god/browse/${key}/`, evidence,
+    original_tickets: null, claimed_original_tickets: claimed_original_tickets.length ? claimed_original_tickets : null };
   if (labelNames.includes('lifecycle:human') ||
       /\b(?:human[ -]held|do not (?:modify|change|close|comment)|on hold|owner hold|hold for (?:human|owner))\b/i.test(text)) {
-    return { action: 'hold', issue, key, reason: 'held for human' };
+    return { action: 'hold', issue, key, reason: 'held for human', ...audit };
   }
-  const evidence = comments.map((c) => ({ id: c.id || null, created_at: c.created_at || null,
-    links: [...new Set(String(c.comment_html || '').match(/https?:\/\/[^\s<>"']+/g) || [])] }));
   if (['completed', 'cancelled'].includes(state.group)) {
-    return { action: 'unresolved', issue, key, reason: 'terminal ticket requires owner reconciliation',
-      ticket_url: `https://plane.delo.sh/33god/browse/${key}/`, evidence, original_tickets: null };
+    return { action: 'unresolved', issue, key, reason: 'terminal ticket requires owner reconciliation', ...audit };
   }
   if (finding.status === 'resolved') return { action: 'unresolved', issue, key,
     reason: 'resolution claim requires owner review', evidence, original_tickets: null };

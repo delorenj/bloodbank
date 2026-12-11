@@ -167,7 +167,8 @@ for (const finding of normalized) {
   if (finding.existing_fingerprint) {
     const reference = knownByFingerprint.get(finding.existing_fingerprint);
     if (!validRecurrenceReference(finding, reference)) {
-      errors.push(`Unverified recurrence reference ${finding.existing_fingerprint} for ${finding.summary}`);
+      errors.push(`Unverified recurrence reference ${finding.existing_fingerprint} for ${finding.summary}; pending ${JSON.stringify({
+        evidence: finding.evidence, existing_ticket_key: finding.existing_ticket_key || null, original_tickets: null })}`);
       continue;
     }
     id = reference.fingerprint;
@@ -213,18 +214,12 @@ for (const finding of groups.values()) {
       if ((finding.existing_ticket_key || ticketKey) && !candidates.length) throw new Error('Referenced ticket not found; owning PM review required');
       const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
       const decision = reconciliationDecision(finding, candidates, boardLabels);
-      if (decision.action === 'unresolved') {
-        const audit = JSON.stringify({ reason: decision.reason, ticket_key: decision.key || null,
-          ticket_url: decision.ticket_url || null, evidence: decision.evidence || [], original_tickets: null });
+      if (decision.action === 'unresolved' || decision.action === 'hold') {
+        const audit = JSON.stringify({ reason: decision.reason, action: decision.action, ticket_key: decision.key || null,
+          ticket_url: decision.ticket_url || null, evidence: decision.evidence || [], original_tickets: null,
+          claimed_original_tickets: decision.claimed_original_tickets || null });
         errors.push(`Plane ${finding.fingerprint}: reconciliation pending ${audit}`);
         handled.push({ ...finding, ticket_key: decision.key || '', error: `reconciliation pending ${audit}` });
-        continue;
-      }
-      if (decision.action === 'hold' || decision.action === 'stale') {
-        const refs = decision.original_tickets?.length ? decision.original_tickets.join(', ') : 'original identity unresolved';
-        handled.push({ ...finding, ticket_key: decision.key, ticket_id: decision.issue.id,
-          disposition: decision.action, disposition_evidence: decision.evidence || '',
-          original_tickets: decision.original_tickets || null, disposition_refs: refs });
         continue;
       }
       const issue = decision.issue || null;

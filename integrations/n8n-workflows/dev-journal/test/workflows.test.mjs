@@ -193,6 +193,7 @@ test('backfill finalizer links every historical occurrence to its one Plane tick
     if (request.url.endsWith('/labels/')) return { results: [{ id: 'agent-label', name: 'agent-filed' }, { id: 'human', name: 'lifecycle:human' }] };
     if (request.url.endsWith('/issues/') && request.method === 'GET') return { results: [] };
     if (request.url.endsWith('/issues/') && request.method === 'POST') {
+      assert.deepEqual(request.body.labels, ['agent-label']);
       ticketCreates++;
       return { id: 'issue-7', sequence_id: 7 };
     }
@@ -305,6 +306,119 @@ test('both Plane writers suppress terminal and human-held exact matches without 
   }
 });
 
+test('POOL evidence survives repeated actual normal and backfill reconciliation', async () => {
+  const fixtures = JSON.parse(read('test/pool-fixtures.json'));
+  for (const fixture of fixtures) for (const backfill of [false, true]) for (const held of [false, true]) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const fingerprint = `infra:pool:${fixture.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+    const key = fixture.key;
+    const date = '2026-12-05';
+    const report = { report_key: `${date}:gen`, report_date: date, backfill,
+      status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    env.data.get('dev_journal_findings').push({ fingerprint, project_id: 'infra', board_id: 'pool-board',
+      ticket_id: key, ticket_key: key, area: 'pool', failure_mode: fixture.title, summary: fixture.title,
+      severity: 'high', status: 'open', first_seen: date, last_seen: date, last_occurrence_id: 'prior' });
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint, evidence: '["historical observation"]' });
+    const writes = [];
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.method !== 'GET') { writes.push(req); throw new Error('Plane write forbidden'); }
+      if (req.url.endsWith('/states/')) return [{ id: 'terminal', group: fixture.key === 'POOL-343' ? 'completed' : 'cancelled' }];
+      if (req.url.endsWith('/labels/')) return { results: [{ id: 'human-id', name: 'lifecycle:human' }] };
+      if (req.url.endsWith('/issues/')) return { results: [{ id: key, identifier: key, state: 'terminal',
+        labels: held ? [{ id: 'human-id' }] : [], description_html: `[dev-journal:${fingerprint}]` }] };
+      if (req.url.endsWith('/comments/')) return { results: [{ id: fixture.comment_id,
+        created_at: '2026-12-06T11:31:52Z', comment_html: `Owner disposition ${(fixture.claims || []).join(' ')} ${fixture.links.join(' ')}` }] };
+      throw new Error(`unexpected ${req.url}`);
+    };
+    const raw = { project_id: 'infra', area: 'pool', failure_mode: fixture.title, summary: fixture.title,
+      status: 'open', severity: 'high', evidence: ['historical observation'], source_ids: ['source'], existing_fingerprint: fingerprint };
+    const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+    for (let i = 0; i < 2; i++) {
+      let record;
+      if (backfill) {
+        const result = await execute('backfill-finalize', env, [{}]);
+        record = result[0].json.pending[0];
+        const lines = JSON.parse(env.data.get('dev_journal_occurrences')[0].evidence);
+        const saved = lines.filter((line) => line.startsWith('[reconciliation-pending] '));
+        assert.equal(saved.length, 1);
+        assert.deepEqual(JSON.parse(saved[0].slice('[reconciliation-pending] '.length)), record);
+      } else {
+        const result = await execute('process-report', env, [input], { selected: { report_key: report.report_key,
+          source_candidates: [{ id: 'source', text: 'historical observation' }] } });
+        assert.equal(result[0].json.status, 'partial');
+        const error = JSON.parse(report.errors)[0];
+        record = JSON.parse(error.slice(error.indexOf('{')));
+        assert.ok(result[0].json.final_markdown.includes(fixture.comment_id));
+      }
+      assert.equal(record.action, held ? 'hold' : 'unresolved');
+      assert.equal(record.ticket_key, key);
+      assert.equal(record.ticket_url, `https://plane.delo.sh/33god/browse/${key}/`);
+      assert.equal(record.original_tickets, null);
+      assert.deepEqual(record.claimed_original_tickets, fixture.claims);
+      assert.equal(record.evidence[0].id, fixture.comment_id);
+      assert.deepEqual(record.evidence[0].links, fixture.links);
+    }
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('backfill reference failures persist and do not stop independent creation', async () => {
+  for (const kind of ['missing', 'unrelated', 'ambiguous', 'lookup-error']) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    env.data.get('dev_journal_reports').push({ backfill: true, status: 'complete' });
+    const bad = { fingerprint: 'infra:worker:worker-overloaded', project_id: 'infra', area: 'worker',
+      failure_mode: 'worker overloaded', summary: 'worker overloaded', status: 'open', severity: 'high',
+      last_occurrence_id: 'bad-occ' };
+    const good = { fingerprint: 'infra:storage:storage-full', project_id: 'infra', area: 'storage',
+      failure_mode: 'storage full', summary: 'storage full', status: 'open', severity: 'high',
+      last_occurrence_id: 'good-occ' };
+    env.data.get('dev_journal_findings').push(bad, good);
+    const ref = kind === 'ambiguous' ? bad.fingerprint : 'infra:other:reference';
+    if (kind === 'unrelated') env.data.get('dev_journal_findings').push({ fingerprint: ref,
+      project_id: 'infra', area: 'other', failure_mode: 'other failure', status: 'resolved' });
+    if (kind === 'ambiguous') env.data.get('dev_journal_findings').push({ ...bad, status: 'resolved' });
+    const metadata = kind === 'lookup-error' ? '{broken' : JSON.stringify({ existing_fingerprint: ref });
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'bad-occ', fingerprint: bad.fingerprint,
+      evidence: JSON.stringify(['original evidence', `[reconciliation-source] ${metadata}`]) },
+    { occurrence_id: 'good-occ', fingerprint: good.fingerprint, evidence: '["independent evidence"]' });
+    const posts = [];
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.url.endsWith('/states/')) return { results: [{ id: 'backlog', group: 'backlog' }] };
+      if (req.url.endsWith('/labels/')) return [{ id: 'agent', name: 'agent-filed' }, { id: 'human', name: 'lifecycle:human' }];
+      if (req.url.endsWith('/issues/') && req.method === 'GET') return { results: [] };
+      if (req.url.endsWith('/issues/') && req.method === 'POST') {
+        posts.push(req.body); return { id: 'new', sequence_id: 10, state: 'backlog', labels: ['agent'],
+          description_html: req.body.description_html };
+      }
+      if (req.url.endsWith('/comments/')) return [];
+      throw new Error(`unexpected ${req.url}`);
+    };
+    const result = await execute('backfill-finalize', env, [{}]);
+    assert.equal(result[0].json.pending.length, 1, kind);
+    assert.equal(posts.length, 1, kind);
+    assert.equal(posts[0].name, 'storage full');
+    const saved = JSON.parse(env.data.get('dev_journal_occurrences')[0].evidence);
+    assert.ok(saved.some((s) => s.startsWith('[reconciliation-pending] ')), kind);
+    assert.ok(saved.includes('original evidence'));
+  }
+});
+
+test('backfill pending without an occurrence falls back to the report errors', async () => {
+  const env = store(['reports', 'findings', 'occurrences']);
+  const report = { report_key: 'day:gen', report_date: 'day', backfill: true, status: 'complete', errors: '[]' };
+  env.data.get('dev_journal_reports').push(report);
+  env.data.get('dev_journal_findings').push({ fingerprint: 'infra:test:missing', project_id: 'infra',
+    area: 'test', failure_mode: 'missing', status: 'open', last_seen: 'day', last_occurrence_id: 'gone',
+    ticket_id: 'gone', ticket_key: 'INFR-1', board_id: 'infra-board' });
+  env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+    if (req.url.endsWith('/states/') || req.url.endsWith('/issues/')) return [];
+    throw new Error('unexpected request');
+  };
+  await execute('backfill-finalize', env, [{}]);
+  assert.match(report.errors, /stored ticket identity not found/);
+});
+
 test('recurrence references require a known, related fingerprint', () => {
   const helpers = new Function(`${read('src/common.js')}\nreturn { semanticCategory, validRecurrenceReference };`)();
   const report = { project_id: 'delonet-daily-report', area: 'report delivery',
@@ -403,6 +517,7 @@ test('unmatched source routes to Infra and a replay does not create a second tic
     if (url.endsWith('/labels/')) return { results: [{ id: 'agent-label', name: 'agent-filed' }, { id: 'human', name: 'lifecycle:human' }] };
     if (url.endsWith('/issues/') && method === 'GET') return { results: issues };
     if (url.endsWith('/issues/') && method === 'POST') {
+      assert.deepEqual(request.body.labels, ['agent-label']);
       const created = { id: 'issue-1', sequence_id: 42, state: 'backlog', labels: ['agent-label'],
         description_html: request.body.description_html };
       issues.push(created);

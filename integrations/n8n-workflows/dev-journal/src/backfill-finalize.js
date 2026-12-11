@@ -47,15 +47,47 @@ async function boardInfo(id) {
 }
 let created = 0, attached = 0;
 const pending = [];
+async function savePending(finding, record) {
+  record = { fingerprint: finding.fingerprint, original_tickets: null, ...record };
+  pending.push(record);
+  const occurrence = await one('occurrences', 'occurrence_id', finding.last_occurrence_id);
+  if (!occurrence) {
+    const report = reports.find((row) => row.report_date === finding.last_seen);
+    if (!report?.report_key) throw new Error(`No durable pending destination for ${finding.fingerprint}`);
+    let previous;
+    try { previous = JSON.parse(report.errors || '[]'); } catch { previous = [String(report.errors || '')]; }
+    const prefix = `[reconciliation-pending:${finding.fingerprint}] `;
+    const errors = (Array.isArray(previous) ? previous : []).filter((item) => !String(item).startsWith(prefix));
+    errors.push(prefix + JSON.stringify(record));
+    await upsert('reports', 'report_key', report.report_key, { report_key: report.report_key, errors: JSON.stringify(errors) });
+    return;
+  }
+  let current;
+  try { current = JSON.parse(occurrence.evidence || '[]'); } catch { current = [String(occurrence.evidence || '')]; }
+  const lines = Array.isArray(current) ? current.filter((v) => typeof v === 'string' && !v.startsWith('[reconciliation-pending] ')) : [];
+  lines.push(`[reconciliation-pending] ${JSON.stringify(record)}`);
+  await upsert('occurrences', 'occurrence_id', occurrence.occurrence_id,
+    { occurrence_id: occurrence.occurrence_id, evidence: JSON.stringify(lines) });
+}
 for (const finding of unresolved) {
+ try {
   const metadataOccurrence = await one('occurrences', 'occurrence_id', finding.last_occurrence_id);
   const metadataLines = metadataOccurrence ? JSON.parse(metadataOccurrence.evidence || '[]') : [];
   const metadataLine = Array.isArray(metadataLines) ? metadataLines.find((v) =>
     typeof v === 'string' && v.startsWith('[reconciliation-source] ')) : null;
   const sourceMeta = metadataLine ? JSON.parse(metadataLine.slice('[reconciliation-source] '.length)) : {};
+  if (sourceMeta.existing_fingerprint) {
+    const targets = (await rows('findings')).filter((row) => row.fingerprint === sourceMeta.existing_fingerprint);
+    if (targets.length !== 1 || targets[0].fingerprint !== finding.fingerprint ||
+        !validRecurrenceReference(finding, targets[0])) {
+      await savePending(finding, { reason: 'unverified or ambiguous fingerprint reference',
+        reference: sourceMeta.existing_fingerprint });
+      continue;
+    }
+  }
   if (sourceMeta.existing_ticket_key && sourceMeta.existing_ticket_key !== finding.ticket_key) {
-    pending.push({ fingerprint: finding.fingerprint, reason: 'unverified ticket reference',
-      ticket_key: sourceMeta.existing_ticket_key, original_tickets: null });
+    await savePending(finding, { reason: 'unverified ticket reference',
+      ticket_key: sourceMeta.existing_ticket_key });
     continue;
   }
   const source = projects[finding.project_id]?.ticket_provider;
@@ -69,7 +101,7 @@ for (const finding of unresolved) {
     (finding.ticket_id && issue.id === finding.ticket_id && finding.ticket_key &&
       (issue.identifier || `${boardKey}-${issue.sequence_id}`) === finding.ticket_key));
   if (finding.ticket_id && !matches.length) {
-    pending.push({ fingerprint: finding.fingerprint, reason: 'stored ticket identity not found', ticket_key: finding.ticket_key || null });
+    await savePending(finding, { reason: 'stored ticket identity not found', ticket_key: finding.ticket_key || null });
     continue;
   }
   const candidates = [];
@@ -82,18 +114,9 @@ for (const finding of unresolved) {
   const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
   const decision = reconciliationDecision(finding, candidates, boardLabels);
   if (decision.action === 'unresolved' || decision.action === 'hold') {
-    const record = { fingerprint: finding.fingerprint, action: decision.action, reason: decision.reason,
+    await savePending(finding, { action: decision.action, reason: decision.reason,
       ticket_key: decision.key || null, ticket_url: decision.ticket_url || null,
-      evidence: decision.evidence || [], original_tickets: null };
-    pending.push(record);
-    const occurrence = await one('occurrences', 'occurrence_id', finding.last_occurrence_id);
-    if (occurrence) {
-      const current = JSON.parse(occurrence.evidence || '[]');
-      const lines = Array.isArray(current) ? current.filter((v) => typeof v === 'string' && !v.startsWith('[reconciliation-pending] ')) : [];
-      lines.push(`[reconciliation-pending] ${JSON.stringify(record)}`);
-      await upsert('occurrences', 'occurrence_id', occurrence.occurrence_id,
-        { occurrence_id: occurrence.occurrence_id, evidence: JSON.stringify(lines) });
-    }
+      evidence: decision.evidence || [], claimed_original_tickets: decision.claimed_original_tickets || null });
     continue;
   }
   let issue = decision.issue;
@@ -128,5 +151,9 @@ for (const finding of unresolved) {
     if (occurrence.ticket_key !== ticketKey) await upsert('occurrences', 'occurrence_id',
       occurrence.occurrence_id, { occurrence_id: occurrence.occurrence_id, ticket_key: ticketKey });
   }
+ } catch (error) {
+   await savePending(finding, { reason: String(error.message || error).slice(0, 260),
+     ticket_key: finding.ticket_key || null });
+ }
 }
 return [{ json: { created, attached, unresolved: unresolved.length, pending } }];
