@@ -36,18 +36,38 @@ def scope_bytes(scope):
 
 
 class Core:
-    def __init__(self, consumer, instance, host, routes, keys, journal, policy, *, ttl=300):
+    def __init__(self, consumer, instance, host, routes, keys, journal, policy, *, owner, max_age_seconds, ttl=300):
         if not all(wire.token(v) for v in (consumer, instance, host)):
             raise ValueError("invalid identity")
+        if owner is None or not callable(getattr(owner, "valid", None)) or not callable(getattr(policy, "validate_command", None)):
+            raise ValueError("ownership and schema validator required")
+        if type(max_age_seconds) is not int or not 1 <= max_age_seconds <= 1209600:
+            raise ValueError("invalid staleness bound")
+        self.owner, self.max_age_seconds = owner, max_age_seconds
         self.consumer, self.instance, self.host = consumer, instance, host
         self.routes, self.keys, self.journal, self.policy = dict(routes), dict(keys), journal, policy
         self.store = Store(ttl)
         self.active = False
 
+    def ready(self):
+        return self.active and self.owner.valid()
+
+    def fresh(self, value):
+        if type(value) is not str:
+            return False
+        try:
+            parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                return False
+            age = time.time() - parsed.timestamp()
+            return 0 <= age <= self.max_age_seconds
+        except (ValueError, OverflowError):
+            return False
+
     def submit(self, subject: str, reply: str, payload: bytearray):
         """Return response object, or None for untrusted reply routes."""
         route = self.routes.get(subject)
-        if not self.active or route is None or not reply or not route[1](reply):
+        if not self.ready() or route is None or not reply or not route[1](reply):
             wipe(payload)
             return None
         caller = route[0]
@@ -80,9 +100,9 @@ class Core:
                 wipe(secret)
             wipe(payload)
 
-    def execute(self, actual_subject, payload, *, fenced_old=False):
+    def execute(self, actual_subject, payload):
         """Return a fixed semantic outcome, or None if not owner; never ack here."""
-        if not self.active:
+        if not self.ready():
             return None
         try:
             envelope = wire.parse_wire(payload)
@@ -91,7 +111,7 @@ class Core:
             caller, key = self.keys[key_id]
             if not wire.verify_command(envelope, key):
                 return "secret_unavailable"
-            if not self.policy.validate_command(envelope, actual_subject) or envelope["subject"] != actual_subject or not uuid_ok(envelope["id"]) or envelope["id"] != envelope["command_id"]:
+            if not self.policy.validate_command(envelope, actual_subject) or envelope["subject"] != actual_subject or not uuid_ok(envelope["id"]) or envelope["id"] != envelope["command_id"] or not self.fresh(envelope.get("time")):
                 return "secret_unavailable"
             data = envelope["data"]
             if type(data) is not dict or set(data) != {"secret_ref", "scope"}:
@@ -105,22 +125,25 @@ class Core:
             scope = scope_bytes(data["scope"])
             if not self.policy.authorize(caller, data["scope"]):
                 return "secret_unavailable"
-            if ref["instance"] != self.instance and not fenced_old:
+            # A local lock alone is not conclusive old-owner fencing. Until a
+            # supervisor implements that proof, never claim an old instance.
+            if ref["instance"] != self.instance:
                 return None
             binding = (caller, envelope["command_id"], self.consumer, ref["instance"], self.host, scope)
-            claim = self.journal.claim(envelope["command_id"], envelope["idempotency_key"], caller, envelope, may_claim=lambda: ref["instance"] != self.instance or self.store.matches(ref["secret_handle"], binding) is not False)
+            if not self.ready():
+                return None
+            claim = self.journal.claim(envelope["command_id"], envelope["idempotency_key"], caller, envelope, may_claim=lambda: self.ready() and self.store.matches(ref["secret_handle"], binding) is not False)
             if claim != "claimed":
-                return claim
-            if ref["instance"] != self.instance:
-                self.journal.finish(envelope["command_id"], "secret_unavailable")
-                return "secret_unavailable"
+                return claim if self.ready() else None
+            if not self.ready():
+                return None
             binding = (caller, envelope["command_id"], self.consumer, self.instance, self.host, scope)
             secret = self.store.redeem(ref["secret_handle"], binding)
             if secret is None:
                 self.journal.finish(envelope["command_id"], "secret_unavailable")
                 return "secret_unavailable"
             try:
-                if not self.policy.still_fresh(envelope) or not self.policy.authorize(caller, data["scope"]):
+                if not self.ready() or not self.fresh(envelope.get("time")) or not self.policy.still_fresh(envelope) or not self.policy.authorize(caller, data["scope"]):
                     outcome = "secret_unavailable"
                 else:
                     self.policy.perform(data["scope"], secret)

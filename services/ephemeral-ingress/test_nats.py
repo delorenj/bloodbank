@@ -1,5 +1,6 @@
 """Real isolated core NATS request/reply into the synthetic consumer seam."""
 import asyncio
+import datetime as dt
 import os
 from pathlib import Path
 import socket
@@ -10,9 +11,12 @@ import unittest
 import uuid
 
 import nats
+from nats.js.api import StreamConfig, StorageType
+import command_delivery
 import core
 import journal
 import nats_ingress
+import ownership
 import wire
 from test_lifecycle import Policy
 
@@ -26,10 +30,11 @@ class RealNats(unittest.IsolatedAsyncioTestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as temp:
-            proc = subprocess.Popen([str(executable), "-a", "127.0.0.1", "-p", str(port)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen([str(executable), "-js", "-sd", temp, "-a", "127.0.0.1", "-p", str(port)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             nc = None
             c = None
             j = None
+            owner = None
             try:
                 for _ in range(100):
                     try:
@@ -43,7 +48,8 @@ class RealNats(unittest.IsolatedAsyncioTestCase):
                 policy = Policy()
                 subject = "bloodbank.ephemeral.consumer.instance.caller.submit"
                 inbox = "_INBOX.fixture.caller"
-                c = core.Core("consumer", "instance", "host", {subject: ("caller", lambda reply: reply == inbox)}, {"key": ("caller", signing)}, j, policy)
+                owner = ownership.OwnerLock(temp, "consumer")
+                c = core.Core("consumer", "instance", "host", {subject: ("caller", lambda reply: reply == inbox)}, {"key": ("caller", signing)}, j, policy, owner=owner, max_age_seconds=60)
                 c.active = True
                 async def submit(msg):
                     await nats_ingress.handle_submit(c, msg)
@@ -61,9 +67,18 @@ class RealNats(unittest.IsolatedAsyncioTestCase):
                 await nc.publish(subject, wire.canonical(request), reply=inbox)
                 response = wire.parse_wire(await asyncio.wait_for(response_future, 2))
                 self.assertEqual(response["status"], "ok")
-                envelope = {"id": cid, "command_id": cid, "subject": "synthetic.command", "idempotency_key": cid, "data": {"scope": scope, "secret_ref": {"version": wire.VERSION, "consumer": "consumer", "instance": "instance", "host": "host", "secret_handle": response["secret_handle"]}}, "ephemeralproof": {"version": wire.VERSION, "key_id": "key"}}
+                envelope = {"specversion": "1.0", "type": "synthetic.command", "source": "urn:synthetic:caller", "time": dt.datetime.now(dt.timezone.utc).isoformat(), "kind": "command", "delivery": "single_consumer", "actor": {"type": "service"}, "id": cid, "command_id": cid, "subject": "synthetic.command", "idempotency_key": cid, "data": {"scope": scope, "secret_ref": {"version": wire.VERSION, "consumer": "consumer", "instance": "instance", "host": "host", "secret_handle": response["secret_handle"]}}, "ephemeralproof": {"version": wire.VERSION, "key_id": "key"}}
                 envelope["ephemeralproof"]["mac"] = wire.b64encode(wire._digest(signing, wire.COMMAND_DOMAIN, envelope))
-                self.assertEqual(c.execute("synthetic.command", wire.canonical(envelope)), "success")
+                js = nc.jetstream()
+                await js.add_stream(config=StreamConfig(name="SYNTHETIC", subjects=["synthetic.command"], storage=StorageType.MEMORY))
+                subscription = await js.pull_subscribe("synthetic.command", durable="synthetic", stream="SYNTHETIC")
+                await js.publish("synthetic.command", wire.canonical(envelope))
+                messages = await subscription.fetch(1, timeout=2)
+                outcomes = []
+                async def publish_outcome(outcome):
+                    outcomes.append(outcome)
+                await command_delivery.dispatch(c, messages[0], publish_outcome)
+                self.assertEqual(outcomes, ["success"])
                 self.assertEqual(policy.received, [b"synthetic-test-input"])
                 await sub.unsubscribe()
             finally:
@@ -73,5 +88,7 @@ class RealNats(unittest.IsolatedAsyncioTestCase):
                     c.close()
                 if j:
                     j.close()
+                if owner:
+                    owner.close()
                 proc.terminate()
                 proc.wait(timeout=5)

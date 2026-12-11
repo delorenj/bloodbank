@@ -1,5 +1,6 @@
 """Isolated synthetic coverage for store, ingress and durable journal."""
 import copy
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import core
 import journal
+import ownership
 import store
 import wire
 
@@ -24,7 +26,17 @@ class Policy:
         return caller == "caller" and scope == {"operation": "test", "resource": {"kind": "none", "id": "none"}, "parameters": {}}
 
     def validate_command(self, envelope, actual_subject):
-        return True
+        return (type(envelope) is dict
+                and set(envelope) == {"specversion", "id", "command_id", "subject", "type", "source", "time", "kind", "delivery", "actor", "idempotency_key", "data", "ephemeralproof"}
+                and envelope["specversion"] == "1.0"
+                and envelope["subject"] == actual_subject == "synthetic.command"
+                and envelope["type"] == "synthetic.command"
+                and envelope["source"] == "urn:synthetic:caller"
+                and envelope["kind"] == "command"
+                and envelope["delivery"] == "single_consumer"
+                and envelope["actor"] == {"type": "service"}
+                and type(envelope["idempotency_key"]) is str
+                and 1 <= len(envelope["idempotency_key"]) <= 128)
 
     def still_fresh(self, envelope):
         return True
@@ -41,13 +53,15 @@ class Lifecycle(unittest.TestCase):
         self.jkey = bytes(range(32, 64))
         self.j = journal.Journal(self.path, "consumer", {"journal1": self.jkey}, "journal1")
         self.policy = Policy()
-        self.c = core.Core("consumer", "instance", "host", {"route": ("caller", lambda reply: reply == "private.reply")}, {"signer": ("caller", self.key)}, self.j, self.policy, ttl=1)
+        self.owner = ownership.OwnerLock(self.temp.name, "consumer")
+        self.c = core.Core("consumer", "instance", "host", {"route": ("caller", lambda reply: reply == "private.reply")}, {"signer": ("caller", self.key)}, self.j, self.policy, owner=self.owner, max_age_seconds=60, ttl=1)
         self.c.active = True
         self.scope = {"operation": "test", "resource": {"kind": "none", "id": "none"}, "parameters": {}}
 
     def tearDown(self):
         self.c.close()
         self.j.close()
+        self.owner.close()
         self.temp.cleanup()
 
     def submission(self):
@@ -59,7 +73,7 @@ class Lifecycle(unittest.TestCase):
         return cid, response["secret_handle"]
 
     def command(self, cid, handle, idem=None):
-        envelope = {"id": cid, "command_id": cid, "subject": "synthetic.command", "idempotency_key": idem or cid, "data": {"scope": copy.deepcopy(self.scope), "secret_ref": {"version": wire.VERSION, "consumer": "consumer", "instance": "instance", "host": "host", "secret_handle": handle}}, "ephemeralproof": {"version": wire.VERSION, "key_id": "signer"}}
+        envelope = {"specversion": "1.0", "type": "synthetic.command", "source": "urn:synthetic:caller", "time": dt.datetime.now(dt.timezone.utc).isoformat(), "kind": "command", "delivery": "single_consumer", "actor": {"type": "service"}, "id": cid, "command_id": cid, "subject": "synthetic.command", "idempotency_key": idem or cid, "data": {"scope": copy.deepcopy(self.scope), "secret_ref": {"version": wire.VERSION, "consumer": "consumer", "instance": "instance", "host": "host", "secret_handle": handle}}, "ephemeralproof": {"version": wire.VERSION, "key_id": "signer"}}
         mac = wire._digest(self.key, wire.COMMAND_DOMAIN, envelope)
         envelope["ephemeralproof"]["mac"] = wire.b64encode(mac)
         return envelope
@@ -106,7 +120,7 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue(all(x in ("success", "execution_uncertain") for x in outcomes))
         self.assertEqual(self.policy.received, [b"synthetic-test-input"])
 
-    def test_wrong_instance_no_claim_and_old_instance_after_fence(self):
+    def test_wrong_instance_no_claim_until_fencing_is_implemented(self):
         cid, handle = self.submission()
         command = self.command(cid, handle)
         command["data"]["secret_ref"]["instance"] = "old"
@@ -114,7 +128,7 @@ class Lifecycle(unittest.TestCase):
         command["ephemeralproof"]["mac"] = wire.b64encode(wire._digest(self.key, wire.COMMAND_DOMAIN, command))
         self.assertIsNone(self.run_command(command))
         self.assertEqual(self.j.db.execute("SELECT count(*) FROM executions").fetchone()[0], 0)
-        self.assertEqual(self.c.execute("synthetic.command", wire.canonical(command), fenced_old=True), "secret_unavailable")
+        self.assertIsNone(self.run_command(command))
 
     def test_active_idle_expiry_and_atomic_store(self):
         s = store.Store(0.1, sweep_interval=0.02)
@@ -132,6 +146,65 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(sum(v is not None for v in results), 1)
         finally:
             s.close()
+
+    def test_lost_lock_refuses_ingress_and_execution(self):
+        cid, handle = self.submission()
+        command = self.command(cid, handle)
+        self.owner.close()
+        self.assertIsNone(self.run_command(command))
+        self.assertEqual(self.j.db.execute("SELECT count(*) FROM executions").fetchone()[0], 0)
+        payload = bytearray(b"{}")
+        self.assertIsNone(self.c.submit("route", "private.reply", payload))
+        self.assertEqual(set(payload), {0})
+
+    def test_unfinished_journal_claim_survives_reopen(self):
+        cid, handle = self.submission()
+        command = self.command(cid, handle)
+        self.assertEqual(self.j.claim(cid, cid, "caller", command), "claimed")
+        self.j.close()
+        self.j = journal.Journal(self.path, "consumer", {"journal1": self.jkey}, "journal1")
+        self.c.journal = self.j
+        self.assertEqual(self.run_command(command), "execution_uncertain")
+        self.assertEqual(self.policy.received, [])
+
+    def test_blocked_action_does_not_block_store(self):
+        entered, release = threading.Event(), threading.Event()
+        def blocked(scope, secret):
+            entered.set()
+            release.wait(5)
+        self.policy.perform = blocked
+        cid, handle = self.submission()
+        command = self.command(cid, handle)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(self.run_command, command)
+                self.assertTrue(entered.wait(2))
+                cid2, handle2 = self.submission()
+                binding = ("caller", cid2, "consumer", "instance", "host", core.scope_bytes(self.scope))
+                value = self.c.store.redeem(handle2, binding)
+                self.assertIsNotNone(value)
+                store.wipe(value)
+                with self.assertRaises(ownership.OwnershipError):
+                    ownership.OwnerLock(self.temp.name, "consumer")
+                release.set()
+                self.assertEqual(pending.result(timeout=3), "success")
+        finally:
+            release.set()
+
+    def test_resigned_expired_and_open_envelope_rejected(self):
+        cid, handle = self.submission()
+        command = self.command(cid, handle)
+        stale = copy.deepcopy(command)
+        stale["time"] = "2020-01-01T00:00:00Z"
+        del stale["ephemeralproof"]["mac"]
+        stale["ephemeralproof"]["mac"] = wire.b64encode(wire._digest(self.key, wire.COMMAND_DOMAIN, stale))
+        self.assertEqual(self.run_command(stale), "secret_unavailable")
+        unknown = copy.deepcopy(command)
+        unknown["unregistered"] = "x"
+        del unknown["ephemeralproof"]["mac"]
+        unknown["ephemeralproof"]["mac"] = wire.b64encode(wire._digest(self.key, wire.COMMAND_DOMAIN, unknown))
+        self.assertEqual(self.run_command(unknown), "secret_unavailable")
+        self.assertEqual(self.run_command(command), "success")
 
     def test_missing_reply_and_forged_signature(self):
         payload = bytearray(b"{}")
