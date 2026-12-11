@@ -125,18 +125,20 @@ class Core:
             scope = scope_bytes(data["scope"])
             if not self.policy.authorize(caller, data["scope"]):
                 return "secret_unavailable"
-            # A local lock alone is not conclusive old-owner fencing. Until a
-            # supervisor implements that proof, never claim an old instance.
-            if ref["instance"] != self.instance:
+            old_instance = ref["instance"] != self.instance
+            if old_instance and (not callable(getattr(self.owner, "previous_fenced", None)) or not self.owner.previous_fenced()):
                 return None
             binding = (caller, envelope["command_id"], self.consumer, ref["instance"], self.host, scope)
             if not self.ready():
                 return None
-            claim = self.journal.claim(envelope["command_id"], envelope["idempotency_key"], caller, envelope, may_claim=lambda: self.ready() and self.store.matches(ref["secret_handle"], binding) is not False)
+            claim = self.journal.claim(envelope["command_id"], envelope["idempotency_key"], caller, envelope, may_claim=lambda: self.ready() and (old_instance or self.store.matches(ref["secret_handle"], binding) is not False))
             if claim != "claimed":
                 return claim if self.ready() else None
             if not self.ready():
                 return None
+            if old_instance:
+                self.journal.finish(envelope["command_id"], "secret_unavailable")
+                return "secret_unavailable" if self.ready() else None
             binding = (caller, envelope["command_id"], self.consumer, self.instance, self.host, scope)
             secret = self.store.redeem(ref["secret_handle"], binding)
             if secret is None:

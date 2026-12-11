@@ -130,6 +130,17 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.j.db.execute("SELECT count(*) FROM executions").fetchone()[0], 0)
         self.assertIsNone(self.run_command(command))
 
+    def test_fenced_owner_old_instance_records_unavailable_without_redemption(self):
+        cid, handle = self.submission()
+        command = self.command(cid, handle)
+        self.owner.previous_fenced = lambda: True
+        command["data"]["secret_ref"]["instance"] = "old"
+        del command["ephemeralproof"]["mac"]
+        command["ephemeralproof"]["mac"] = wire.b64encode(wire._digest(self.key, wire.COMMAND_DOMAIN, command))
+        self.assertEqual(self.run_command(command), "secret_unavailable")
+        self.assertEqual(self.run_command(command), "secret_unavailable")
+        self.assertEqual(self.policy.received, [])
+
     def test_active_idle_expiry_and_atomic_store(self):
         s = store.Store(0.1, sweep_interval=0.02)
         try:

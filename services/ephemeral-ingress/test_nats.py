@@ -17,6 +17,7 @@ import core
 import journal
 import nats_ingress
 import ownership
+import runtime
 import wire
 from test_lifecycle import Policy
 
@@ -35,6 +36,7 @@ class RealNats(unittest.IsolatedAsyncioTestCase):
             c = None
             j = None
             owner = None
+            app = None
             try:
                 for _ in range(100):
                     try:
@@ -50,11 +52,17 @@ class RealNats(unittest.IsolatedAsyncioTestCase):
                 inbox = "_INBOX.fixture.caller"
                 owner = ownership.OwnerLock(temp, "consumer")
                 c = core.Core("consumer", "instance", "host", {subject: ("caller", lambda reply: reply == inbox)}, {"key": ("caller", signing)}, j, policy, owner=owner, max_age_seconds=60)
-                c.active = True
-                async def submit(msg):
-                    await nats_ingress.handle_submit(c, msg)
-                await nc.subscribe(subject, cb=submit)
-                await nc.flush()
+                js = nc.jetstream()
+                await js.add_stream(config=StreamConfig(name="SYNTHETIC", subjects=["synthetic.command"], storage=StorageType.MEMORY))
+                outcomes = []
+                finished = asyncio.Event()
+                async def executor(callback):
+                    return await js.subscribe("synthetic.command", durable="synthetic", stream="SYNTHETIC", cb=callback, manual_ack=True)
+                async def publish_outcome(outcome):
+                    outcomes.append(outcome)
+                    finished.set()
+                app = runtime.Runtime(c, nc, executor, publish_outcome, [lambda: True])
+                await app.start()
                 response_future = asyncio.get_running_loop().create_future()
                 async def receive(msg):
                     if not response_future.done():
@@ -69,19 +77,14 @@ class RealNats(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response["status"], "ok")
                 envelope = {"specversion": "1.0", "type": "synthetic.command", "source": "urn:synthetic:caller", "time": dt.datetime.now(dt.timezone.utc).isoformat(), "kind": "command", "delivery": "single_consumer", "actor": {"type": "service"}, "id": cid, "command_id": cid, "subject": "synthetic.command", "idempotency_key": cid, "data": {"scope": scope, "secret_ref": {"version": wire.VERSION, "consumer": "consumer", "instance": "instance", "host": "host", "secret_handle": response["secret_handle"]}}, "ephemeralproof": {"version": wire.VERSION, "key_id": "key"}}
                 envelope["ephemeralproof"]["mac"] = wire.b64encode(wire._digest(signing, wire.COMMAND_DOMAIN, envelope))
-                js = nc.jetstream()
-                await js.add_stream(config=StreamConfig(name="SYNTHETIC", subjects=["synthetic.command"], storage=StorageType.MEMORY))
-                subscription = await js.pull_subscribe("synthetic.command", durable="synthetic", stream="SYNTHETIC")
                 await js.publish("synthetic.command", wire.canonical(envelope))
-                messages = await subscription.fetch(1, timeout=2)
-                outcomes = []
-                async def publish_outcome(outcome):
-                    outcomes.append(outcome)
-                await command_delivery.dispatch(c, messages[0], publish_outcome)
+                await asyncio.wait_for(finished.wait(), 2)
                 self.assertEqual(outcomes, ["success"])
                 self.assertEqual(policy.received, [b"synthetic-test-input"])
                 await sub.unsubscribe()
             finally:
+                if app:
+                    await app.stop()
                 if nc:
                     await nc.close()
                 if c:

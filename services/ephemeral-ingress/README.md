@@ -2,12 +2,12 @@
 
 This directory includes wire primitives, a process-local store, SQLite journal,
 a core consumer seam and a NATS callback. **It is not a deployable ingress.**
-The local advisory lock and child-FD inheritance are primitives only, not a
-supervisor or proof that a previous host/process tree is fenced. Old-instance
-commands are intentionally left unacknowledged. The command callback uses an
-injected reply publisher; no production schema mapping is registered. Memory
-safeguards and a full subscription lifecycle remain absent. The operation
-policy must provide closed-schema, staleness and caller authorization checks.
+Supervisor, runtime and Linux memory-protection modules are experimental and
+are not yet bound together in a fail-closed service activation path. Supervisor
+parent-death handling is not verified for grandchildren or abrupt supervisor
+loss. A trusted fencing callback is an assertion, not independent evidence.
+Production use is forbidden until those gaps and the tests listed in the BB-84
+contract are closed and independently reviewed.
 Do not deploy or send real secrets through this code. Passing tests does not
 prove BB-85 acceptance or broker/deployment authorization.
 
