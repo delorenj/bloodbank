@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/_common/ephemeral-profile-guard.v1.json",
+  "title": "Structural guard for future bb-ephemeral-1 commands",
+  "$comment": "The registered operation schema must close parameters and validate the full envelope; this guard cannot authenticate a proof or establish operation authorization.",
+  "type": "object",
+  "propertyNames": {"enum": ["specversion", "id", "source", "type", "subject", "time", "datacontenttype", "dataschema", "correlationid", "causationid", "producer", "service", "domain", "schemaref", "traceparent", "kind", "actor", "ordering_key", "command_id", "idempotency_key", "delivery", "ephemeral", "data", "ephemeralproof"]},
+  "properties": {
+    "data": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "secret_ref": {"$ref": "ephemeral-command.v1.json#/$defs/secret_ref"},
+        "scope": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "operation": {"$ref": "ephemeral-command.v1.json#/$defs/token"},
+            "resource": {"$ref": "ephemeral-command.v1.json#/$defs/resource"},
+            "parameters": {"type": "object", "$ref": "command-secret-guard.v1.json"}
+          },
+          "required": ["operation", "resource", "parameters"]
+        }
+      },
+      "required": ["secret_ref", "scope"]
+    },
+    "ephemeralproof": {"$ref": "ephemeral-command.v1.json#/$defs/proof"}
+  },
+  "required": ["data", "ephemeralproof"],
+  "additionalProperties": {"$ref": "command-secret-guard.v1.json"}
+}

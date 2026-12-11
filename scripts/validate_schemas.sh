@@ -140,3 +140,7 @@ print("")
 print(f"Validated {len(schema_paths)} schema files")
 print(f"Registered {len(schemas_by_id)} schema IDs")
 PY
+
+# The command guard is part of the schema gate, not an optional live-broker test.
+python3 "$SCRIPT_DIR/secret_topology_guard.py"
+python3 "$SCRIPT_DIR/test_secret_topology_guard.py"
