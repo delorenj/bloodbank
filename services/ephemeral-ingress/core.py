@@ -6,9 +6,11 @@ protections. It must not be activated until all BB-84 deployment gates hold.
 from __future__ import annotations
 
 import datetime as dt
+import threading
 import time
 import uuid
 
+import memory
 import wire
 from store import Store, wipe
 
@@ -48,9 +50,11 @@ class Core:
         self.routes, self.keys, self.journal, self.policy = dict(routes), dict(keys), journal, policy
         self.store = Store(ttl)
         self.active = False
+        self._inflight = set()
+        self._inflight_lock = threading.Lock()
 
     def ready(self):
-        return self.active and self.owner.valid()
+        return self.active and memory.protected() and self.owner.valid()
 
     def fresh(self, value):
         if type(value) is not str:
@@ -66,8 +70,11 @@ class Core:
 
     def submit(self, subject: str, reply: str, payload: bytearray):
         """Return response object, or None for untrusted reply routes."""
+        if not self.ready():
+            wipe(payload)
+            return None
         route = self.routes.get(subject)
-        if not self.ready() or route is None or not reply or not route[1](reply):
+        if route is None or not reply or not route[1](reply):
             wipe(payload)
             return None
         caller = route[0]
@@ -86,6 +93,8 @@ class Core:
             secret = bytearray(wire.b64decode(request.pop("secret_b64")))
             if not 1 <= len(secret) <= 1024 or not self.policy.authorize(caller, request["scope"]):
                 raise wire.WireError()
+            if not self.ready():
+                return None
             wall = time.time()
             handle, _deadline = self.store.put(secret, (caller, command_id, self.consumer, self.instance, self.host, scope))
             secret = None
@@ -101,6 +110,24 @@ class Core:
             wipe(payload)
 
     def execute(self, actual_subject, payload):
+        """Keep concurrent deliveries unacknowledged until the first finishes."""
+        try:
+            cid = wire.parse_wire(payload).get("command_id")
+            if not uuid_ok(cid):
+                return self._execute(actual_subject, payload)
+        except Exception:
+            return self._execute(actual_subject, payload)
+        with self._inflight_lock:
+            if cid in self._inflight:
+                return None
+            self._inflight.add(cid)
+        try:
+            return self._execute(actual_subject, payload)
+        finally:
+            with self._inflight_lock:
+                self._inflight.discard(cid)
+
+    def _execute(self, actual_subject, payload):
         """Return a fixed semantic outcome, or None if not owner; never ack here."""
         if not self.ready():
             return None
@@ -154,8 +181,10 @@ class Core:
                 outcome = "execution_uncertain"
             finally:
                 wipe(secret)
+            if not self.ready():
+                return None
             self.journal.finish(envelope["command_id"], outcome)
-            return outcome
+            return outcome if self.ready() else None
         except Exception:
             # Internal failures (including journal unavailability) cannot be
             # acknowledged as a terminal result; leave delivery for recovery.

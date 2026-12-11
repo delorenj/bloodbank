@@ -39,7 +39,11 @@ class Journal:
                         if cid != command_id or old_idem != idem or principal != caller or not hmac.compare_digest(fingerprint, candidate):
                             result = "command_conflict"
                         else:
-                            result = outcome or "execution_uncertain"
+                            if outcome is None:
+                                self.db.execute("UPDATE executions SET outcome='execution_uncertain' WHERE consumer=? AND command_id=? AND outcome IS NULL", (self.consumer, command_id))
+                                result = "execution_uncertain"
+                            else:
+                                result = outcome
                 elif not may_claim():
                     result = "secret_unavailable"
                 else:

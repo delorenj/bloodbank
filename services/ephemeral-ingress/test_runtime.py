@@ -7,12 +7,34 @@ import tempfile
 import threading
 import unittest
 
+import nats_ingress
 import ownership
 import runtime
 import supervisor
 
 
 class Supervision(unittest.TestCase):
+    def test_memlock_zero_blocks_runtime_before_subscription(self):
+        code = """import asyncio, resource, runtime
+resource.setrlimit(resource.RLIMIT_MEMLOCK, (0, 0))
+class Owner:
+ def valid(self): return True
+class Core:
+ owner=Owner(); active=False
+class Client: pass
+async def forbidden(cb): raise AssertionError('subscribed')
+async def main():
+ app=runtime.Runtime(Core(), Client(), forbidden, forbidden, [lambda: True])
+ try: await app.start()
+ except runtime.RuntimeUnavailable: pass
+ else: raise AssertionError('activated')
+ assert not app.core.active
+asyncio.run(main())
+"""
+        env = dict(os.environ, PYTHONPATH=os.path.dirname(runtime.__file__), PYTHONDONTWRITEBYTECODE="1")
+        child = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(child.returncode, 0, child.stderr)
+
     def test_unconfirmed_previous_owner_refused(self):
         with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
             with self.assertRaises(ownership.OwnershipError):
@@ -44,6 +66,22 @@ class Supervision(unittest.TestCase):
 
 
 class RuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_message_reference_cleared_even_if_handler_raises(self):
+        class Msg:
+            data = b"synthetic-transport-bytes"
+            subject = "route"
+            reply = "reply"
+        class Core:
+            payload = None
+            def submit(self, subject, reply, payload):
+                self.payload = payload
+                raise RuntimeError("synthetic")
+        msg, core = Msg(), Core()
+        with self.assertRaises(RuntimeError):
+            await nats_ingress.handle_submit(core, msg)
+        self.assertEqual(msg.data, b"")
+        self.assertEqual(set(core.payload), {0})
+
     async def test_executor_before_ingress_and_shutdown_order(self):
         events = []
         class Owner:

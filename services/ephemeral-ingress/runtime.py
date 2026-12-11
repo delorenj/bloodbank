@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 
 import command_delivery
+import memory
 import nats_ingress
 
 
@@ -28,10 +29,16 @@ class Runtime:
         self.executor = None
         self.ingress = []
         self.tasks = set()
+        self.ingress_tasks = set()
 
     async def _submit(self, message):
-        if self.core.ready():
-            await nats_ingress.handle_submit(self.core, message)
+        task = asyncio.current_task()
+        self.ingress_tasks.add(task)
+        try:
+            if self.core.ready():
+                await nats_ingress.handle_submit(self.core, message)
+        finally:
+            self.ingress_tasks.discard(task)
 
     async def _command(self, message):
         task = asyncio.current_task()
@@ -45,6 +52,9 @@ class Runtime:
         if self.executor is not None or not self.core.owner.valid():
             raise RuntimeUnavailable("owner unavailable")
         try:
+            memory.protect()
+            if not memory.protected():
+                raise RuntimeUnavailable("memory protection unavailable")
             if not all(check() is True for check in self.activation_checks):
                 raise RuntimeUnavailable("activation checks failed")
             self.executor = await self.executor_subscribe(self._command)
@@ -64,12 +74,25 @@ class Runtime:
             raise RuntimeUnavailable("activation failed") from None
 
     async def stop(self):
-        self.core.active = False
-        for subscription in self.ingress:
-            await subscription.unsubscribe()
-        self.ingress.clear()
-        if self.executor is not None:
-            await self.executor.unsubscribe()
-            self.executor = None
-        if self.tasks:
-            await asyncio.gather(*tuple(self.tasks), return_exceptions=True)
+        try:
+            for subscription in self.ingress:
+                try:
+                    await subscription.unsubscribe()
+                except Exception:
+                    pass
+            self.ingress.clear()
+            while self.ingress_tasks:
+                await asyncio.gather(*tuple(self.ingress_tasks), return_exceptions=True)
+            if self.executor is not None:
+                try:
+                    await self.executor.unsubscribe()
+                except Exception:
+                    pass
+                self.executor = None
+            while self.tasks:
+                await asyncio.gather(*tuple(self.tasks), return_exceptions=True)
+        finally:
+            self.core.active = False
+            close = getattr(self.core, "close", None)
+            if callable(close):
+                close()

@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import core
 import journal
+import memory
 import ownership
 import store
 import wire
@@ -47,6 +48,8 @@ class Policy:
 
 class Lifecycle(unittest.TestCase):
     def setUp(self):
+        if not memory.protected():
+            memory.protect()
         self.temp = tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"])
         self.path = Path(self.temp.name) / "journal.db"
         self.key = bytes(range(32))
@@ -117,7 +120,8 @@ class Lifecycle(unittest.TestCase):
         command = self.command(cid, handle)
         with ThreadPoolExecutor(max_workers=12) as pool:
             outcomes = list(pool.map(self.run_command, [command] * 30))
-        self.assertTrue(all(x in ("success", "execution_uncertain") for x in outcomes))
+        self.assertTrue(all(x in ("success", None) for x in outcomes))
+        self.assertIn("success", outcomes)
         self.assertEqual(self.policy.received, [b"synthetic-test-input"])
 
     def test_wrong_instance_no_claim_until_fencing_is_implemented(self):
@@ -158,6 +162,21 @@ class Lifecycle(unittest.TestCase):
         finally:
             s.close()
 
+    def test_owner_loss_during_authorize_does_not_issue(self):
+        self.policy.authorize = lambda caller, scope: (self.owner.close() or True)
+        cid = str(uuid.uuid4())
+        payload = bytearray(wire.canonical({"version": wire.VERSION, "command_id": cid, "consumer": "consumer", "instance": "instance", "host": "host", "scope": self.scope, "secret_b64": wire.b64encode(b"synthetic-test-input")}))
+        self.assertIsNone(self.c.submit("route", "private.reply", payload))
+        self.assertEqual(self.c.store.records, {})
+        self.assertEqual(set(payload), {0})
+
+    def test_owner_loss_during_effect_leaves_intent_unfinished(self):
+        cid, handle = self.submission()
+        command = self.command(cid, handle)
+        self.policy.perform = lambda scope, secret: self.owner.close()
+        self.assertIsNone(self.run_command(command))
+        self.assertIsNone(self.j.db.execute("SELECT outcome FROM executions").fetchone()[0])
+
     def test_lost_lock_refuses_ingress_and_execution(self):
         cid, handle = self.submission()
         command = self.command(cid, handle)
@@ -177,6 +196,26 @@ class Lifecycle(unittest.TestCase):
         self.c.journal = self.j
         self.assertEqual(self.run_command(command), "execution_uncertain")
         self.assertEqual(self.policy.received, [])
+
+    def test_inflight_duplicate_remains_unacknowledged_until_terminal(self):
+        entered, release = threading.Event(), threading.Event()
+        def blocked(scope, secret):
+            entered.set()
+            release.wait(5)
+        self.policy.perform = blocked
+        cid, handle = self.submission()
+        command = self.command(cid, handle)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(self.run_command, command)
+                self.assertTrue(entered.wait(2))
+                self.assertIsNone(self.run_command(command))
+                self.assertIsNone(self.j.db.execute("SELECT outcome FROM executions").fetchone()[0])
+                release.set()
+                self.assertEqual(pending.result(timeout=3), "success")
+                self.assertEqual(self.run_command(command), "success")
+        finally:
+            release.set()
 
     def test_blocked_action_does_not_block_store(self):
         entered, release = threading.Event(), threading.Event()
