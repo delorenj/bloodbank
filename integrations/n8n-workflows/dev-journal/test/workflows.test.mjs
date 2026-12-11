@@ -255,6 +255,56 @@ test('conflicting comments and resolution claims never authorize completion', ()
     issue: { labels: ['missing'] } }], labels).action, 'unresolved');
 });
 
+test('both Plane writers suppress terminal and human-held exact matches without ticket mutation', async () => {
+  for (const backfill of [false, true]) {
+    for (const human of [false, true]) {
+      const env = store(['reports', 'findings', 'occurrences']);
+      const fingerprint = 'infra:storage:checksum-verification-failure';
+      const date = '2026-12-05';
+      const reportKey = `${date}:gen`;
+      env.data.get('dev_journal_reports').push({ report_key: reportKey, report_date: date,
+        backfill, status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' });
+      const finding = { fingerprint, project_id: 'infra', board_id: 'infra-board', ticket_id: 'i-1',
+        ticket_key: 'INFR-1', area: 'storage', failure_mode: 'checksum verification failure',
+        summary: 'checksum verification failure', severity: 'high', status: 'open',
+        first_seen: date, last_seen: date, last_occurrence_id: 'old-occ' };
+      env.data.get('dev_journal_findings').push(finding);
+      env.data.get('dev_journal_occurrences').push({ occurrence_id: 'old-occ', fingerprint,
+        evidence: '["checksum failed"]', report_date: date });
+      const writes = [];
+      env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+        if (req.method !== 'GET') { writes.push(req); throw new Error('Plane mutation forbidden'); }
+        if (req.url.endsWith('/states/')) return { results: [{ id: 'done', group: 'completed' }] };
+        if (req.url.endsWith('/labels/')) return { results: [{ id: 'h', name: 'lifecycle:human' }] };
+        if (req.url.endsWith('/issues/')) return { results: [{ id: 'i-1', sequence_id: 1, state: 'done',
+          labels: human ? ['h'] : [], description_html: `[dev-journal:${fingerprint}]` }] };
+        if (req.url.endsWith('/comments/')) return { results: [{ id: 'owner-comment', created_at: '2026-12-06T10:00:00Z',
+          comment_html: 'Prior disposition https://example.test/receipt' }] };
+        throw new Error(`unexpected ${req.url}`);
+      };
+      if (backfill) {
+        const result = await execute('backfill-finalize', env, [{}]);
+        assert.equal(result[0].json.pending[0].action, human ? 'hold' : 'unresolved');
+        const saved = JSON.parse(env.data.get('dev_journal_occurrences')[0].evidence).join(' ');
+        assert.match(saved, /reconciliation-pending/);
+        if (!human) assert.match(saved, /example.test\/receipt/);
+      } else {
+        const raw = { project_id: 'infra', area: 'storage', failure_mode: finding.failure_mode,
+          summary: finding.summary, status: 'open', severity: 'high', evidence: ['checksum failed'],
+          source_ids: ['one'], existing_fingerprint: fingerprint };
+        const llm = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+        const result = await execute('process-report', env, [llm], { selected: { report_key: reportKey,
+          source_candidates: [{ id: 'one', text: 'checksum failed' }] } });
+        if (!human) {
+          assert.equal(result[0].json.status, 'partial');
+          assert.match(env.data.get('dev_journal_reports')[0].errors, /example.test\/receipt/);
+        }
+      }
+      assert.deepEqual(writes, []);
+    }
+  }
+});
+
 test('recurrence references require a known, related fingerprint', () => {
   const helpers = new Function(`${read('src/common.js')}\nreturn { semanticCategory, validRecurrenceReference };`)();
   const report = { project_id: 'delonet-daily-report', area: 'report delivery',

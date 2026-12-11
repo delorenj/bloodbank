@@ -70,6 +70,9 @@ for (const raw of extracted.findings) {
     summary: String(raw.summary || raw.failure_mode || 'Dev Journal issue').trim().slice(0, 240),
     evidence,
     source_ids: ids,
+    source_observations: ids.map((id) => sourceCandidates.find((candidate) => candidate.id === id))
+      .filter(Boolean).map((candidate) => ({ id: candidate.id, timestamp: candidate.timestamp || null,
+        text: candidate.text || '' })),
     existing_fingerprint: String(raw.existing_fingerprint || '').trim().slice(0, 220),
     existing_ticket_key: String(raw.existing_ticket_key || '').trim().slice(0, 40),
     resolution_evidence: String(raw.resolution_evidence || '').trim().slice(0, 400),
@@ -250,20 +253,12 @@ for (const finding of groups.values()) {
           `<p>Observed again ${date} in the Dev Journal.</p><ul>${finding.evidence.map((e) =>
             `<li>${escapeHtml(e)}</li>`).join('')}</ul>`);
         active = true;
-      } else if (issue) {
-        ticketId = issue.id;
-        ticketKey = keyOf(issue, board.key) || ticketKey;
-        if (!finding.resolution_evidence) throw new Error('Resolution lacks explicit verification evidence');
-        await commentOnce(board, issue, occurrenceId,
-          `<p>Resolution verified in the ${date} Dev Journal: ${escapeHtml(finding.resolution_evidence)}</p>`);
-        const boardStates = await states(board.board_id);
-        const done = boardStates.find((s) => s.name === 'Done') ||
-          boardStates.find((s) => s.group === 'completed');
-        if (!done) throw new Error(`No Done state on board ${board.board_id}`);
-        if (issue.state !== done.id) await plane('PATCH', `${ticketUrl}${issue.id}/`, { state: done.id });
-        active = false;
-      } else active = false;
-    } else if (finding.status === 'resolved') active = false;
+      } else {
+        throw new Error('Resolution claim requires owner review');
+      }
+    } else if (finding.status === 'resolved') {
+      throw new Error('Resolution claim requires owner review');
+    }
   } catch (error) {
     issueError = `Plane ${finding.fingerprint}: ${String(error.message || error).slice(0, 260)}`;
     errors.push(issueError);
@@ -278,7 +273,10 @@ for (const finding of groups.values()) {
       occurrence_id: occurrenceId, fingerprint: finding.fingerprint, report_date: date,
       project_id: finding.project_id, area: finding.area, failure_mode: finding.failure_mode,
       status: finding.status, severity: finding.severity, summary: finding.summary,
-      evidence: JSON.stringify(finding.evidence), source_event_id: reportRow.source_event_id,
+      evidence: JSON.stringify([...finding.evidence, ...(reportRow.backfill ?
+        [`[reconciliation-source] ${JSON.stringify({ existing_fingerprint: finding.existing_fingerprint || null,
+          existing_ticket_key: finding.existing_ticket_key || null, source_observations: finding.source_observations || [],
+          resolution_evidence: finding.resolution_evidence || null })}`] : [])]), source_event_id: reportRow.source_event_id,
       ticket_key: ticketKey, observed_at: observedAt, event_sent: false,
     });
   }
