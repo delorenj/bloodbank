@@ -1,26 +1,33 @@
 #!/usr/bin/env python3
-"""Offline, checked-in topology and command schema regression guard."""
+"""Offline schema and stream guards. Never print input-derived strings."""
 import json
+import os
 import re
 import sys
 from pathlib import Path
-from urllib.parse import urljoin, urldefrag
+from urllib.parse import unquote, urldefrag, urljoin
 
 ROOT = Path(__file__).resolve().parent.parent
+COMMON = 'https://33god.dev/schemas/_common/'
 FORBIDDEN = re.compile(r'(^|_)(secret|password|passwd|passphrase|passcode|credential|credentials|pairing_code|api_key|private_key|access_token|refresh_token|bearer_token)($|_)', re.I)
 
 
+class GuardError(Exception):
+    pass
+
+
 def tokens(subject):
+    if not isinstance(subject, str):
+        raise GuardError('invalid subject filter')
     parts = subject.split('.')
     if not subject or any(not p or ('*' in p and p != '*') or ('>' in p and p != '>') or any(c.isspace() for c in p) for p in parts):
-        raise ValueError('invalid subject filter')
+        raise GuardError('invalid subject filter')
     if '>' in parts and (parts[-1] != '>' or parts.count('>') != 1):
-        raise ValueError('invalid subject filter')
+        raise GuardError('invalid subject filter')
     return parts
 
 
 def overlaps(a, b):
-    """NATS > consumes one or more tokens and may occur only at the end."""
     a, b = tokens(a), tokens(b)
     i = 0
     while i < len(a) and i < len(b):
@@ -33,113 +40,212 @@ def overlaps(a, b):
 
 
 def topology(manifest, inboxes=()):
+    if not isinstance(manifest, dict):
+        raise GuardError('invalid topology document')
     streams = manifest.get('streams')
-    if not isinstance(streams, list) or not streams:
-        raise ValueError('missing stream list')
+    if not isinstance(streams, list) or not streams or not isinstance(inboxes, list):
+        raise GuardError('invalid stream or private inbox list')
     protected = ['bloodbank.ephemeral.*.*.*.submit', '_INBOX.>']
     for prefix in inboxes:
-        parts = tokens(prefix)
-        if any(x in ('*', '>') for x in parts):
-            raise ValueError('private inbox prefix must be literal')
+        if any(x in ('*', '>') for x in tokens(prefix)):
+            raise GuardError('private inbox prefix must be literal')
         protected.append(prefix + '.>')
     subjects = []
-    for stream in streams:
+    for si, stream in enumerate(streams):
         if not isinstance(stream, dict) or not isinstance(stream.get('subjects'), list) or not stream['subjects']:
-            raise ValueError('stream missing subjects')
-        for subject in stream['subjects']:
-            if not isinstance(subject, str):
-                raise ValueError('invalid stream subject')
+            raise GuardError(f'stream index {si}: missing subjects')
+        for fi, subject in enumerate(stream['subjects']):
             tokens(subject)
-            for namespace in protected:
-                if overlaps(subject, namespace):
-                    raise ValueError(f'stream {stream.get("name", "<unnamed>")} filter {subject} overlaps protected namespace {namespace}')
+            if any(overlaps(subject, namespace) for namespace in protected):
+                raise GuardError(f'stream index {si}, filter index {fi}: protected namespace overlap')
             subjects.append(subject)
-    # Requiring exact existing filters preserves their full languages, not just samples.
     if not {'bloodbank.cmd.>', 'bloodbank.rpy.>'}.issubset(subjects):
-        raise ValueError('required durable command/reply filters absent')
+        raise GuardError('required durable command/reply filters absent')
 
 
-def properties(node, path='$'):
-    if isinstance(node, dict):
-        for name in node.get('properties', {}):
-            if FORBIDDEN.search(name):
-                yield path + '/properties/' + name
-        for key, value in node.items():
-            if key not in ('$comment', 'description', 'examples', 'default', 'const', 'enum'):
-                yield from properties(value, path + '/' + key)
-    elif isinstance(node, list):
-        for i, value in enumerate(node):
-            yield from properties(value, path + '/' + str(i))
+def closed_parameters(node):
+    # Registration deliberately uses a small, auditable subset. New forms need
+    # explicit review here instead of silently treating an open object as closed.
+    if not isinstance(node, dict) or any(k in node for k in ('$ref', '$dynamicRef', 'allOf', 'anyOf', 'oneOf', 'if', 'then', 'else', 'patternProperties', 'unevaluatedProperties')):
+        return False
+    typ = node.get('type')
+    if typ == 'object':
+        props = node.get('properties')
+        return node.get('additionalProperties') is False and isinstance(props, dict) and all(closed_parameters(child) for child in props.values())
+    if typ == 'array':
+        return closed_parameters(node.get('items'))
+    return typ in ('string', 'integer', 'number', 'boolean', 'null')
 
 
-def command_schema(doc):
-    kind = doc.get('properties', {}).get('kind', {})
-    return kind.get('const') == 'command' or 'command' in kind.get('enum', [])
+class Schemas:
+    def __init__(self, root):
+        self.by_id = {}
+        self.entries = []
+        for index, path in enumerate(sorted(root.rglob('*.json'))):
+            try:
+                doc = json.loads(path.read_text())
+                ident = doc['$id']
+                if not isinstance(ident, str) or not ident or ident in self.by_id:
+                    raise ValueError()
+            except (OSError, ValueError, KeyError, TypeError):
+                raise GuardError(f'schema index {index}: invalid JSON or schema identity') from None
+            self.by_id[ident] = doc
+            if path.is_relative_to(root / 'bloodbank'):
+                self.entries.append((index, doc))
 
+    def resolve(self, ref, base):
+        if not isinstance(ref, str) or re.search(r'%(?![0-9a-fA-F]{2})', ref):
+            raise GuardError('invalid schema reference')
+        uri, fragment = urldefrag(urljoin(base, ref))
+        if uri not in self.by_id:
+            raise GuardError('unresolved schema reference')
+        node = self.by_id[uri]
+        fragment = unquote(fragment)
+        if fragment:
+            if not fragment.startswith('/'):
+                raise GuardError('unsupported schema anchor')
+            for part in fragment[1:].split('/'):
+                if re.search(r'~(?![01])', part):
+                    raise GuardError('invalid schema pointer')
+                part = part.replace('~1', '/').replace('~0', '~')
+                if isinstance(node, list) and part.isdigit() and (part == '0' or not part.startswith('0')) and int(part) < len(node):
+                    node = node[int(part)]
+                elif isinstance(node, dict) and part in node:
+                    node = node[part]
+                else:
+                    raise GuardError('unresolved schema pointer')
+        if not isinstance(node, (dict, bool)):
+            raise GuardError('reference does not point to schema')
+        return node, uri
 
-def referenced_docs(doc, by_id):
-    seen = set()
-
-    def visit(node, base):
+    def walk(self, node, base, seen=None):
+        seen = set() if seen is None else seen
         if isinstance(node, dict):
-            ref = node.get('$ref')
-            if isinstance(ref, str):
-                uri, fragment = urldefrag(urljoin(base, ref))
-                if uri not in by_id:
-                    raise ValueError('unresolved schema reference')
-                key = (uri, fragment)
+            if '$dynamicRef' in node or '$recursiveRef' in node or ('$id' in node and node['$id'] != base):
+                raise GuardError('unsupported schema reference scope')
+            yield node
+            if '$ref' in node:
+                ref = node['$ref']
+                target, uri = self.resolve(ref, base)
+                key = (uri, ref)
                 if key not in seen:
                     seen.add(key)
-                    target = by_id[uri]
-                    if fragment:
-                        if not fragment.startswith('/'):
-                            raise ValueError('unsupported schema anchor')
-                        for part in fragment[1:].split('/'):
-                            target = target[part.replace('~1', '/').replace('~0', '~')]
-                    yield target
-                    yield from visit(target, uri)
-            for value in node.values():
-                yield from visit(value, base)
+                    yield from self.walk(target, uri, seen)
+            for key, value in node.items():
+                if key not in ('$ref', '$id', '$schema', '$comment', 'description', 'title', 'examples', 'default', 'const', 'enum'):
+                    yield from self.walk(value, base, seen)
         elif isinstance(node, list):
             for value in node:
-                yield from visit(value, base)
+                yield from self.walk(value, base, seen)
 
-    yield from visit(doc, doc['$id'])
+    def kind_values(self, node, base, seen):
+        universe = {'command', 'event', 'reply'}
+        if not isinstance(node, dict): return universe
+        allowed = set(universe)
+        if isinstance(node.get('const'), str): allowed &= {node['const']}
+        if isinstance(node.get('enum'), list): allowed &= {x for x in node['enum'] if isinstance(x, str)}
+        if '$ref' in node:
+            target, uri = self.resolve(node['$ref'], base)
+            key = (uri, node['$ref'])
+            if key not in seen: allowed &= self.kind_values(target, uri, seen | {key})
+        for child in node.get('allOf', []): allowed &= self.kind_values(child, base, seen)
+        for key in ('anyOf', 'oneOf'):
+            if key in node:
+                choices = set()
+                for child in node[key]: choices |= self.kind_values(child, base, seen)
+                allowed &= choices
+        return allowed
+
+    def declared_kinds(self, node, base, seen=None):
+        # Conservative allowed-kind analysis: intersections for allOf, unions
+        # for alternatives. Unknown conditions never remove a possible command.
+        universe = {'command', 'event', 'reply'}
+        seen = set() if seen is None else seen
+        if not isinstance(node, dict):
+            return universe
+        allowed = set(universe)
+        kind = node.get('properties', {}).get('kind', {})
+        allowed &= self.kind_values(kind, base, set())
+        if '$ref' in node:
+            target, uri = self.resolve(node['$ref'], base)
+            key = (uri, node['$ref'])
+            if key not in seen:
+                allowed &= self.declared_kinds(target, uri, seen | {key})
+        for child in node.get('allOf', []):
+            allowed &= self.declared_kinds(child, base, seen)
+        for key in ('anyOf', 'oneOf'):
+            if key in node:
+                alternatives = set()
+                for child in node[key]: alternatives |= self.declared_kinds(child, base, seen)
+                allowed &= alternatives
+        return allowed
+
+    def required_ref(self, node, base, wanted, seen=None):
+        # Only refs on an unconditional conjunction count; not anyOf/if/definitions.
+        seen = set() if seen is None else seen
+        if not isinstance(node, dict): return False
+        if '$ref' in node:
+            target, uri = self.resolve(node['$ref'], base)
+            full = urljoin(base, node['$ref'])
+            if full == wanted: return True
+            key = (uri, node['$ref'])
+            if key not in seen and self.required_ref(target, uri, wanted, seen | {key}): return True
+        return any(self.required_ref(child, base, wanted, seen) for child in node.get('allOf', []))
+
+    def check(self):
+        count = 0
+        profile_nodes = {id(node) for node in self.walk(self.by_id[COMMON + 'ephemeral-profile-guard.v1.json'], COMMON + 'ephemeral-profile-guard.v1.json')}
+        for index, doc in self.entries:
+            try:
+                base = doc['$id']
+                nodes = list(self.walk(doc, base))
+                kinds = self.declared_kinds(doc, base)
+                # Missing or ambiguous declarations fail closed, not skipped.
+                if not kinds or 'command' in kinds:
+                    count += 1
+                    ordinary = self.required_ref(doc, base, COMMON + 'cloudevent_base.v1.json')
+                    profile = self.required_ref(doc, base, COMMON + 'ephemeral-profile-guard.v1.json')
+                    if ordinary == profile:
+                        raise GuardError('command needs exactly one unconditional approved base')
+                    if profile:
+                        # Deliberately prescriptive registration form, no guessing through
+                        # alternatives: operation parameters must be closed here.
+                        params = doc['properties']['data']['properties']['scope']['properties']['parameters']
+                        if not isinstance(params, dict) or params.get('type') != 'object' or not closed_parameters(params):
+                            raise GuardError('profile parameters must be explicitly closed')
+                    for node in nodes:
+                        props = node.get('properties', {})
+                        if not isinstance(props, dict):
+                            raise GuardError('invalid properties declaration')
+                        if any(FORBIDDEN.search(key) for key in props):
+                            # Profile-owned fields live exclusively in the reviewed component;
+                            # application schema itself cannot redeclare handles.
+                            if not profile or id(node) not in profile_nodes:
+                                raise GuardError('prohibited property declaration')
+            except (GuardError, KeyError, TypeError, RecursionError) as exc:
+                reason = str(exc) if isinstance(exc, GuardError) else 'invalid schema structure'
+                raise GuardError(f'schema index {index}: {reason}') from None
+        if not count:
+            raise GuardError('no command schemas found')
+        return count
 
 
-def schema_check(schema_dir):
-    count = 0
-    by_id = {}
-    for path in schema_dir.rglob('*.json'):
-        doc = json.loads(path.read_text())
-        by_id[doc['$id']] = doc
-    for path in sorted((schema_dir / 'bloodbank').rglob('*.json')):
-        doc = json.loads(path.read_text())
-        if not command_schema(doc):
-            continue
-        count += 1
-        refs = list(referenced_docs(doc, by_id))
-        if by_id.get('https://33god.dev/schemas/_common/cloudevent_base.v1.json') not in refs:
-            raise ValueError(f'{path}: command must reference CloudEvent base')
-        bad = list(properties(doc))
-        for target in refs:
-            bad.extend(properties(target))
-        if bad:
-            raise ValueError(f'{path}: prohibited command schema field at {bad[0]}')
-    if not count:
-        raise ValueError('no command schemas found')
-    return count
+def schema_check(root):
+    return Schemas(root).check()
 
 
 def main():
-    import os
     try:
-        schema_dir = Path(os.environ.get('BLOODBANK_SCHEMAS_DIR', ROOT / 'schemas'))
-        count = schema_check(schema_dir)
-        manifest = json.loads((ROOT / 'compose/nats/streams.json').read_text())
+        root = Path(os.environ.get('BLOODBANK_SCHEMAS_DIR', ROOT / 'schemas'))
+        count = schema_check(root)
+        manifest_path = Path(os.environ.get('BLOODBANK_STREAMS_FILE', ROOT / 'compose/nats/streams.json'))
+        manifest = json.loads(manifest_path.read_text())
+        if not isinstance(manifest, dict):
+            raise GuardError('invalid topology document')
         topology(manifest, manifest.get('private_inbox_prefixes', []))
-    except (ValueError, OSError, TypeError, KeyError) as exc:
-        print(f'BB-87 guard failed: {exc}', file=sys.stderr)
+    except (GuardError, OSError, ValueError, TypeError, KeyError, RecursionError, AttributeError) as exc:
+        reason = str(exc) if isinstance(exc, GuardError) else 'invalid input or unavailable file'
+        print(f'BB-87 guard failed: {reason}', file=sys.stderr)
         return 1
     print(f'BB-87 guard: {count} command schemas and all checked-in stream filters passed')
     return 0

@@ -1,6 +1,11 @@
 import copy
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,6 +14,7 @@ from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('guard', ROOT / 'scripts/secret_topology_guard.py')
+assert spec and spec.loader
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 SCHEMAS = ROOT / 'schemas'
@@ -16,66 +22,153 @@ docs = [json.loads(p.read_text()) for p in SCHEMAS.rglob('*.json')]
 registry = Registry().with_resources((d['$id'], Resource.from_contents(d)) for d in docs)
 by_id = {d['$id']: d for d in docs}
 BASE = 'https://33god.dev/schemas/_common/'
+SENTINEL = 'FIXTURE_SENTINEL_NOT_A_REAL_SECRET'
 
 
 class GuardTests(unittest.TestCase):
-    def test_schema_inventory(self):
+    def test_inventory_and_runtime_prohibited(self):
         self.assertGreaterEqual(g.schema_check(SCHEMAS), 28)
-
-    def test_base_rejects_nested_and_keeps_token_accounting(self):
         guard = Draft202012Validator(by_id[BASE + 'command-secret-guard.v1.json'], registry=registry)
-        for value in ({'data': {'password': 'fixture'}}, {'data': [{'nested': {'pairing_code': 'fixture'}}]}, {'secret_ref': {}}):
+        for value in ({'data': {'Password': SENTINEL}}, {'data': [{'nested': {'pairing_code': SENTINEL}}]}, {'secret_ref': {}}):
             self.assertFalse(guard.is_valid(value))
         self.assertTrue(guard.is_valid({'usage': {'input_tokens': 10, 'output_tokens': 8}}))
 
-    def test_profile_fixture(self):
-        guard = Draft202012Validator(by_id[BASE + 'ephemeral-profile-guard.v1.json'], registry=registry)
+    def test_complete_synthetic_profile_and_no_payload_opt_in(self):
+        schema = json.loads((ROOT / 'scripts/fixtures/bb87-future-command.schema.json').read_text())
+        guard = Draft202012Validator(schema, registry=registry)
         vector = json.loads((ROOT / 'docs/contracts/ephemeral-secret-ingress-vectors.json').read_text())
         obj = copy.deepcopy(vector['envelope_without_mac'])
+        obj.update(type='bloodbank.fixture.fixture.execute', subject='bloodbank.cmd.fixture.fixture.execute',
+                   correlationid='00000000-0000-4000-8000-000000000002', producer='fixture', service='fixture', domain='fixture')
+        obj['actor']['agent_id'] = 'fixture'
+        # MAC is the BB-84 vector value; envelope adaptation does not re-sign it.
+        # This test proves schema shape only, never cryptographic validity.
         obj['ephemeralproof']['mac'] = vector['command_mac_b64']
-        self.assertTrue(guard.is_valid(obj))
-        for mutate in ('inline', 'ref_extra', 'bad_mac', 'misplaced'):
+        self.assertTrue(guard.is_valid(obj), [e.message for e in guard.iter_errors(obj)])
+        ordinary = Draft202012Validator(by_id[BASE + 'cloudevent_base.v1.json'], registry=registry)
+        self.assertFalse(ordinary.is_valid(obj))
+        for mutation in ('inline', 'ref_extra', 'bad_mac', 'misplaced', 'extra_parameter', 'extra_envelope'):
             bad = copy.deepcopy(obj)
-            if mutate == 'inline': bad['data']['scope']['parameters']['password'] = 'fixture'
-            if mutate == 'ref_extra': bad['data']['secret_ref']['extra'] = 'fixture'
-            if mutate == 'bad_mac': bad['ephemeralproof']['mac'] = 'A' * 42 + 'B'
-            if mutate == 'misplaced': bad['secret_handle'] = 'fixture'
-            self.assertFalse(guard.is_valid(bad), mutate)
+            if mutation == 'inline': bad['data']['scope']['parameters']['password'] = SENTINEL
+            if mutation == 'ref_extra': bad['data']['secret_ref']['extra'] = SENTINEL
+            if mutation == 'bad_mac': bad['ephemeralproof']['mac'] = 'A' * 42 + 'B'
+            if mutation == 'misplaced': bad['secret_handle'] = SENTINEL
+            if mutation == 'extra_parameter': bad['data']['scope']['parameters']['other'] = SENTINEL
+            if mutation == 'extra_envelope': bad['unknown'] = SENTINEL
+            self.assertFalse(guard.is_valid(bad), mutation)
 
-    def test_registered_command_full_schema(self):
+    def test_device_enrollment(self):
         schema = by_id['https://33god.dev/schemas/bloodbank/project/device.enroll.json']
         validator = Draft202012Validator(schema, registry=registry)
         command = json.loads((ROOT / 'services/agent-hooks/tests/fixtures/project.device.enroll.command.ios.json').read_text())
         self.assertTrue(validator.is_valid(command))
-        bad = copy.deepcopy(command)
-        bad['data']['password'] = 'fixture-only'
-        self.assertFalse(validator.is_valid(bad))
+        for field in ('secret_ref', 'password'):
+            bad = copy.deepcopy(command)
+            bad['data'][field] = SENTINEL
+            self.assertFalse(validator.is_valid(bad))
 
-    def test_device_enrollment_remains_closed(self):
-        schema = by_id['https://33god.dev/schemas/bloodbank/project/device.enroll.json']
-        validator = Draft202012Validator({'$ref': schema['$id'] + '#/$defs/command_data'}, registry=registry)
-        data = {'platform': 'ios', 'device_name': 'fixture', 'requested_by': 'fixture'}
-        self.assertTrue(validator.is_valid(data))
-        self.assertFalse(validator.is_valid({**data, 'secret_ref': {}}))
+    def run_guard(self, root):
+        env = dict(os.environ, BLOODBANK_SCHEMAS_DIR=str(root))
+        return subprocess.run([sys.executable, str(ROOT / 'scripts/secret_topology_guard.py')], env=env, text=True, capture_output=True)
 
-    def test_schema_definitions_and_safe_token(self):
-        schema = {'$defs': {'nested': {'properties': {'password': {'type': 'string'}}}}}
-        self.assertTrue(list(g.properties(schema)))
-        self.assertFalse(list(g.properties({'properties': {'input_tokens': {'type': 'integer'}}})))
+    def test_real_cli_mutated_schema_root(self):
+        with tempfile.TemporaryDirectory(prefix='bb87-schema-') as tmp:
+            root = Path(tmp) / 'schemas'
+            shutil.copytree(SCHEMAS, root)
+            target = root / 'bloodbank/agent/invocation.start.json'
+            original = json.loads(target.read_text())
+            cases = []
+            # The synthetic future registration passes the actual inventory, but
+            # an open nested parameter fails it, even if no instance is supplied.
+            fixture_path = root / 'bloodbank/fixture/future.json'
+            fixture_path.parent.mkdir()
+            future = json.loads((ROOT / 'scripts/fixtures/bb87-future-command.schema.json').read_text())
+            fixture_path.write_text(json.dumps(future))
+            self.assertEqual(self.run_guard(root).returncode, 0)
+            future['properties']['data']['properties']['scope']['properties']['parameters']['properties']['unsafe'] = {'type': 'object'}
+            fixture_path.write_text(json.dumps(future))
+            self.assertNotEqual(self.run_guard(root).returncode, 0)
+            fixture_path.unlink()
+            # Traverse composition, arrays and referenced definitions.
+            for variant in ('direct', 'definition', 'array', 'composed_kind', 'inherited_kind', 'unsupported_ref'):
+                doc = copy.deepcopy(original)
+                if variant == 'direct': doc['properties']['data']['properties']['password'] = {'const': SENTINEL}
+                if variant == 'definition':
+                    doc['$defs'] = {'bad': {'properties': {'credential': {'const': SENTINEL}}}}
+                    doc['properties']['data']['properties']['nested'] = {'$ref': '#/$defs/bad'}
+                if variant == 'array': doc['properties']['data']['properties']['nested'] = {'type': 'array', 'items': {'properties': {'secret': {'const': SENTINEL}}}}
+                if variant == 'composed_kind':
+                    kind = doc['properties'].pop('kind')
+                    doc['allOf'].append({'properties': {'kind': kind}, 'properties_extra': SENTINEL})
+                    doc['properties']['data']['properties']['password'] = {'const': SENTINEL}
+                if variant == 'inherited_kind':
+                    kind = doc['properties'].pop('kind')
+                    doc['$defs'] = {'kind_layer': {'properties': {'kind': kind}}}
+                    doc['allOf'].append({'$ref': '#/$defs/kind_layer'})
+                    doc['properties']['data']['properties']['password'] = {'const': SENTINEL}
+                if variant == 'unsupported_ref': doc['allOf'].append({'$ref': '#bad' + SENTINEL})
+                cases.append(doc)
+            for doc in cases:
+                target.write_text(json.dumps(doc))
+                result = self.run_guard(root)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(SENTINEL, result.stdout + result.stderr)
+            target.write_text('{"' + SENTINEL)
+            result = self.run_guard(root)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(SENTINEL, result.stdout + result.stderr)
+            env = dict(os.environ, BLOODBANK_SCHEMAS_DIR=str(root))
+            result = subprocess.run(['bash', str(ROOT / 'scripts/validate_schemas.sh')], env=env, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(SENTINEL, result.stdout + result.stderr)
 
     def test_topology(self):
         manifest = json.loads((ROOT / 'compose/nats/streams.json').read_text())
-        g.topology(manifest)
+        g.topology(manifest, [])
         for subject in ('>', 'bloodbank.>', 'bloodbank.*.*.*.*.*', 'bloodbank.ephemeral.*.*.*.submit', '_INBOX.*.>', 'private.>'):
             bad = copy.deepcopy(manifest)
+            bad['streams'][0]['name'] = SENTINEL
             bad['streams'][0]['subjects'].append(subject)
-            with self.assertRaises(ValueError, msg=subject): g.topology(bad, ['private'])
+            with self.assertRaises(g.GuardError) as exc: g.topology(bad, ['private'])
+            self.assertNotIn(SENTINEL, str(exc.exception))
         self.assertFalse(g.overlaps('a.>', 'a'))
         self.assertFalse(g.overlaps('a.*', 'a.b.c'))
         self.assertTrue(g.overlaps('a.*.>', 'a.b.c'))
+        with tempfile.TemporaryDirectory(prefix='bb87-topology-') as tmp:
+            path = Path(tmp) / 'streams.json'
+            mutant = copy.deepcopy(manifest)
+            mutant['streams'][0]['name'] = SENTINEL
+            mutant['streams'][0]['subjects'].append('bloodbank.>')
+            path.write_text(json.dumps(mutant))
+            env = dict(os.environ, BLOODBANK_STREAMS_FILE=str(path))
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts/secret_topology_guard.py')], env=env, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('overlap', result.stderr)
+            self.assertNotIn(SENTINEL, result.stdout + result.stderr)
+            path.write_text('{"' + SENTINEL)
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts/secret_topology_guard.py')], env=env, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(SENTINEL, result.stdout + result.stderr)
         bad = copy.deepcopy(manifest)
         bad['streams'][-1]['subjects'].remove('bloodbank.rpy.>')
-        with self.assertRaises(ValueError): g.topology(bad)
+        with self.assertRaises(g.GuardError): g.topology(bad, [])
+
+    def test_missing_dependency_fails_closed(self):
+        # -S disables site packages in a fresh interpreter.
+        with tempfile.TemporaryDirectory(prefix='bb87-python-') as tmp:
+            link = Path(tmp) / 'python3'
+            link.symlink_to(sys.executable)
+            shim = Path(tmp) / 'python3-shim'
+            shim.write_text('#!/bin/sh\nexec "' + str(link) + '" -S "$@"\n')
+            shim.chmod(0o755)
+            link.unlink()
+            link.symlink_to(shim)
+            # Use a separate real interpreter path to avoid recursive symlink.
+            shim.write_text('#!/bin/sh\nexec "' + sys.executable + '" -S "$@"\n')
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ['PATH'])
+            result = subprocess.run(['bash', str(ROOT / 'scripts/validate_schemas.sh')], env=env, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('requires jsonschema', result.stdout + result.stderr)
 
 
 if __name__ == '__main__':

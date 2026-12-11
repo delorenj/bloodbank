@@ -3,9 +3,22 @@
   "$id": "https://33god.dev/schemas/_common/ephemeral-profile-guard.v1.json",
   "title": "Structural guard for future bb-ephemeral-1 commands",
   "$comment": "The registered operation schema must close parameters and validate the full envelope; this guard cannot authenticate a proof or establish operation authorization.",
+  "allOf": [{"$ref": "cloudevent_envelope.v1.json"}],
   "type": "object",
-  "propertyNames": {"enum": ["specversion", "id", "source", "type", "subject", "time", "datacontenttype", "dataschema", "correlationid", "causationid", "producer", "service", "domain", "schemaref", "traceparent", "kind", "actor", "ordering_key", "command_id", "idempotency_key", "delivery", "ephemeral", "data", "ephemeralproof"]},
+  "propertyNames": {"enum": ["specversion", "id", "source", "type", "subject", "time", "datacontenttype", "dataschema", "correlationid", "causationid", "producer", "service", "domain", "schemaref", "traceparent", "kind", "actor", "ordering_key", "command_id", "idempotency_key", "delivery", "data", "ephemeralproof"]},
   "properties": {
+    "kind": {"const": "command"},
+    "actor": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "type": {"type": "string", "minLength": 1},
+        "agent_id": {"type": "string", "minLength": 1},
+        "cli": {"type": ["string", "null"]},
+        "provider": {"type": ["string", "null"]},
+        "model": {"type": ["string", "null"]}
+      },
+      "required": ["type", "agent_id"]
+    },
     "data": {
       "type": "object", "additionalProperties": false,
       "properties": {
@@ -24,6 +37,6 @@
     },
     "ephemeralproof": {"$ref": "ephemeral-command.v1.json#/$defs/proof"}
   },
-  "required": ["data", "ephemeralproof"],
+  "required": ["data", "ephemeralproof", "subject", "command_id", "idempotency_key", "delivery"],
   "additionalProperties": {"$ref": "command-secret-guard.v1.json"}
 }
