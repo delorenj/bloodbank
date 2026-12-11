@@ -9,7 +9,8 @@ from urllib.parse import unquote, urldefrag, urljoin
 
 ROOT = Path(__file__).resolve().parent.parent
 COMMON = 'https://33god.dev/schemas/_common/'
-FORBIDDEN = re.compile(r'(^|_)(secret|password|passwd|passphrase|passcode|credential|credentials|pairing_code|api_key|private_key|access_token|refresh_token|bearer_token)($|_)', re.I)
+# Static discovery uses the exact same ECMA-compatible pattern as instance
+# validation; a second handwritten vocabulary would silently drift.
 
 
 class GuardError(Exception):
@@ -194,7 +195,14 @@ class Schemas:
 
     def check(self):
         count = 0
-        profile_nodes = {id(node) for node in self.walk(self.by_id[COMMON + 'ephemeral-profile-guard.v1.json'], COMMON + 'ephemeral-profile-guard.v1.json')}
+        guard = self.by_id[COMMON + 'command-secret-guard.v1.json']
+        forbidden = re.compile(guard['$defs']['node']['allOf'][0]['then']['propertyNames']['not']['pattern'])
+        profile_doc = self.by_id[COMMON + 'ephemeral-profile-guard.v1.json']
+        components = self.by_id[COMMON + 'ephemeral-command.v1.json']
+        # Permit exactly the two declarations at their reviewed component paths;
+        # do not exempt sibling forbidden properties on those objects.
+        sanctioned_ref = profile_doc['properties']['data']['properties']
+        sanctioned_handle = components['$defs']['secret_ref']['properties']
         for index, doc in self.entries:
             try:
                 base = doc['$id']
@@ -217,11 +225,11 @@ class Schemas:
                         props = node.get('properties', {})
                         if not isinstance(props, dict):
                             raise GuardError('invalid properties declaration')
-                        if any(FORBIDDEN.search(key) for key in props):
-                            # Profile-owned fields live exclusively in the reviewed component;
-                            # application schema itself cannot redeclare handles.
-                            if not profile or id(node) not in profile_nodes:
-                                raise GuardError('prohibited property declaration')
+                        for key in props:
+                            if forbidden.search(key):
+                                sanctioned = profile and ((props is sanctioned_ref and key == 'secret_ref') or (props is sanctioned_handle and key == 'secret_handle'))
+                                if not sanctioned:
+                                    raise GuardError('prohibited property declaration')
             except (GuardError, KeyError, TypeError, RecursionError) as exc:
                 reason = str(exc) if isinstance(exc, GuardError) else 'invalid schema structure'
                 raise GuardError(f'schema index {index}: {reason}') from None

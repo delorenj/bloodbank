@@ -23,6 +23,7 @@ registry = Registry().with_resources((d['$id'], Resource.from_contents(d)) for d
 by_id = {d['$id']: d for d in docs}
 BASE = 'https://33god.dev/schemas/_common/'
 SENTINEL = 'FIXTURE_SENTINEL_NOT_A_REAL_SECRET'
+BANNED_HANDLES = ('pairing_handle', 'pairingHandle', 'secretHandle', 'pairingCode', 'secretRef', 'nested_pairing_handle')
 
 
 class GuardTests(unittest.TestCase):
@@ -31,7 +32,40 @@ class GuardTests(unittest.TestCase):
         guard = Draft202012Validator(by_id[BASE + 'command-secret-guard.v1.json'], registry=registry)
         for value in ({'data': {'Password': SENTINEL}}, {'data': [{'nested': {'pairing_code': SENTINEL}}]}, {'secret_ref': {}}):
             self.assertFalse(guard.is_valid(value))
-        self.assertTrue(guard.is_valid({'usage': {'input_tokens': 10, 'output_tokens': 8}}))
+        self.assertTrue(guard.is_valid({'usage': {'input_tokens': 10, 'output_tokens': 8}, 'window_handle': 'safe'}))
+        for name in BANNED_HANDLES:
+            self.assertFalse(guard.is_valid({'data': {'nested': [{name: SENTINEL}]}}), name)
+
+    def test_raw_base_schema_compatibility(self):
+        # Raw readers still see the exact original properties and required list.
+        # This also prevents drift between the ordinary and profile envelopes.
+        base = by_id[BASE + 'cloudevent_base.v1.json']
+        envelope = by_id[BASE + 'cloudevent_envelope.v1.json']
+        self.assertEqual(base['properties'], envelope['properties'])
+        self.assertEqual(base['required'], envelope['required'])
+        self.assertIn('actor', base['properties'])
+        self.assertIn('id', base['required'])
+
+    def test_full_existing_open_command_rejects_known_handles(self):
+        schema = by_id['https://33god.dev/schemas/bloodbank/agent/invocation.start.json']
+        validator = Draft202012Validator(schema, registry=registry)
+        command = {
+            'specversion': '1.0', 'id': '00000000-0000-4000-8000-000000000001',
+            'command_id': '00000000-0000-4000-8000-000000000001',
+            'source': 'urn:fixture:test', 'type': 'bloodbank.agent.invocation.start',
+            'kind': 'command', 'domain': 'agent', 'time': '2026-01-01T00:00:00Z',
+            'subject': 'bloodbank.cmd.agent.invocation.start', 'correlationid': '00000000-0000-4000-8000-000000000002',
+            'causationid': None, 'producer': 'fixture', 'service': 'fixture',
+            'datacontenttype': 'application/json', 'dataschema': 'apicurio://holyfields/bloodbank.agent.invocation.start/versions/1',
+            'schemaref': 'bloodbank.agent.invocation.start.v1', 'actor': {'type': 'service', 'agent_id': 'fixture'},
+            'idempotency_key': 'fixture', 'delivery': 'single_consumer',
+            'data': {'target_agent_id': 'fixture', 'prompt': 'fixture', 'window_handle': 'safe'}
+        }
+        self.assertTrue(validator.is_valid(command))
+        for name in BANNED_HANDLES:
+            bad = copy.deepcopy(command)
+            bad['data'][name] = SENTINEL
+            self.assertFalse(validator.is_valid(bad), name)
 
     def test_complete_synthetic_profile_and_no_payload_opt_in(self):
         schema = json.loads((ROOT / 'scripts/fixtures/bb87-future-command.schema.json').read_text())
@@ -47,6 +81,14 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(guard.is_valid(obj), [e.message for e in guard.iter_errors(obj)])
         ordinary = Draft202012Validator(by_id[BASE + 'cloudevent_base.v1.json'], registry=registry)
         self.assertFalse(ordinary.is_valid(obj))
+        for name in BANNED_HANDLES:
+            # Even a future schema that explicitly declares the forbidden
+            # parameter cannot weaken the inherited profile's instance guard.
+            amended = copy.deepcopy(schema)
+            amended['properties']['data']['properties']['scope']['properties']['parameters']['properties'][name] = {'type': 'string'}
+            bad = copy.deepcopy(obj)
+            bad['data']['scope']['parameters'][name] = SENTINEL
+            self.assertFalse(Draft202012Validator(amended, registry=registry).is_valid(bad), name)
         for mutation in ('inline', 'ref_extra', 'bad_mac', 'misplaced', 'extra_parameter', 'extra_envelope'):
             bad = copy.deepcopy(obj)
             if mutation == 'inline': bad['data']['scope']['parameters']['password'] = SENTINEL
@@ -85,10 +127,45 @@ class GuardTests(unittest.TestCase):
             future = json.loads((ROOT / 'scripts/fixtures/bb87-future-command.schema.json').read_text())
             fixture_path.write_text(json.dumps(future))
             self.assertEqual(self.run_guard(root).returncode, 0)
+            for file, component_path in (
+                ('ephemeral-profile-guard.v1.json', ('properties', 'data', 'properties')),
+                ('ephemeral-command.v1.json', ('$defs', 'secret_ref', 'properties')),
+            ):
+                component = root / '_common' / file
+                pristine = json.loads(component.read_text())
+                amended = copy.deepcopy(pristine)
+                spot = amended
+                for key in component_path:
+                    spot = spot[key]
+                spot['pairing_handle'] = {'type': 'string'}
+                component.write_text(json.dumps(amended))
+                self.assertNotEqual(self.run_guard(root).returncode, 0)
+                component.write_text(json.dumps(pristine))
+            for name in BANNED_HANDLES:
+                candidate = copy.deepcopy(future)
+                candidate['properties']['data']['properties']['scope']['properties']['parameters']['properties'][name] = {'type': 'string'}
+                fixture_path.write_text(json.dumps(candidate))
+                result = self.run_guard(root)
+                self.assertNotEqual(result.returncode, 0, name)
+                self.assertNotIn(SENTINEL, result.stdout + result.stderr)
+                env = dict(os.environ, BLOODBANK_SCHEMAS_DIR=str(root))
+                result = subprocess.run(['bash', str(ROOT / 'scripts/validate_schemas.sh')], env=env, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0, name)
+                self.assertIn('prohibited property declaration', result.stderr)
             future['properties']['data']['properties']['scope']['properties']['parameters']['properties']['unsafe'] = {'type': 'object'}
             fixture_path.write_text(json.dumps(future))
             self.assertNotEqual(self.run_guard(root).returncode, 0)
             fixture_path.unlink()
+            for name in BANNED_HANDLES:
+                doc = copy.deepcopy(original)
+                doc['properties']['data']['properties'][name] = {'type': 'string'}
+                target.write_text(json.dumps(doc))
+                result = self.run_guard(root)
+                self.assertNotEqual(result.returncode, 0, name)
+                env = dict(os.environ, BLOODBANK_SCHEMAS_DIR=str(root))
+                result = subprocess.run(['bash', str(ROOT / 'scripts/validate_schemas.sh')], env=env, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0, name)
+                self.assertIn('prohibited property declaration', result.stderr)
             # Traverse composition, arrays and referenced definitions.
             for variant in ('direct', 'definition', 'array', 'composed_kind', 'inherited_kind', 'unsupported_ref'):
                 doc = copy.deepcopy(original)
