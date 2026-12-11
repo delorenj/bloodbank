@@ -74,49 +74,157 @@ baseline requires all of the following, provisioned before use:
    replies. Reject requests with absent or unauthorized reply subjects without
    sending secret material anywhere.
 4. A durable command's `actor`, `requested_by`, host, subject, command ID and
-   handle are not authenticated by their presence. A conforming command
-   adapter verifies a cryptographic producer signature from a trusted,
-   independently provisioned identity key, or an existing trusted gateway's
-   equivalent authenticated provenance, **before** redemption. The verified
-   principal must equal the route-mapped caller. The proof must bind the exact
-   command ID, target consumer and instance, host, operation, handle and all
-   effect-bearing payload fields using a deterministic encoding. Compare these
-   values against the stored binding. Signature/provenance is not a secret and
-   is not inferred from a self-asserted envelope field. If the deployed command
-   path cannot provide and validate that proof, fail closed; do not claim
-   caller/host binding from NATS delivery or a random handle alone.
+   handle are not authenticated by their presence. Before journal claim or
+   redemption the adapter MUST validate the entire envelope with the exact
+   HMAC proof profile below. The verified key's provisioned principal MUST
+   equal the ingress route-mapped caller. An unverified field, shared key,
+   random handle or NATS delivery is not identity. If verification or binding
+   is unavailable, fail closed.
 
 The transport must enforce payload and request-rate limits and restrict ingress,
 commands, replies, process memory and diagnostics to the necessary principals.
 This contract requires those protections; it does not authorize changing live
 credentials or broker permissions in BB-84.
 
-## Interfaces and binding
+## Interoperable protocol profile `bb-ephemeral-1`
 
-These are required fields and semantics for implementation, not a claim that
-current tools accept them. A serializer and version negotiation must be agreed
-by BB-85/86 before interoperability; do not publish the illustrative names as
-registered event types.
+This profile is a release requirement for BB-85/86/87, not an existing API.
+The [non-production vectors](ephemeral-secret-ingress-vectors.json) contain
+fixture bytes and a publicly known test key, never usable credentials. The
+profile is stdlib-implementable and specifies one encoding, not negotiation.
 
-| Boundary | Required interface |
+### Encoding and value rules
+
+Every wire payload is one UTF-8 JSON object without BOM, at most 16384 bytes;
+reject malformed UTF-8, duplicate keys at any depth, trailing data, floats,
+exponents, non-finite numbers, negative zero, integers outside
+`[-9007199254740991,9007199254740991]`, unpaired surrogates and strings or
+keys containing non-ASCII code points. All objects are closed except an
+operation's explicitly registered `parameters` object and the existing
+registered CloudEvent envelope; these too have schema-closed fields. No
+unknown or missing fields are accepted in the structures specified here. JSON
+booleans and null are allowed only where the applicable schema permits them.
+A field described as `token` is 1–64 ASCII characters matching
+`[A-Za-z0-9_-]+`. Command IDs are lowercase canonical hyphenated UUIDs.
+Binary is unpadded canonical base64url (`A-Z a-z 0-9 _ -`), with no whitespace;
+decode then re-encode and compare, rejecting padding and noncanonical bits.
+
+For signatures and digests define `C(x)` as the UTF-8 bytes of the JSON value
+serialized without whitespace, recursively sorting object keys by ASCII byte
+order, using lowercase `true`, `false`, `null`, ordinary base-10 integer
+notation, and JSON strings with `"` and `\` escaped, control bytes escaped as
+`\b`, `\t`, `\n`, `\f`, `\r` where applicable or lowercase `\u00xx`
+otherwise, and DEL (`0x7f`) escaped as `\u007f`. All other permitted ASCII
+characters, including `/`, are literal.
+For Python this is `json.dumps(x, sort_keys=True, ensure_ascii=True,
+separators=(',', ':'), allow_nan=False).encode('ascii')` after the above
+validation. Wire JSON need not itself be canonical; all signed inputs are
+parsed strictly, validated and canonicalized before verification. Documented
+vectors pin bytes and HMAC calculations across implementations.
+
+### Submit and response
+
+The core NATS submit subject is given above. The request has exactly:
+
+| Field | Type and constraint |
 | --- | --- |
-| Producer → ingress | Private request with `secret` bytes, preallocated unique `command_id`, target consumer and instance, intended host and operation. The consumer derives caller from its protected route, authorizes all requested scope, and enforces bounded size and lifetime. A payload identity cannot override route identity. |
-| Ingress → producer | On success, a private response with `secret_handle`, target instance and expiry; it contains no secret. On failure a fixed safe code only. Submission creates one entry, and success is sent only after it is stored in live memory. |
-| Producer → command | Registered schema-defined command data contains `secret_handle` and `secret_ingress_instance`, never the secret. The command also carries a verified proof as described above; the schema must specify its location and the canonical signed fields. Existing command IDs, correlation, delivery and idempotency rules still apply. |
-| Executor → local store | Internal `redeem(handle, verified_principal, command_id, consumer, instance, host, operation)` after schema, proof, policy and staleness validation. Check the full stored tuple atomically with availability and expiry. Return secret bytes at most once to the authorized executor, or a safe code. |
+| `version` | literal `bb-ephemeral-1` |
+| `command_id` | canonical UUID, allocated before submit |
+| `consumer`, `instance`, `host` | tokens; consumer/instance must match the protected subject, host must equal a configured identity of the live consumer |
+| `scope` | the exact scope object below |
+| `secret_b64` | canonical base64url of 1–1024 secret bytes; never written to a file or durable message |
 
-The handle is an opaque fixed-length base64url encoding of at least 256 bits
-from a cryptographically secure random generator; it contains no secret,
-identity, timestamp or recoverable data. Its lookup record binds the route's
-authenticated caller, preallocated command ID, target consumer, live instance,
-host and operation. A handle is not standalone authority, but is still sensitive:
-never log it while usable, never print it in diagnostics or errors, and never
-copy it to events or replies. Only its intended command field may carry it in
-the durable stream. The command signer must bind every action parameter as
-above, not just a handle and an asserted host. If the executor cannot prove
-that the fetched command is for the issuing live instance, it must not redeem.
-Instances must not forward or share their stores; a command arriving at a
-different instance fails safely rather than searching other instances.
+The caller is obtained solely from the protected subject and mapped broker
+credential, not from a request field. Authorize the entire `(caller, consumer,
+instance, host, scope)` against trusted policy before accepting. A submitted
+scope contains exactly `operation` (token), `resource` and `parameters`.
+`resource` contains exactly `kind` (token) and `id` (1–128 printable ASCII
+characters, excluding space); `parameters` is a schema-closed object whose
+fields completely describe all effect-bearing arguments, with no secrets. A
+resource-free operation uses exactly `{"kind":"none","id":"none"}`, explicitly
+authorized for that operation. Its operation-specific schema defines permitted
+parameter names, types and bounds; fields that can change the action cannot
+appear elsewhere in command data. Canonical `C(scope)` must be at most 4096
+bytes. The store binds the exact canonical scope bytes and all the tuple fields;
+the executor compares them byte-for-byte before redemption. Scope must contain
+no secret, password, code or low-entropy secret digest.
+
+For MOBI-82 the scope operation is `wireless_pair`; resource kind is
+`android_adb_pairing_service`; resource ID is the exact case-sensitive ASCII
+mDNS pairing-service instance identifier, 1–128 characters as above, obtained
+from the hub's trusted discovery/selection for that particular device.
+Parameters are exactly `address` (ASCII DNS hostname or IP literal, 1–253
+characters) and `port` (integer 1–65535). No case-folding, whitespace trimming,
+DNS rewriting or other implicit normalization is allowed. The hub must authorize
+that exact discovered service and endpoint for the trusted host and selected
+device before accepting the secret, and re-check the same selection immediately
+before use. A caller's claim alone does not prove device identity; an mDNS
+service ID identifies a pairing target, not a cryptographically authenticated
+hardware serial. If trusted discovery/selection cannot establish the intended
+device and endpoint, refuse pairing. Every further effect-bearing pairing option
+requires an operation schema revision, and is included in `parameters`.
+
+A success response has exactly `version`, `status` = `ok`, `command_id`,
+`instance`, `secret_handle`, and `expires_at`. The handle is exactly 32 CSPRNG
+bytes encoded as 43 canonical base64url characters, and must be unique among
+live records (regenerate on collision). `expires_at` is a UTC RFC 3339 timestamp
+of the form `YYYY-MM-DDTHH:MM:SSZ`, rounded down to a whole second and no later
+than the estimated wall-clock deadline. It is informational only: the issuing
+instance's monotonic deadline is authoritative. Success is sent only after
+memory storage. An error response contains exactly `version`, `status` =
+`error`, `code`, `retryable` (JSON boolean), and `command_id` (canonical UUID
+when safely parsed, otherwise null). The fixed ingress code is
+`ingress_rejected`, `retryable: false`, for invalid or unauthorized requests;
+`ingress_unavailable`, `retryable: true`, for known temporary inability to
+store. Do not reflect inputs. For missing/unauthorized reply subjects, send
+nothing. A local timeout/no response is `submission_unknown`, not a received
+response and never evidence that storage failed. None of these responses contains
+secret bytes.
+
+### Durable command proof and redemption
+
+A future registered command's `data` is exactly an object containing
+`secret_ref` and `scope`; any effect-bearing parameters reside only in `scope`.
+`secret_ref` has exactly `version` = `bb-ephemeral-1`, `consumer`, `instance`,
+`host`, and `secret_handle`, with the same rules as submit/response. A future
+closed command schema must require these fields and the proof extension below;
+this document does not change the current schema or register a type.
+
+The top-level `ephemeralproof` object has exactly `version` = `bb-ephemeral-1`,
+`key_id` (token), and `mac` (43-character canonical base64url). A producer and
+the target verification authority are independently provisioned with a unique
+32-byte CSPRNG HMAC key per caller/key ID; keys are never shared between callers
+or used for journal fingerprints. Key IDs map through trusted configuration to
+one caller and its authorized scope; key rotation preserves validation through
+the redelivery horizon or fails closed. HMAC grants forgery capability to every
+key holder, including verifiers: protect keys accordingly. Key material is never
+part of the command, logs or this repository.
+
+To sign, remove only `ephemeralproof.mac` from the entire parsed envelope,
+leaving the proof object and its version/key ID in place. Compute
+`HMAC-SHA256(key, b"BB-EPHEMERAL-COMMAND-1\x00" + C(envelope_without_mac))`
+and encode its 32 bytes as canonical base64url in `mac`. Verify with a
+constant-time comparison after decoding; reject malformed encodings, unknown or
+revoked keys and invalid MAC before any journal claim or redemption. The full
+registered envelope, including all extensions, `time`, `type`, `subject`,
+`source`, `actor`, IDs, delivery, idempotency key, data, schema references and
+any future metadata, is covered. Validate schema, actual NATS subject equals
+signed `subject`, command `id` equals `command_id`, and staleness before action.
+Unknown envelope fields must be rejected by the future closed schema, never
+ignored. There is no unsigned extension and no alternate gateway proof in this
+profile. No secret or secret-derived low-entropy digest is signed.
+
+The executor resolves `key_id` to the trusted caller and performs internal
+`redeem(secret_handle, caller, command_id, consumer, instance, host, C(scope))`.
+These arguments must exactly equal the stored ingress tuple; route subject,
+instance, command target and host must agree with the local consumer and trusted
+configuration. Reject a mismatched resource, endpoint, operation, parameter or
+host before taking the secret. The verified command and request scope use the
+same canonical object; a proof of a changed scope does not amend the original
+submission. A handle is sensitive but not standalone authority: never print it
+in logs or diagnostics, copy it to durable events or replies, or store it
+outside its intended command field, private submit response and ephemeral memory.
+An instance cannot forward or share its store.
 
 The current [device enrollment schema](../../schemas/bloodbank/project/device.enroll.json)
 is closed and explicitly rejects pairing codes, pairing handles and secret
@@ -150,12 +258,53 @@ consumed are one atomic operation. Exactly one concurrent valid redemption can
 obtain the secret; losers get no secret. Invalid or unauthorized attempts do
 not consume a valid entry. The consumer must not hold a lock across external
 pairing or command execution. Before redemption, atomically claim the verified
-command ID in a durable, non-secret execution journal; persist an intent state
-that prevents a second executor from running after a crash. The journal must not
-store secret bytes or usable handles. A crash after this claim but before the
-terminal outcome is treated as uncertain unless reconciliation proves otherwise.
-Successful redemption means **at most one handoff**, not exactly-once delivery
-or exactly-once external effect.
+command ID in the durable non-secret execution journal specified below. A crash
+after claim but before terminal outcome is uncertain unless reconciliation proves
+otherwise. Successful redemption means **at most one handoff**, not exactly-once
+delivery or exactly-once external effect.
+
+### Cross-instance journal and conflicts
+
+All instances that can execute the same consumer's commands MUST share a single
+linearizable transactional uniqueness authority, including during rolling
+restarts. Its namespace is the stable consumer token, not the process instance.
+No shared authority means no execution. In one atomic transaction, claim both
+`(consumer, command_id)` and `(consumer, idempotency_key)`, storing immutable
+fingerprint, verified caller and intent state. A different command ID with an
+already claimed idempotency key, or either key associated with a different
+fingerprint, is `command_conflict`: terminal refusal, no redemption and no
+prior-result disclosure. Claim and conflict checks happen after proof, schema
+and policy validation but before any redemption or action.
+
+The fingerprint is HMAC-SHA256 using a separate 32-byte CSPRNG journal key
+shared only by that consumer's journal verifiers, not a caller signing key.
+Compute it on the same full canonical envelope used for command proof, including
+`ephemeralproof.version` and `key_id`, but excluding only `ephemeralproof.mac`:
+`HMAC-SHA256(journal_key, b"BB-EPHEMERAL-JOURNAL-1\x00" + C(envelope_without_mac))`.
+Store the 32-byte digest, never the envelope, proof, usable handle, secret, or a
+secret digest. This keyed one-way fingerprint detects replacement handles as
+well as all metadata and scope mutations without retaining a usable handle.
+Verifier-controlled key custody and a 256-bit random handle prevent practical
+handle recovery from the fingerprint; do not claim protection if the key leaks
+or low-entropy handles are accepted. Keep the same journal key available across
+all instances and throughout every retained record's lifetime. For rotation,
+retain each record's nonsecret key version and compare using that historical key;
+never re-key a digest without the original envelope. Missing key means fail closed.
+
+A duplicate must pass proof and match both uniqueness keys, caller and the
+fingerprint before returning any prior sanitized result. Identical in-flight or
+uncertain claims never execute again; a terminal claim returns only its stored
+safe outcome. Persist intent before redeeming; persist terminal outcome before
+ack/term. After crash an intent without terminal outcome is uncertain, even if
+no effect is known to have happened; reconcile external state without automatic
+re-execution. Retain both uniqueness claims, fingerprint, state and sanitized
+result for at least the maximum possible redelivery and replay horizon, starting
+at the last possible first delivery; for the current 7-day command stream,
+retain at least 14 days from first claim. If any spool, delayed publication,
+restoration, or replay permits later delivery, extend the retention accordingly
+or reject commands beyond a separately enforced signed-time acceptance horizon.
+Record the chosen bound and prove it at activation. Purging while a permitted
+redelivery remains possible is forbidden; journal unavailability fails closed.
 
 | Condition | Required safe behavior |
 | --- | --- |
@@ -165,7 +314,7 @@ or exactly-once external effect.
 | Ingress unavailable, no responders, rejection, or timeout | Do not issue a command with a missing/unconfirmed handle. Report a fixed safe `ingress_unavailable` or `submission_unknown`; no secret or usable handle in the error. A timeout may mean the submission was accepted but its response lost: do not automatically retransmit the secret. Abandon the uncertain entry to expiry; explicitly start a fresh submission with a new command ID if the user/workflow can supply a fresh secret. |
 | Command delivery delayed beyond expiry or instance restart | Return `secret_unavailable`, retryable only via fresh secret issuance and a new command. Record/publish a schema-valid terminal failure then ack or term according to the consumer's contract; no endless redelivery of the dead handle. |
 | Consumer crash, lost response, or failure after redemption | Handoff or external effect may have happened even if no success was observed. Do not replay or automatically resubmit the secret, reuse the handle, or blindly rerun the action. Mark `execution_uncertain` with a safe message; reconcile the real external state before an explicit new attempt. If success is provably recorded, return the recorded result without re-execution. |
-| Duplicate command delivery | Before redemption, use the command's verified ID and effect idempotency contract to prevent parallel executions. A duplicate of a terminally recorded result returns that safe result; an in-flight/uncertain prior attempt is not executed again. A duplicate after lost volatile state is not assumed safe: use a durable **non-secret** execution journal or equivalent reconciliation, never a stored secret or reusable handle. |
+| Duplicate command delivery | The shared journal compares caller, both keys and the keyed full-envelope fingerprint before disclosing a stored result. Mismatches return `command_conflict`; matching terminal claims return their safe result, while in-flight/uncertain claims never rerun. |
 
 `execution_uncertain` is not an assertion that the external action failed; it
 must not be advertised as safe for automatic retry. Implementations map these
@@ -209,13 +358,19 @@ streams, events, logs, metrics labels, traces, error reports or diagnostics.
 ## Delivery and verification obligations
 
 * **BB-85 — ingress and live consumer:** implement the core request/reply and
-  in-process store, authenticated route mapping and signed/trusted command
-  binding, expiry, restart invalidation and atomic single redemption. Prove the
-  actual live consumer execution path in isolated tests, including unauthorized
-  callers, forged identities, wrong scope/instance, concurrent claims, expiry,
-  restart, ingress timeout, crash before/after redemption and uncertain external
-  effect. Capture logs/traces/errors and prove neither secret nor usable handle
-  appears. No mocked store alone establishes live-path acceptance.
+  in-process store, authenticated route mapping, HMAC command proof and shared
+  journal, expiry, restart invalidation and atomic single redemption. Cross-test
+  the exact vectors with the BB-86 producer. Exercise wrong-device and changed
+  endpoint/effect scope even when re-signed; alter time, type, subject, source,
+  actor, IDs, delivery and idempotency without re-signing and require rejection.
+  Prove cross-instance simultaneous claims, same-ID different handle/scope, and
+  same-idempotency different ID refuse safely; prove identical replay returns
+  only its own stored outcome and retained records survive the delivery horizon.
+  Prove the actual live consumer execution path in isolated tests, including
+  unauthorized callers, forged identities, wrong scope/instance, concurrent
+  claims, expiry, restart, ingress timeout, crash before/after redemption and
+  uncertain external effect. Capture logs/traces/errors and prove neither secret
+  nor usable handle appears. A mocked store alone is not live-path acceptance.
 * **BB-86 — producer:** deliver protected stdin/TTY acquisition and ingress
   submission, safe command assembly/signing and failure handling. Test echo,
   argv/environment/process inspection, output/error redaction, timeout and
@@ -231,28 +386,28 @@ streams, events, logs, metrics labels, traces, error reports or diagnostics.
   smuggled into otherwise permitted free text: enforce closed fields, input
   discipline and redaction in producers/consumers too.
 * **MOBI-82 — application:** prove the real pairing adapter uses the above
-  consumer seam and device/host binding; verify successful pairing, invalid or
-  expired code, expiry/restart, duplicate delivery, failure after redemption,
-  and device-state reconciliation after an uncertain effect. Then separately
-  enroll the now-authorized device using its existing contract.
+  consumer seam and trusted device/host selection; reject a different discovered
+  device, address, port or any other effect mutation even if re-signed. Verify
+  successful pairing, invalid or expired code, expiry/restart, duplicate delivery,
+  failure after redemption, and device-state reconciliation after an uncertain
+  effect. Then separately enroll the now-authorized device using its existing
+  contract.
 
-## Decisions required before implementation/activation
+## Activation decisions and release gates
 
-The baseline security properties above are mandatory; the following choices are
-not settled by this document and require joint implementation/security review:
+The wire profile, proof, scope binding and journal rules above are release
+requirements, not deferred format choices. Before enabling them:
 
-* Allocate canonical consumer/instance/caller tokens and private inbox layout;
-  prove actual NATS account isolation, reply ACLs and non-overlap at deployment.
-* Select the existing trusted gateway provenance mechanism or signing format,
-  key provisioning/rotation, deterministic signed encoding and schema location;
-  prove verified identity survives durable delivery without trusting envelope
-  assertions. Until then, command redemption is blocked.
-* Choose exact request/response encoding, payload limits, timeout and disposal
-  scheduling; agree instance selection and safe behavior during restarts and
-  rolling updates. The five-minute maximum is not the command staleness bound.
-* Specify each command's execution journal, terminal reply mapping, idempotency
-  and external-state reconciliation, including a crash after effect but before
-  receipt. Determine how a caller safely obtains a genuinely fresh secret.
+* Allocate consumer/instance/caller tokens and private inbox layout; prove actual
+  NATS account isolation, reply ACLs and stream non-overlap at deployment.
+* Provision and rotate the specified caller and journal keys; verify their
+  principal mappings, effective access and retention against the redelivery bound.
+* Choose stricter operational timeout/rate limits and disposal scheduling; agree
+  instance selection and safe rolling updates. Five minutes is a handle maximum,
+  not the command staleness bound.
+* Implement the mandated shared journal and each command's terminal reply mapping
+  and external-state reconciliation; establish the effective retention horizon
+  and how callers obtain a genuinely fresh secret.
 * Review the new pairing command's schema/name and deployment sequence without
   weakening the existing enrollment schema; independently verify all four
   work items. This specification is not evidence of their live acceptance.
