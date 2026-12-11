@@ -132,19 +132,18 @@ async function states(board) {
 function keyOf(issue, boardKey) {
   return issue?.identifier || (issue?.sequence_id ? `${boardKey}-${issue.sequence_id}` : '');
 }
-async function matchTicket(board, marker, referencedKey) {
+async function matchTicket(board, marker, referencedKey, previousKey) {
   const all = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/`);
   const boardStates = await states(board.board_id);
-  const done = new Set(boardStates.filter((s) => ['completed', 'cancelled'].includes(s.group)).map((s) => s.id));
-  const active = all.filter((issue) => !done.has(issue.state));
-  const byMarker = active.filter((issue) => String(issue.description_html || '').includes(marker));
-  if (byMarker.length > 1) throw new Error(`Multiple active Plane issues have marker ${marker}`);
-  if (byMarker.length) return byMarker[0];
-  if (referencedKey.startsWith(`${board.key}-`)) {
-    const sequence = Number(referencedKey.slice(board.key.length + 1));
-    return active.find((issue) => issue.sequence_id === sequence) || null;
+  const matches = all.filter((issue) => String(issue.description_html || '').includes(marker) ||
+    [referencedKey, previousKey].filter(Boolean).includes(keyOf(issue, board.key)));
+  const candidates = [];
+  for (const issue of matches) {
+    const comments = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/${issue.id}/comments/`);
+    candidates.push({ issue, comments, key: keyOf(issue, board.key),
+      state: boardStates.find((s) => s.id === issue.state) });
   }
-  return null;
+  return candidates;
 }
 async function commentOnce(board, issue, occurrenceId, html) {
   const url = `https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/${issue.id}/comments/`;
@@ -156,30 +155,25 @@ async function commentOnce(board, issue, occurrenceId, html) {
 }
 const known = await rows('findings');
 const knownByFingerprint = new Map(known.map((row) => [row.fingerprint, row]));
-const categoryAnchors = new Map();
-for (const prior of known) {
-  const category = semanticCategory(prior);
-  if (!category) continue;
-  const current = categoryAnchors.get(category);
-  const score = (row) => Number(Boolean(row.active && row.ticket_id)) * 2 +
-    Number(Boolean(row.ticket_id));
-  if (!current || score(prior) > score(current) ||
-      (score(prior) === score(current) &&
-        String(prior.first_seen || prior.last_seen).localeCompare(String(current.first_seen || current.last_seen)) < 0)) {
-    categoryAnchors.set(category, prior);
-  }
-}
 const groups = new Map();
 for (const finding of normalized) {
-  const category = semanticCategory(finding);
-  let id = category ? categoryAnchors.get(category)?.fingerprint || category : semanticFingerprint(finding);
+  let id = [canonicalProject(finding.project_id), canonicalArea(finding.area),
+    slug(finding.failure_mode || finding.summary)].join(':');
+  if (id.length > 220) id = `${id.slice(0, 195)}:${digest(id)}`;
   if (finding.existing_fingerprint) {
     const reference = knownByFingerprint.get(finding.existing_fingerprint);
     if (!validRecurrenceReference(finding, reference)) {
       errors.push(`Unverified recurrence reference ${finding.existing_fingerprint} for ${finding.summary}`);
-      // Preserve the unresolved error without filing a second issue for this finding.
       continue;
-    } else if (!category) id = reference.fingerprint;
+    }
+    id = reference.fingerprint;
+  } else {
+    const matches = known.filter((prior) => validRecurrenceReference(finding, prior));
+    if (matches.length > 1) {
+      errors.push(`Ambiguous recurrence for ${finding.summary}; owning PM review required`);
+      continue;
+    }
+    if (matches.length === 1) id = matches[0].fingerprint;
   }
   const previous = groups.get(id);
   if (previous) {
@@ -203,7 +197,18 @@ for (const finding of groups.values()) {
     if (finding.status === 'triage') {
       // No Plane request is justified until an extractor confirms an issue.
     } else if (!reportRow.backfill) {
-      const issue = await matchTicket(board, marker, finding.existing_ticket_key);
+      const candidates = await matchTicket(board, marker, finding.existing_ticket_key, ticketKey);
+      if ((finding.existing_ticket_key || ticketKey) && !candidates.length) throw new Error('Referenced ticket not found; owning PM review required');
+      const decision = reconciliationDecision(finding, candidates, date);
+      if (decision.action === 'unresolved') throw new Error(`${decision.reason}; owning PM review required`);
+      if (decision.action === 'hold' || decision.action === 'stale') {
+        const refs = decision.original_tickets?.length ? decision.original_tickets.join(', ') : 'original identity unresolved';
+        handled.push({ ...finding, ticket_key: decision.key, ticket_id: decision.issue.id,
+          disposition: decision.action, disposition_evidence: decision.evidence || '',
+          original_tickets: decision.original_tickets || null, disposition_refs: refs });
+        continue;
+      }
+      const issue = decision.issue || null;
       const ticketUrl = `https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/`;
       if (finding.status === 'open') {
         let target = issue;
@@ -216,8 +221,11 @@ for (const finding of groups.values()) {
           const description = `<p>${escapeHtml(finding.summary)}</p><p>First observed ${date} in the Dev Journal.</p>` +
             `<ul>${finding.evidence.map((e) => `<li>${escapeHtml(e)}</li>`).join('')}</ul>` +
             `<p>${escapeHtml(marker)}</p>${linked}`;
+          const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
+          const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
+          if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
           target = await plane('POST', ticketUrl, { name: finding.summary, state: backlog.id,
-            priority: finding.severity === 'critical' ? 'urgent' : finding.severity,
+            labels: [agentLabels[0].id], priority: finding.severity === 'critical' ? 'urgent' : finding.severity,
             description_html: description });
         }
         ticketId = target.id;
@@ -243,6 +251,10 @@ for (const finding of groups.values()) {
   } catch (error) {
     issueError = `Plane ${finding.fingerprint}: ${String(error.message || error).slice(0, 260)}`;
     errors.push(issueError);
+  }
+  if (issueError) {
+    handled.push({ ...finding, ticket_key: ticketKey, ticket_id: ticketId, error: issueError });
+    continue;
   }
   const observedAt = isoNow();
   if (!await one('occurrences', 'occurrence_id', occurrenceId)) {

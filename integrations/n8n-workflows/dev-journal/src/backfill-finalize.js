@@ -52,12 +52,19 @@ for (const finding of unresolved) {
   const boardId = linked ? source.board_id : infra.board_id;
   const boardKey = linked ? source.identifier : infra.identifier || 'INFR';
   const info = await boardInfo(boardId);
-  const inactive = new Set(info.states.filter((s) => ['completed', 'cancelled'].includes(s.group)).map((s) => s.id));
   const marker = `[dev-journal:${finding.fingerprint}]`;
-  const matches = info.issues.filter((issue) => !inactive.has(issue.state) &&
-    String(issue.description_html || '').includes(marker));
-  if (matches.length > 1) throw new Error(`Ambiguous active ticket for ${finding.fingerprint}`);
-  let issue = matches[0];
+  const matches = info.issues.filter((issue) => String(issue.description_html || '').includes(marker) ||
+    (finding.ticket_key && (issue.identifier || `${boardKey}-${issue.sequence_id}`) === finding.ticket_key));
+  const candidates = [];
+  for (const issue of matches) {
+    const comments = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/issues/${issue.id}/comments/`);
+    candidates.push({ issue, comments, key: issue.identifier || `${boardKey}-${issue.sequence_id}`,
+      state: info.states.find((state) => state.id === issue.state) });
+  }
+  const decision = reconciliationDecision(finding, candidates, finding.last_seen);
+  if (decision.action === 'unresolved' || decision.action === 'hold') continue;
+  if (decision.action === 'stale') continue;
+  let issue = decision.issue;
   if (!issue) {
     const backlog = info.states.find((state) => state.name === 'Backlog') ||
       info.states.find((state) => state.group === 'backlog');
@@ -68,8 +75,11 @@ for (const finding of unresolved) {
       `<p>Unresolved in the verified Dev Journal archive. First seen ${finding.first_seen}; last seen ${finding.last_seen}. Source project: ${escapeHtml(finding.project_id)}.</p>` +
       `<ul>${evidence.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` +
       `<p>${escapeHtml(marker)}</p>`;
+    const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
+    const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
+    if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
     issue = await plane('POST', `https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/issues/`, {
-      name: finding.summary, state: backlog.id,
+      name: finding.summary, state: backlog.id, labels: [agentLabels[0].id],
       priority: finding.severity === 'critical' ? 'urgent' : finding.severity,
       description_html: description,
     });

@@ -136,7 +136,7 @@ test('semantic recurrence uses one existing issue across report wording and proj
     status: 'open', ticket_id: 'issue-5', ticket_key: 'INFR-5', active: true,
     first_seen: '2026-09-23', last_seen: '2026-09-23' });
   for (const [date, project, area, failure, summary, reference] of [
-    ['2026-08-18', 'infra', 'report-delivery', 'Missing and invalid daily reports with false success claims',
+    ['2026-08-18', 'infra', 'report-delivery', 'Missing published daily reports',
       'Report delivery degraded with five days missing and one invalid', anchor],
     ['2026-08-19', 'delonet-daily-report', 'report delivery', 'Archive has no valid published report',
       'Nightly report delivery has missing and invalid days', ''],
@@ -190,6 +190,7 @@ test('backfill finalizer links every historical occurrence to its one Plane tick
     if (request.url.endsWith('/states/')) return { results: [
       { id: 'backlog', name: 'Backlog', group: 'backlog' },
     ] };
+    if (request.url.endsWith('/labels/')) return { results: [{ id: 'agent-label', name: 'agent-filed' }] };
     if (request.url.endsWith('/issues/') && request.method === 'GET') return { results: [] };
     if (request.url.endsWith('/issues/') && request.method === 'POST') {
       ticketCreates++;
@@ -204,6 +205,32 @@ test('backfill finalizer links every historical occurrence to its one Plane tick
     ['INFR-7', 'INFR-7', '']);
   assert.equal((await execute('backfill-finalize', env, [{}]))[0].json.created, 0);
   assert.equal(ticketCreates, 1);
+});
+
+test('same report category does not validate a mail transport as archive claim recurrence', () => {
+  const { validRecurrenceReference } = new Function(`${read('src/common.js')}\nreturn { validRecurrenceReference };`)();
+  const archive = { project_id: 'infra', area: 'report-delivery',
+    failure_mode: 'Completion events claim delivery without a valid archived report' };
+  const transport = { project_id: 'infra', area: 'report-delivery',
+    failure_mode: 'Missing published report because mail transport failed' };
+  assert.equal(validRecurrenceReference(archive, transport), false);
+});
+
+test('reconciliation retains cancellation evidence and does not infer missing originals', () => {
+  const { reconciliationDecision } = new Function(`${read('src/common.js')}\nreturn { reconciliationDecision };`)();
+  for (const [key, originals] of [['POOL-343', ['POOL-334']], ['POOL-344', ['POOL-329', 'POOL-330']],
+    ['POOL-345', []], ['POOL-346', []]]) {
+    const ref = originals.join(' ');
+    const candidate = { key, state: { group: 'cancelled' }, issue: { description_html: '' },
+      comments: [{ id: `comment-${key}`, created_at: '2026-12-06T12:00:00Z',
+        comment_html: `Cancelled stale duplicate intake. ${ref} https://example.test/evidence` }] };
+    const decision = reconciliationDecision({ status: 'open' }, [candidate], '2026-12-05');
+    assert.equal(decision.action, 'stale');
+    assert.deepEqual(decision.original_tickets, originals);
+    assert.match(decision.evidence, /https:\/\/example.test\/evidence/);
+    assert.equal(reconciliationDecision({ status: 'open' }, [{ ...candidate,
+      issue: { description_html: 'human-held; do not comment' } }], '2026-12-05').action, 'hold');
+  }
 });
 
 test('recurrence references require a known, related fingerprint', () => {
@@ -301,6 +328,7 @@ test('unmatched source routes to Infra and a replay does not create a second tic
       { id: 'backlog', name: 'Backlog', group: 'backlog' },
       { id: 'done', name: 'Done', group: 'completed' },
     ] };
+    if (url.endsWith('/labels/')) return { results: [{ id: 'agent-label', name: 'agent-filed' }] };
     if (url.endsWith('/issues/') && method === 'GET') return { results: issues };
     if (url.endsWith('/issues/') && method === 'POST') {
       const created = { id: 'issue-1', sequence_id: 42, state: 'backlog',

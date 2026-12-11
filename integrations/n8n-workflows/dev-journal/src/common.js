@@ -61,16 +61,49 @@ function issueTokens(issue) {
     'issue', 'daily', 'cron', 'jobs', 'status', 'error', 'missing', 'invalid']);
   return new Set(words.filter((word) => word.length >= 4 && !ignored.has(word) && !/^\d+$/.test(word)));
 }
+function referenceFacets(issue) {
+  const text = `${issue.failure_mode || ''} ${issue.summary || ''} ${(issue.evidence || []).join?.(' ') || ''}`.toLowerCase();
+  return {
+    completion: /\b(?:completion|completed|success|successful)\b/.test(text),
+    archive: /\b(?:archive|archived|validity)\b/.test(text),
+    transport: /\b(?:transport|smtp|resend|recipient|inbox)\b/.test(text),
+  };
+}
 function validRecurrenceReference(issue, known) {
   if (!known) return false;
   const category = semanticCategory(issue), prior = semanticCategory(known);
-  if (category || prior) return Boolean(category && category === prior);
+  if ((category || prior) && (!category || category !== prior)) return false;
+  const a = referenceFacets(issue), b = referenceFacets(known);
+  if ((a.transport || b.transport) && a.transport !== b.transport) return false;
+  if ((a.completion || b.completion) && a.completion !== b.completion) return false;
   const tokens = issueTokens(issue), earlier = issueTokens(known);
   const shared = [...tokens].filter((token) => earlier.has(token)).length;
   const sameProject = canonicalProject(issue.project_id) === canonicalProject(known.project_id);
   const sameArea = canonicalArea(issue.area) === canonicalArea(known.area);
+  if (category && category === prior) return sameProject && sameArea && shared >= 1;
   return (sameProject && sameArea && shared >= 1) ||
     ((sameProject || sameArea) && shared >= 2) || shared >= 3;
+}
+function reconciliationDecision(finding, candidates, reportDate) {
+  if (candidates.length > 1) return { action: 'unresolved', reason: 'ambiguous ticket identity' };
+  if (!candidates.length) return { action: 'create' };
+  const { issue, state, comments, key } = candidates[0];
+  const text = [issue.description_html || '', ...comments.map((c) => c.comment_html || '')].join(' ');
+  if (/\b(?:human[ -]held|do not (?:modify|change|close|comment)|on hold|owner hold|hold for (?:human|owner))\b/i.test(text)) {
+    return { action: 'hold', issue, key, reason: 'held for owner' };
+  }
+  const disposition = comments.filter((c) => /\b(?:stale|superseded|duplicate intake)\b/i.test(c.comment_html || '') &&
+    /\b(?:cancel(?:led|ed)?|superseded|duplicate)\b/i.test(c.comment_html || '') &&
+    String(c.created_at || '').slice(0, 10) > reportDate);
+  if (disposition.length > 1) return { action: 'unresolved', issue, key, reason: 'conflicting or ambiguous dispositions' };
+  if (disposition.length === 1 && ['completed', 'cancelled'].includes(state?.group)) return { action: 'stale', issue, key,
+    evidence: disposition[0].comment_html, evidence_id: disposition[0].id || '',
+    original_tickets: [...new Set(String(disposition[0].comment_html).match(/\b[A-Z][A-Z0-9]+-\d+\b/g) || [])].filter((value) => value !== key) };
+  if (['completed', 'cancelled'].includes(state?.group)) {
+    return { action: 'unresolved', issue, key, reason: 'terminal ticket without later disposition' };
+  }
+  if (finding.status === 'resolved') return { action: 'unresolved', issue, key, reason: 'owner completion contract requires review' };
+  return { action: 'attach', issue, key };
 }
 function nyDate(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York',
