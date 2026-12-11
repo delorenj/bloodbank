@@ -90,14 +90,14 @@ function validRecurrenceReference(issue, known) {
 // A new observation must carry source-owned identity and time, never report time or model timing.
 function sourceObservation(candidate) {
   const text = String(candidate?.text || '').trim();
-  const id = text.match(/\b(?:observation_id|event_id)\s*[:=]\s*([A-Za-z0-9._:-]+)/i)?.[1];
-  const timestamp = text.match(/\b(?:observed_at|observed at)\s*[:=]\s*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))/i)?.[1];
-  const evidence = text.replace(/\b(?:observation_id|event_id)\s*[:=]\s*[A-Za-z0-9._:-]+/ig, '')
-    .replace(/\b(?:observed_at|observed at)\s*[:=]\s*\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/ig, '').trim();
-  return id && timestamp && evidence && Number.isFinite(Date.parse(timestamp)) ? { id, timestamp, text } : null;
+  const id = String(candidate?.source_id || '').trim();
+  const timestamp = String(candidate?.observed_at || '').trim();
+  if (!id || !text || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(timestamp) ||
+      !Number.isFinite(Date.parse(timestamp))) return null;
+  return { id, timestamp: new Date(timestamp).toISOString(), text };
 }
 function laterEpisode(finding, candidate, observations, priorObservations) {
-  // Episode production is held until replay identity and source provenance are independently verified.
+  // Fail closed until per-occurrence backfill replay can be proved.
   return null;
 }
 function validatedOriginals(finding, decision, known, issues, boardKey, boardId) {

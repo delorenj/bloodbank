@@ -419,7 +419,7 @@ test('backfill pending without an occurrence falls back to the report errors', a
   assert.match(report.errors, /stored ticket identity not found/);
 });
 
-test('later episode creation remains fail-closed pending provenance and replay proof', async () => {
+test('later episode remains pending until per-occurrence replay is safe', async () => {
   for (const backfill of [false, true]) for (const scenario of ['later', 'before', 'missing', 'held', 'ambiguous']) {
     const env = store(['reports', 'findings', 'occurrences']);
     const date = '2026-12-05', fp = 'infra:storage:checksum-verification-failure';
@@ -430,8 +430,8 @@ test('later episode creation remains fail-closed pending provenance and replay p
       summary: 'checksum verification failure', status: 'open', severity: 'high', board_id: 'infra-board',
       ticket_id: 'old', ticket_key: 'INFR-1', first_seen: date, last_seen: date, last_occurrence_id: 'current' };
     env.data.get('dev_journal_findings').push(old);
-    const text = scenario === 'missing' ? 'checksum failed' : `checksum failed observation_id=event-2 observed_at=${scenario === 'before' ? '2026-12-05' : '2026-12-07'}T10:00:00Z`;
-    const observations = [{ id: 'selected-1', text }];
+    const observations = [{ id: 'selected-1', text: 'checksum failed', source_id: 'collector-event-2',
+      observed_at: scenario === 'missing' ? null : `${scenario === 'before' ? '2026-12-05' : '2026-12-07'}T10:00:00Z` }];
     env.data.get('dev_journal_occurrences').push({ occurrence_id: 'current', fingerprint: fp, report_date: date,
       evidence: JSON.stringify(backfill ? ['checksum failed', `[reconciliation-source] ${JSON.stringify({ source_observations: observations })}`] : ['historical observation']) });
     const issues = [{ id: 'old', identifier: 'INFR-1', state: 'done', completed_at: '2026-12-06T00:00:00Z',
@@ -459,6 +459,18 @@ test('later episode creation remains fail-closed pending provenance and replay p
     for (let i = 0; i < 2; i++) {
       if (backfill) await execute('backfill-finalize', env, [{}]);
       else await execute('process-report', env, [input], { selected: { report_key: report.report_key, source_candidates: observations } });
+    }
+    if (scenario === 'later') {
+      const laterReport = { ...report, report_key: '2026-12-08:g', report_date: '2026-12-08',
+        status: backfill ? 'complete' : 'processing', errors: '[]' };
+      env.data.get('dev_journal_reports').push(laterReport);
+      if (backfill) {
+        env.data.get('dev_journal_occurrences').push({ occurrence_id: 'cross-report', fingerprint: fp,
+          report_date: laterReport.report_date, evidence: JSON.stringify(['checksum failed',
+            `[reconciliation-source] ${JSON.stringify({ source_observations: observations })}`]) });
+        await execute('backfill-finalize', env, [{}]);
+      } else await execute('process-report', env, [input], { selected: { report_key: laterReport.report_key,
+        source_candidates: observations } });
     }
     assert.equal(creates, 0, `${backfill} ${scenario}`);
   }
@@ -535,6 +547,23 @@ test('INFR archive validity reference reconciles existing ticket in both writer 
     }
     assert.deepEqual(writes, []);
   }
+});
+
+test('original references require unique stored fingerprint, board, ticket key and issue id', () => {
+  const { validatedOriginals } = new Function(`${read('src/common.js')}\nreturn { validatedOriginals };`)();
+  const finding = { project_id: 'gib', area: 'session', failure_mode: 'account selection rollout hold',
+    summary: 'account selection rollout hold' };
+  const base = { ...finding, fingerprint: 'gib:session:account-selection-rollout', board_id: 'pool-board' };
+  const known = [{ ...base, ticket_key: 'POOL-334', ticket_id: 'id334' },
+    { ...base, fingerprint: 'gib:session:account-selection-rollout-2', ticket_key: 'POOL-329', ticket_id: 'id329' },
+    { ...base, fingerprint: 'gib:session:account-selection-rollout-3', ticket_key: 'POOL-330', ticket_id: 'id330' }];
+  const issues = [{ id: 'id334', identifier: 'POOL-334' }, { id: 'id329', identifier: 'POOL-329' },
+    { id: 'id330', identifier: 'POOL-330' }];
+  assert.deepEqual(validatedOriginals(finding, { claimed_original_tickets: ['POOL-334'] }, known, issues, 'POOL', 'pool-board'), ['POOL-334']);
+  assert.deepEqual(validatedOriginals(finding, { claimed_original_tickets: ['POOL-329', 'POOL-330'] }, known, issues, 'POOL', 'pool-board'), ['POOL-329', 'POOL-330']);
+  assert.equal(validatedOriginals(finding, { claimed_original_tickets: ['POOL-334'] }, known, [], 'POOL', 'pool-board'), null);
+  assert.equal(validatedOriginals(finding, { claimed_original_tickets: ['POOL-334'] }, [...known, known[0]], issues, 'POOL', 'pool-board'), null);
+  assert.equal(validatedOriginals(finding, { claimed_original_tickets: null }, known, issues, 'POOL', 'pool-board'), null);
 });
 
 test('recurrence references require a known, related fingerprint', () => {

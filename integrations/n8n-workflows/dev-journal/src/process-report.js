@@ -71,8 +71,8 @@ for (const raw of extracted.findings) {
     evidence,
     source_ids: ids,
     source_observations: ids.map((id) => sourceCandidates.find((candidate) => candidate.id === id))
-      .filter(Boolean).map((candidate) => ({ id: candidate.id, timestamp: candidate.timestamp || null,
-        text: candidate.text || '' })),
+      .filter(Boolean).map((candidate) => ({ id: candidate.id, source_id: candidate.source_id || null,
+        observed_at: candidate.observed_at || null, text: candidate.text || '' })),
     existing_fingerprint: String(raw.existing_fingerprint || '').trim().slice(0, 220),
     existing_ticket_key: String(raw.existing_ticket_key || '').trim().slice(0, 40),
     resolution_evidence: String(raw.resolution_evidence || '').trim().slice(0, 400),
@@ -231,6 +231,10 @@ for (const finding of groups.values()) {
           occurrenceId = `${date}:${finding.fingerprint}`;
           finding.earlier_key = episode.earlier_key;
           const episodeCandidates = await matchTicket(board, `[dev-journal:${episode.fingerprint}]`, '', '');
+          const storedEpisode = knownByFingerprint.get(episode.fingerprint);
+          if (storedEpisode && !episodeCandidates.some((candidate) => candidate.issue.id === storedEpisode.ticket_id && candidate.key === storedEpisode.ticket_key)) {
+            throw new Error('Stored episode ticket identity not found; owner review required');
+          }
           decision = reconciliationDecision(finding, episodeCandidates, boardLabels);
           ticketId = ''; ticketKey = ''; active = false;
         }
@@ -299,6 +303,7 @@ for (const finding of groups.values()) {
     });
   }
   if ((!previous || date >= previous.last_seen) &&
+      !(reportRow.backfill && previous?.ticket_id && previous?.ticket_key) &&
       !(finding.status === 'triage' && previous && previous.status !== 'triage')) {
     await upsert('findings', 'fingerprint', finding.fingerprint, {
       fingerprint: finding.fingerprint, project_id: finding.project_id, board_id: board.board_id,

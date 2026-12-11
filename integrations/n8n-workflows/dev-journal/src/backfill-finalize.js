@@ -71,7 +71,11 @@ async function savePending(finding, record) {
 }
 for (const finding of unresolved) {
  try {
-  const metadataOccurrence = await one('occurrences', 'occurrence_id', finding.last_occurrence_id);
+  const groupOccurrences = occurrencesByFingerprint.get(finding.fingerprint) || [];
+  const backfillOccurrences = groupOccurrences.filter((occurrence) => reports.some((report) =>
+    report.backfill === true && report.report_date === occurrence.report_date));
+  const metadataOccurrence = backfillOccurrences.sort((a, b) => String(b.report_date).localeCompare(String(a.report_date)))[0] ||
+    await one('occurrences', 'occurrence_id', finding.last_occurrence_id);
   const metadataLines = metadataOccurrence ? JSON.parse(metadataOccurrence.evidence || '[]') : [];
   const metadataLine = Array.isArray(metadataLines) ? metadataLines.find((v) =>
     typeof v === 'string' && v.startsWith('[reconciliation-source] ')) : null;
@@ -118,7 +122,7 @@ for (const finding of unresolved) {
       candidates[0].issue.id === finding.ticket_id && candidates[0].key === finding.ticket_key) {
     const priorObservations = [];
     for (const old of occurrencesByFingerprint.get(finding.fingerprint) || []) {
-      if (old.occurrence_id === finding.last_occurrence_id) continue;
+      if (old.occurrence_id === metadataOccurrence?.occurrence_id) continue;
       const lines = JSON.parse(old.evidence || '[]');
       for (const line of lines) if (typeof line === 'string' && line.startsWith('[reconciliation-source] ')) {
         const meta = JSON.parse(line.slice('[reconciliation-source] '.length));
@@ -133,6 +137,10 @@ for (const finding of unresolved) {
         const comments = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/issues/${item.id}/comments/`);
         episodeCandidates.push({ issue: item, comments, key: item.identifier || `${boardKey}-${item.sequence_id}`,
           match: 'marker', state: info.states.find((state) => state.id === item.state) });
+      }
+      const storedEpisode = await one('findings', 'fingerprint', episode.fingerprint);
+      if (storedEpisode && !episodeCandidates.some((item) => item.issue.id === storedEpisode.ticket_id && item.key === storedEpisode.ticket_key)) {
+        throw new Error('Stored episode ticket identity not found; owner review required');
       }
       decision = reconciliationDecision(finding, episodeCandidates, boardLabels);
     }
