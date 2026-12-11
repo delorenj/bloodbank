@@ -141,6 +141,7 @@ async function matchTicket(board, marker, referencedKey, previousKey) {
   for (const issue of matches) {
     const comments = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/${issue.id}/comments/`);
     candidates.push({ issue, comments, key: keyOf(issue, board.key),
+      match: String(issue.description_html || '').includes(marker) ? 'marker' : 'validated-reference',
       state: boardStates.find((s) => s.id === issue.state) });
   }
   return candidates;
@@ -185,6 +186,11 @@ for (const finding of normalized) {
 
 for (const finding of groups.values()) {
   const previous = knownByFingerprint.get(finding.fingerprint) || null;
+  if (previous && !await one('occurrences', 'occurrence_id', `${date}:${finding.fingerprint}`) &&
+      !validRecurrenceReference(finding, previous)) {
+    errors.push(`Fingerprint collision for ${finding.summary}; owning PM review required`);
+    continue;
+  }
   const occurrenceId = `${date}:${finding.fingerprint}`;
   const board = previous?.board_id ? { board_id: previous.board_id,
     key: previous.ticket_key?.split('-')[0] || route(finding.project_id).key } : route(finding.project_id);
@@ -197,10 +203,20 @@ for (const finding of groups.values()) {
     if (finding.status === 'triage') {
       // No Plane request is justified until an extractor confirms an issue.
     } else if (!reportRow.backfill) {
-      const candidates = await matchTicket(board, marker, finding.existing_ticket_key, ticketKey);
+      const safeReference = finding.existing_ticket_key && finding.existing_ticket_key === previous?.ticket_key
+        ? finding.existing_ticket_key : '';
+      if (finding.existing_ticket_key && !safeReference) throw new Error('Unverified ticket reference; owning PM review required');
+      const candidates = await matchTicket(board, marker, safeReference, ticketKey);
       if ((finding.existing_ticket_key || ticketKey) && !candidates.length) throw new Error('Referenced ticket not found; owning PM review required');
-      const decision = reconciliationDecision(finding, candidates, date);
-      if (decision.action === 'unresolved') throw new Error(`${decision.reason}; owning PM review required`);
+      const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
+      const decision = reconciliationDecision(finding, candidates, boardLabels);
+      if (decision.action === 'unresolved') {
+        const audit = JSON.stringify({ reason: decision.reason, ticket_key: decision.key || null,
+          ticket_url: decision.ticket_url || null, evidence: decision.evidence || [], original_tickets: null });
+        errors.push(`Plane ${finding.fingerprint}: reconciliation pending ${audit}`);
+        handled.push({ ...finding, ticket_key: decision.key || '', error: `reconciliation pending ${audit}` });
+        continue;
+      }
       if (decision.action === 'hold' || decision.action === 'stale') {
         const refs = decision.original_tickets?.length ? decision.original_tickets.join(', ') : 'original identity unresolved';
         handled.push({ ...finding, ticket_key: decision.key, ticket_id: decision.issue.id,

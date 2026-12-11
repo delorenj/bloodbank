@@ -131,15 +131,15 @@ test('semantic recurrence uses one existing issue across report wording and proj
   const env = store(['reports', 'findings', 'occurrences', 'rollups']);
   const anchor = 'infra:report-delivery:missing-valid-published-report-for-one-due-day';
   env.data.get('dev_journal_findings').push({ fingerprint: anchor, project_id: 'infra',
-    area: 'report delivery', failure_mode: 'Missing valid published report for one due day',
-    summary: 'Report delivery is degraded because a due day has no valid published report',
+    area: 'report delivery', failure_mode: 'Missing published reports due to checksum verification failure',
+    summary: 'Checksum verification fails for published reports',
     status: 'open', ticket_id: 'issue-5', ticket_key: 'INFR-5', active: true,
     first_seen: '2026-09-23', last_seen: '2026-09-23' });
   for (const [date, project, area, failure, summary, reference] of [
-    ['2026-08-18', 'infra', 'report-delivery', 'Missing published daily reports',
-      'Report delivery degraded with five days missing and one invalid', anchor],
-    ['2026-08-19', 'delonet-daily-report', 'report delivery', 'Archive has no valid published report',
-      'Nightly report delivery has missing and invalid days', ''],
+    ['2026-08-18', 'infra', 'report-delivery', 'Missing published reports from checksum verification failure',
+      'Report checksum verification failure persists', anchor],
+    ['2026-08-19', 'delonet-daily-report', 'report delivery', 'Checksum verification failure for published report',
+      'Nightly report checksum verification failure continues', ''],
   ]) {
     const reportKey = `${date}:gen`;
     env.data.get('dev_journal_reports').push({ report_key: reportKey, report_date: date,
@@ -169,7 +169,7 @@ test('semantic recurrence uses one existing issue across report wording and proj
   const fn = new AsyncFunction('helpers', '$input', 'ctx', 'Date', code('rollup'));
   await fn(env.helpers, { all: () => [{ json: {} }], first: () => ({ json: {} }) }, {}, FixedDate);
   const monthly = env.data.get('dev_journal_rollups').find((row) => row.period_key === 'monthly:2026-08');
-  assert.match(monthly.content, /infra:report-delivery:missing-or-invalid-report: 2 day\(s\)/);
+  assert.match(monthly.content, /report-delivery: 2 occurrence\(s\)/);
 });
 
 test('backfill finalizer links every historical occurrence to its one Plane ticket', async () => {
@@ -190,7 +190,7 @@ test('backfill finalizer links every historical occurrence to its one Plane tick
     if (request.url.endsWith('/states/')) return { results: [
       { id: 'backlog', name: 'Backlog', group: 'backlog' },
     ] };
-    if (request.url.endsWith('/labels/')) return { results: [{ id: 'agent-label', name: 'agent-filed' }] };
+    if (request.url.endsWith('/labels/')) return { results: [{ id: 'agent-label', name: 'agent-filed' }, { id: 'human', name: 'lifecycle:human' }] };
     if (request.url.endsWith('/issues/') && request.method === 'GET') return { results: [] };
     if (request.url.endsWith('/issues/') && request.method === 'POST') {
       ticketCreates++;
@@ -216,21 +216,43 @@ test('same report category does not validate a mail transport as archive claim r
   assert.equal(validRecurrenceReference(archive, transport), false);
 });
 
-test('reconciliation retains cancellation evidence and does not infer missing originals', () => {
+test('terminal matches preserve evidence without claiming resolution or inventing originals', () => {
   const { reconciliationDecision } = new Function(`${read('src/common.js')}\nreturn { reconciliationDecision };`)();
-  for (const [key, originals] of [['POOL-343', ['POOL-334']], ['POOL-344', ['POOL-329', 'POOL-330']],
-    ['POOL-345', []], ['POOL-346', []]]) {
-    const ref = originals.join(' ');
-    const candidate = { key, state: { group: 'cancelled' }, issue: { description_html: '' },
+  const labels = [{ id: 'human', name: 'lifecycle:human' }];
+  for (const key of ['POOL-343', 'POOL-344', 'POOL-345', 'POOL-346']) {
+    const candidate = { key, match: 'marker', state: { group: 'cancelled' },
+      issue: { labels: [], description_html: '' },
       comments: [{ id: `comment-${key}`, created_at: '2026-12-06T12:00:00Z',
-        comment_html: `Cancelled stale duplicate intake. ${ref} https://example.test/evidence` }] };
-    const decision = reconciliationDecision({ status: 'open' }, [candidate], '2026-12-05');
-    assert.equal(decision.action, 'stale');
-    assert.deepEqual(decision.original_tickets, originals);
-    assert.match(decision.evidence, /https:\/\/example.test\/evidence/);
+        comment_html: 'Cancelled stale duplicate. https://example.test/evidence' }] };
+    const decision = reconciliationDecision({ status: 'open' }, [candidate], labels);
+    assert.equal(decision.action, 'unresolved');
+    assert.equal(decision.key, key);
+    assert.equal(decision.original_tickets, null);
+    assert.deepEqual(decision.evidence[0].links, ['https://example.test/evidence']);
     assert.equal(reconciliationDecision({ status: 'open' }, [{ ...candidate,
-      issue: { description_html: 'human-held; do not comment' } }], '2026-12-05').action, 'hold');
+      issue: { labels: ['human'] } }], labels).action, 'hold');
+    assert.equal(reconciliationDecision({ status: 'open' }, [candidate], []).action, 'unresolved');
+    assert.equal(reconciliationDecision({ status: 'open' }, [{ ...candidate, match: 'title' }], labels).action, 'unresolved');
+    assert.equal(reconciliationDecision({ status: 'open' }, [candidate, candidate], labels).action, 'unresolved');
   }
+});
+
+test('conflicting comments and resolution claims never authorize completion', () => {
+  const { reconciliationDecision } = new Function(`${read('src/common.js')}\nreturn { reconciliationDecision };`)();
+  const labels = [{ id: 'human', name: 'lifecycle:human' }];
+  const candidate = { key: 'TEST-1', match: 'validated-reference', issue: { labels: [] },
+    state: { group: 'completed' }, comments: [
+      { id: 'a', comment_html: 'Cancelled stale duplicate https://example.test/a' },
+      { id: 'b', comment_html: 'Still unresolved https://example.test/b' },
+    ] };
+  const result = reconciliationDecision({ status: 'resolved' }, [candidate], labels);
+  assert.equal(result.action, 'unresolved');
+  assert.equal(result.evidence.length, 2);
+  assert.equal(result.original_tickets, null);
+  candidate.state = { group: 'started' };
+  assert.equal(reconciliationDecision({ status: 'resolved' }, [candidate], labels).action, 'unresolved');
+  assert.equal(reconciliationDecision({ status: 'open' }, [{ ...candidate,
+    issue: { labels: ['missing'] } }], labels).action, 'unresolved');
 });
 
 test('recurrence references require a known, related fingerprint', () => {
@@ -240,7 +262,7 @@ test('recurrence references require a known, related fingerprint', () => {
   const prior = { project_id: 'infra', area: 'report-delivery',
     failure_mode: 'Missing valid daily report', summary: 'Report archive has missing days' };
   assert.equal(helpers.semanticCategory(report), 'infra:report-delivery:missing-or-invalid-report');
-  assert.equal(helpers.validRecurrenceReference(report, prior), true);
+  assert.equal(helpers.validRecurrenceReference(report, prior), false); // Generic missing-report wording is not identity evidence.
   assert.equal(helpers.validRecurrenceReference(report, { project_id: 'infra', area: 'cron-jobs',
     failure_mode: 'duplicate registration', summary: 'Cron job registered twice' }), false);
   assert.equal(helpers.validRecurrenceReference(report, null), false);
@@ -328,10 +350,10 @@ test('unmatched source routes to Infra and a replay does not create a second tic
       { id: 'backlog', name: 'Backlog', group: 'backlog' },
       { id: 'done', name: 'Done', group: 'completed' },
     ] };
-    if (url.endsWith('/labels/')) return { results: [{ id: 'agent-label', name: 'agent-filed' }] };
+    if (url.endsWith('/labels/')) return { results: [{ id: 'agent-label', name: 'agent-filed' }, { id: 'human', name: 'lifecycle:human' }] };
     if (url.endsWith('/issues/') && method === 'GET') return { results: issues };
     if (url.endsWith('/issues/') && method === 'POST') {
-      const created = { id: 'issue-1', sequence_id: 42, state: 'backlog',
+      const created = { id: 'issue-1', sequence_id: 42, state: 'backlog', labels: ['agent-label'],
         description_html: request.body.description_html };
       issues.push(created);
       return created;

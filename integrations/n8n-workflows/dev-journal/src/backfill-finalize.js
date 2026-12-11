@@ -45,6 +45,7 @@ async function boardInfo(id) {
   return boardCache.get(id);
 }
 let created = 0, attached = 0;
+const pending = [];
 for (const finding of unresolved) {
   const source = projects[finding.project_id]?.ticket_provider;
   const linked = source?.type === 'plane' && source.state === 'linked' &&
@@ -59,11 +60,17 @@ for (const finding of unresolved) {
   for (const issue of matches) {
     const comments = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/issues/${issue.id}/comments/`);
     candidates.push({ issue, comments, key: issue.identifier || `${boardKey}-${issue.sequence_id}`,
+      match: String(issue.description_html || '').includes(marker) ? 'marker' : 'validated-reference',
       state: info.states.find((state) => state.id === issue.state) });
   }
-  const decision = reconciliationDecision(finding, candidates, finding.last_seen);
-  if (decision.action === 'unresolved' || decision.action === 'hold') continue;
-  if (decision.action === 'stale') continue;
+  const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
+  const decision = reconciliationDecision(finding, candidates, boardLabels);
+  if (decision.action === 'unresolved' || decision.action === 'hold') {
+    pending.push({ fingerprint: finding.fingerprint, action: decision.action, reason: decision.reason,
+      ticket_key: decision.key || null, ticket_url: decision.ticket_url || null,
+      evidence: decision.evidence || [], original_tickets: null });
+    continue;
+  }
   let issue = decision.issue;
   if (!issue) {
     const backlog = info.states.find((state) => state.name === 'Backlog') ||
@@ -96,4 +103,4 @@ for (const finding of unresolved) {
       occurrence.occurrence_id, { occurrence_id: occurrence.occurrence_id, ticket_key: ticketKey });
   }
 }
-return [{ json: { created, attached, unresolved: unresolved.length } }];
+return [{ json: { created, attached, unresolved: unresolved.length, pending } }];
