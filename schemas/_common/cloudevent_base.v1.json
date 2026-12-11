@@ -4,6 +4,10 @@
   "title": "33GOD CloudEvents Base Envelope (v1)",
   "description": "CloudEvents 1.0 envelope with 33GOD extension fields. The 'type' regex and extension fields (kind, actor, ordering_key, command_id, idempotency_key, delivery) enforce the Bloodbank Event Naming Contract v1 — see bloodbank/docs/event-naming.md. Per ADR-0001, this is the wire-level shape for all v3 events published through Dapr + NATS JetStream. Legacy v2 events (RabbitMQ path) continue to use base_event.v1.json.",
   "type": "object",
+  "allOf": [
+    {"if": {"properties": {"kind": {"const": "command"}}, "required": ["kind"]},
+     "then": {"$ref": "command-secret-guard.v1.json"}}
+  ],
   "properties": {
     "specversion": {
       "type": "string",

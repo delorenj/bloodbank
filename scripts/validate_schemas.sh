@@ -8,9 +8,7 @@
 #   - unresolved internal refs (#/...)
 #   - unresolved external refs (../../foo.v1.json or absolute $id)
 #
-# Stdlib-only walk; uses jsonschema.Draft202012Validator.check_schema if
-# jsonschema is importable, otherwise runs the structural checks without
-# meta-schema validation.
+# Requires jsonschema and referencing; missing dependencies fail closed.
 #
 # Source-of-truth: schemas/ at the repo root. See docs/event-naming.md §12.
 
@@ -21,7 +19,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SCHEMA_DIR="${BLOODBANK_SCHEMAS_DIR:-$PROJECT_ROOT/schemas}"
 
 echo "Bloodbank schema validation"
-echo "Schema directory: $SCHEMA_DIR"
+echo "Schema directory supplied for validation"
 
 python3 - "$SCHEMA_DIR" <<'PY'
 from __future__ import annotations
@@ -33,9 +31,8 @@ from urllib.parse import urljoin, urldefrag
 
 try:
     from jsonschema import Draft202012Validator
-    _HAS_JSONSCHEMA = True
 except ImportError:
-    _HAS_JSONSCHEMA = False
+    raise SystemExit('Schema validation requires jsonschema and referencing') from None
 
 
 def json_pointer_exists(doc: object, pointer: str) -> bool:
@@ -79,33 +76,41 @@ if not schema_paths:
 schemas_by_id: dict[str, dict] = {}
 errors: list[str] = []
 
-for path in schema_paths:
-    rel = path.relative_to(schema_dir).as_posix()
+for index, path in enumerate(schema_paths):
+    rel = f"schema index {index}"
     try:
         schema = json.loads(path.read_text())
-    except Exception as exc:  # pragma: no cover
-        errors.append(f"{rel}: failed to parse JSON: {exc}")
+    except (ValueError, OSError, UnicodeError):
+        errors.append(f"{rel}: failed to parse JSON")
         continue
 
+    if not isinstance(schema, dict):
+        errors.append(f"{rel}: expected schema object")
+        continue
     schema_id = schema.get("$id")
-    if not schema_id:
+    if not isinstance(schema_id, str) or not schema_id:
         errors.append(f"{rel}: missing $id")
         continue
     if schema_id in schemas_by_id:
-        errors.append(f"{rel}: duplicate $id {schema_id}")
+        errors.append(f"{rel}: duplicate $id")
         continue
 
-    if _HAS_JSONSCHEMA:
-        try:
-            Draft202012Validator.check_schema(schema)
-        except Exception as exc:
-            errors.append(f"{rel}: invalid Draft 2020-12 schema: {exc}")
-            continue
+    try:
+        Draft202012Validator.check_schema(schema)
+    except Exception:
+        errors.append(f"{rel}: invalid Draft 2020-12 schema")
+        continue
 
     schemas_by_id[schema_id] = schema
 
-for path in schema_paths:
-    rel = path.relative_to(schema_dir).as_posix()
+if errors:
+    print("Schema validation failed")
+    for error in errors:
+        print(f" - {error}")
+    raise SystemExit(1)
+
+for index, path in enumerate(schema_paths):
+    rel = f"schema index {index}"
     schema = json.loads(path.read_text())
     base_uri = schema.get("$id")
     if not base_uri:
@@ -115,16 +120,16 @@ for path in schema_paths:
         if ref.startswith("#"):
             _, fragment = urldefrag(ref)
             if fragment and not json_pointer_exists(schema, fragment):
-                errors.append(f"{rel}: unresolved internal ref {ref}")
+                errors.append(f"{rel}: unresolved internal reference")
             continue
 
         target_uri, fragment = urldefrag(urljoin(base_uri, ref))
         target_schema = schemas_by_id.get(target_uri)
         if target_schema is None:
-            errors.append(f"{rel}: unresolved external ref {ref} -> {target_uri}")
+            errors.append(f"{rel}: unresolved external reference")
             continue
         if fragment and not json_pointer_exists(target_schema, fragment):
-            errors.append(f"{rel}: unresolved fragment {ref} -> #{fragment}")
+            errors.append(f"{rel}: unresolved reference fragment")
 
 if errors:
     print("")
@@ -133,10 +138,11 @@ if errors:
         print(f" - {error}")
     raise SystemExit(1)
 
-if not _HAS_JSONSCHEMA:
-    print("(jsonschema not installed; skipped Draft 2020-12 meta-schema checks)")
-
 print("")
 print(f"Validated {len(schema_paths)} schema files")
 print(f"Registered {len(schemas_by_id)} schema IDs")
 PY
+
+# The command guard is part of the schema gate, not an optional live-broker test.
+python3 "$SCRIPT_DIR/secret_topology_guard.py"
+python3 "$SCRIPT_DIR/test_secret_topology_guard.py"
