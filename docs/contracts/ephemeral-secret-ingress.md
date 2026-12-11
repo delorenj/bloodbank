@@ -317,8 +317,10 @@ including on failure. A handle is never reactivated after expiry, use or restart
 For a live entry, authorization, expiry test and transition from available to
 consumed are one atomic operation. Exactly one concurrent valid redemption can
 obtain the secret; losers get no secret. Invalid or unauthorized attempts do
-not consume a valid entry. The consumer must not hold a lock across external
-pairing or command execution. Before redemption, atomically claim the verified
+not consume a valid entry. The consumer must not hold the store/record redemption
+mutex or other short-lived data locks across external pairing or command execution.
+The ownership `flock`, by contrast, stays held across external execution and
+until all action-capable children exit. Before redemption, atomically claim the verified
 command ID in the durable non-secret execution journal specified below. A crash
 after claim but before terminal outcome is uncertain unless reconciliation proves
 otherwise. Successful redemption means **at most one handoff**, not exactly-once
@@ -429,6 +431,8 @@ streams, events, logs, metrics labels, traces, error reports or diagnostics.
   Prove concurrent start attempts yield exactly one active owner; force a
   wrong-instance-first delivery and show the nonowner neither claims nor
   acks/terms nor redeems and the current owner executes the valid handle.
+  Block external work and verify other handle expiry and redemption proceed while
+  the ownership lock still excludes a competing owner.
   Exercise duplicate races within the owner, same-ID different handle/scope,
   same-idempotency different ID, and sequential-owner journal continuity. During
   restart prove fencing before replacement, refuse activation when fencing is
