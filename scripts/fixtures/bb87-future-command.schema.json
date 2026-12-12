@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fixture.invalid/future-command.json",
+  "$comment": "SYNTHETIC only, not a registered or publishable Bloodbank command.",
+  "allOf": [{"$ref": "https://33god.dev/schemas/_common/ephemeral-profile-guard.v1.json"}],
+  "type": "object",
+  "properties": {
+    "kind": {"const": "command"},
+    "type": {"const": "bloodbank.fixture.fixture.execute"},
+    "subject": {"const": "bloodbank.cmd.fixture.fixture.execute"},
+    "actor": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"type": {"const": "service"}, "agent_id": {"type": "string"}},
+      "required": ["type", "agent_id"]
+    },
+    "data": {
+      "properties": {
+        "scope": {
+          "properties": {
+            "operation": {"const": "wireless_pair"},
+            "parameters": {
+              "type": "object", "additionalProperties": false,
+              "properties": {"address": {"type": "string", "minLength": 1, "maxLength": 253}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}},
+              "required": ["address", "port"]
+            }
+          }
+        }
+      }
+    }
+  },
+  "required": ["kind", "command_id", "idempotency_key", "delivery", "subject", "actor", "data", "ephemeralproof"]
+}

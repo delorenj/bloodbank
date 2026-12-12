@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/_common/ephemeral-command.v1.json",
+  "title": "Components for a future bb-ephemeral-1 command",
+  "$comment": "Not a registered command or an authentication implementation. Operation parameters and the full envelope need their own closed registered schema; canonical JSON, MAC verification, matching identities and scope size require application validation.",
+  "$defs": {
+    "token": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_-]+$"},
+    "bytes32": {"type": "string", "minLength": 43, "maxLength": 43, "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
+    "secret_ref": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "version": {"const": "bb-ephemeral-1"},
+        "consumer": {"$ref": "#/$defs/token"}, "instance": {"$ref": "#/$defs/token"},
+        "host": {"$ref": "#/$defs/token"}, "secret_handle": {"$ref": "#/$defs/bytes32"}
+      },
+      "required": ["version", "consumer", "instance", "host", "secret_handle"]
+    },
+    "proof": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"version": {"const": "bb-ephemeral-1"}, "key_id": {"$ref": "#/$defs/token"}, "mac": {"$ref": "#/$defs/bytes32"}},
+      "required": ["version", "key_id", "mac"]
+    },
+    "resource": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"kind": {"$ref": "#/$defs/token"}, "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]+$"}},
+      "required": ["kind", "id"]
+    }
+  }
+}
