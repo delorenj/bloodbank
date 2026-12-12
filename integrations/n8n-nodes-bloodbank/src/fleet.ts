@@ -457,7 +457,12 @@ export function delegationPrompt(
     'ordinary landing link the landed commit; for an authorized local-only ' +
     'checkpoint give the local worktree path, branch and commit instead, ' +
     'include required-check and independent-review results, and state that ' +
-    'nothing was pushed or merged. Then:\n';
+    'nothing was pushed or merged. When the change is user-visible (a page, ' +
+    'screen, UI or rendered output), add visual evidence with the ' +
+    '`ticket-capture` skill: `open-capture assess-pr` decides, `oc-evidence` ' +
+    'captures it headless (never the live browser) and publishes it, and its ' +
+    'links go in the evidence comment. Capture is best effort: if it fails, ' +
+    'say so in one line and hand back anyway; never hold a ticket for it. Then:\n';
   return (
     `${ticketRef(facts)} is on the ${facts.repo || 'project'} board and Krebs has ` +
     'just dispatched it to you: it is ALREADY In Progress. Do not move it, and do ' +

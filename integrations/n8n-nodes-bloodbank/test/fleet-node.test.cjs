@@ -397,6 +397,16 @@ test('the delegation prompt hands back by label and never moves the ticket', () 
   assert.doesNotMatch(prompt, /Move the ticket to In Progress|you do not write the code yourself/);
 });
 
+test('the delegation prompt asks for best-effort visual evidence on user-visible changes', () => {
+  const prompt = delegationPrompt(ticketFactsFromEnvelope(MOVED_TO_TODO), '/home/delorenj/code/james-brennan');
+  const step4 = prompt.slice(prompt.indexOf('  4. Hand back with evidence'));
+  assert.match(step4, /`ticket-capture` skill/);
+  assert.match(step4, /open-capture assess-pr/);
+  assert.match(step4, /headless \(never the live browser\)/);
+  assert.match(step4, /best effort/);
+  assert.match(step4, /never hold a ticket for it/);
+});
+
 // ---------------------------------------------------------------------------
 // Node: dispatch
 // ---------------------------------------------------------------------------
