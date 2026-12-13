@@ -977,7 +977,7 @@ class DeskTest(unittest.TestCase):
         result = self.cli(harness, "capture")
         self.assertEqual(result.returncode, 0, result.stdout)
         value = json.loads(result.stdout)
-        self.assertEqual(value["attempted"], 2)
+        self.assertEqual(value["attempted"], 3)
         report = json.loads(self.cli(harness, "report").stdout)
         self.assertTrue(report["gates"]["all_five_native_non_test_terminal"], report)
         first = [json.loads(line) for line in log.read_text().splitlines() if json.loads(line)[0] == "capture"]
@@ -985,7 +985,7 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stdout)
         self.assertEqual(json.loads(second.stdout)["attempted"], 0)
         self.assertTrue(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
-        self.assertEqual(len(first), 2)
+        self.assertEqual(len(first), 3)
         self.assertEqual(len(list((self.runtime / "attempts").glob("*.json"))), 1)
         self.assertTrue(all(p.stat().st_mode & 0o077 == 0 for p in (self.runtime / "waybills").glob("*.json")))
 
@@ -1096,6 +1096,68 @@ class DeskTest(unittest.TestCase):
         self.assertFalse(value["ac6_ready"])
         self.assertEqual(list((self.runtime / "waybills").glob("*.json")), [])
         self.assertTrue(all(json.loads(line)[0] == "list" for line in log.read_text().splitlines()))
+
+    def test_actual_entrypoint_native_clock_preroll_and_next_prompt_settle(self):
+        harness = self.cli_harness()
+        at = T0 + timedelta(hours=23, minutes=30)
+        self.add("prompt", at, native="UserPromptSubmit", handlers=["codegraph-prompt"])
+        self.sample(24)
+        self.provenance()
+        self.add("session-start", at - timedelta(seconds=31), native="SessionStart",
+                 handlers=["code-review-graph-status"])
+        self.add("next-prompt", at + timedelta(seconds=20), native="UserPromptSubmit", handlers=["codegraph-prompt"])
+        self.add("settled-notify", at + timedelta(seconds=25), native="Notification", handlers=["claude-notify"])
+        self.sample(25)
+        proof = self.proof(recorded=D.now())
+        proof["clock"]["t0"] = D.iso(at - timedelta(seconds=1))
+        next(s for s in proof["spans"] if s.get("kind") == "prompt")["t0"] = 1000
+        source = self.base / "window-proof.json"
+        source.write_text(json.dumps(proof))
+        log = self.base / "window-log.jsonl"
+        fake = Path(harness[2]["HOME"]) / ".local/bin/waybill"
+        fake.write_text("#!/usr/bin/python3\nimport sys,json\nfrom pathlib import Path\n"
+            f"a=sys.argv[1:]; Path({str(log)!r}).open('a').write(json.dumps(a)+'\\n')\n"
+            "if a[0]=='list': print('[]')\n"
+            f"else: p=Path(a[a.index('-o')+1]); p.write_text(Path({str(source)!r}).read_text()); p.chmod(0o600)\n")
+        fake.chmod(0o700)
+        harness[3].write_text(json.dumps(self.ticket()))
+        result = self.cli(harness, "capture")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertGreaterEqual(json.loads(result.stdout)["attempted"], 1)
+        report = json.loads(self.cli(harness, "report").stdout)
+        self.assertEqual(report["attested_native_terminal"]["code-review-graph-status"], 1)
+        self.assertEqual(report["attested_native_terminal"]["claude-notify"], 1)
+        self.assertFalse(report["ac6_ready"])
+
+    def test_actual_entrypoint_rejection_does_not_retry_with_time_but_new_evidence_does(self):
+        harness = self.cli_harness()
+        at = T0 + timedelta(minutes=10)
+        self.add("prompt", at, native="UserPromptSubmit", handlers=["codegraph-prompt"])
+        self.sample()
+        harness[3].write_text(json.dumps(self.ticket()))
+        log = self.base / "rejection-log.jsonl"
+        fake = Path(harness[2]["HOME"]) / ".local/bin/waybill"
+        fake.write_text("#!/usr/bin/python3\nimport sys,json\nfrom pathlib import Path\n"
+            f"a=sys.argv[1:]; Path({str(log)!r}).open('a').write(json.dumps(a)+'\\n')\n"
+            "if a[0]=='list': print('[]')\n"
+            "else: p=Path(a[a.index('-o')+1]); p.write_text('{}'); p.chmod(0o600)\n")
+        fake.chmod(0o700)
+        first = json.loads(self.cli(harness, "capture").stdout)
+        self.assertEqual(first["attempted"], 1)
+        before = {p: p.read_bytes() for p in (self.runtime / "waybills").glob("*.json")}
+        attempt = next((self.runtime / "attempts").glob("*.json"))
+        historical = json.loads(attempt.read_text())
+        historical["attempts"][0]["at"] = D.iso(D.now() - timedelta(days=5))
+        attempt.write_text(json.dumps(historical))  # scratch-only time progression
+        for _ in range(4):
+            self.assertEqual(json.loads(self.cli(harness, "capture").stdout)["attempted"], 0)
+        self.assertEqual(before, {p: p.read_bytes() for p in (self.runtime / "waybills").glob("*.json")})
+        self.add("new-notify", at + timedelta(seconds=10), native="Notification", handlers=["claude-notify"])
+        self.sample(2)
+        self.assertEqual(json.loads(self.cli(harness, "capture").stdout)["attempted"], 1)
+        self.assertEqual(sum(json.loads(line)[0] == "capture" for line in log.read_text().splitlines()), 2)
+        self.assertTrue(all(p.read_bytes() == data for p, data in before.items()))
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
 
     def test_human_hold_stops_before_sampling_capture_and_lease(self):
         ticket = self.ticket()

@@ -1,7 +1,7 @@
 # BB-37 hook observation desk — capture-progress candidate
 
-**Source candidate, not live:** select captures against retained per-turn receipt
-identities that could add missing natural handler coverage. Do not refresh an
+**Source candidate, not live:** select captures against retained session-level
+receipt identities that could add missing natural handler coverage. Do not refresh an
 already obtained graph witness while another gate remains unsatisfied; refresh
 only when the other five gates are ready. Waybill transcript/rollout and exact
 receipt joins remain authoritative; the prefilter does not attest provenance.
@@ -237,17 +237,18 @@ separate valid fresh witness. No nearby-log historical reclassification occurs.
 
 One pass calls installed `waybill list --cli claude|codex --limit 12 --json`
 (8s process bound per CLI), merges original sampled prompt PK lookups, and
-prefilters against terminal, route-compatible receipt identities in the prompt's
-session and approximate turn (30-second pre-roll, bounded by the next retained
-prompt). Only turns that may add an unverified missing handler are eligible.
-This bound is discovery, not proof that rows belong to the turn; the exact
-Waybill join decides. Unseen useful candidates lead, with at most three attempted
-per pass. Hashed candidate/coverage signatures prevent unchanged repeated captures
-for one hour; new receipt identities permit a new attempt, and failed attempts
-may retry after that cooldown. In graph-refresh phase only turns with potentially
+prefilters against terminal, route-compatible receipt identities in the same
+session and CLI. It deliberately does not infer turn time bounds: Waybill's t0
+can precede the prompt receipt and its settled end can extend beyond the next
+prompt. This session-wide superset is discovery only; the exact Waybill join
+remains authoritative. Unseen useful candidates lead, with at most three attempted
+per pass. A rejected candidate/coverage signature is not retried merely because
+time passes; new relevant identities may make it eligible again. No automatic
+transient retry is provided. In graph-refresh phase only sessions with potentially
 successful/legitimate-skip receipts for all three graphs qualify, and only when
-all five other readiness gates pass. A pruned prompt cannot be recovered by this
-prefilter; no gate is relaxed.
+all five other readiness gates pass. A successfully validated graph candidate may
+be recaptured when its witness expires. A pruned prompt cannot be recovered by
+this prefilter; no gate is relaxed.
 
 Each uses installed `waybill capture --session … --at … --cli … --profile public
 --only hookhub,transcript --timeout 5 -o PRIVATE_FILE` (18s whole-process bound).
@@ -296,7 +297,7 @@ unassigned, unarchived/nonterminal. A newer unrelated comment/hold refuses.
 /home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14 -I -B .candybars/bb37-hook-observation/test_check.py -q
 ```
 
-The source candidate focused suite has **50 passing tests** under both interpreters.
+The source candidate focused suite has **52 passing tests** under both interpreters.
 Actual-entrypoint private fixtures exercise missing Codex/no-repeat, later Claude
 notification and Codex Stop acquisition, final graph refresh, candidate rotation,
 and pre-capture storage refusal. Existing natural provenance, budget, source-pin,

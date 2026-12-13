@@ -678,29 +678,25 @@ def capture_candidate(runtime, config, px=None):
         require(read_json(path)["config"] == digest(config), "attempt_config_mismatch")
         for item in read_json(path)["attempts"]:
             history.setdefault(item["candidate"], []).append(item)
-    # Bound each possible turn by the next retained prompt in the same session.
-    # These receipt identities are only a prefilter; Waybill still proves origin
-    # and exact membership. They never confer natural provenance themselves.
-    turns, session_rows = {}, {}
+    # Waybill derives t0 from native data, which may predate the prompt receipt;
+    # its settled end may extend beyond the next prompt. Retained receipts alone
+    # cannot establish either boundary, so use the whole sampled session here.
+    # This is only a discovery superset, never a native-turn attestation.
+    session_rows = {}
+    prompts = set()
     for row in state["rows"].values():
         session_rows.setdefault((row["cli"], row["session"]), []).append(row)
         if row["handler"] == "codegraph-prompt" and row["native"] == "UserPromptSubmit":
-            turns.setdefault((row["cli"], row["session"]), []).append(row["received_at"])
-    for values in turns.values():
-        values.sort()
+            prompts.add((row["cli"], row["session"], row["received_at"]))
 
     def coverage(c):
         session, cli, start = identity(c["session_id"]), c["cli"], c["received_at"]
-        prompts = turns.get((cli, session), [])
-        if start not in prompts:
+        if (cli, session, start) not in prompts:
             return []
-        following = next((t for t in prompts if t > start), config["end"])
-        lo = stamp(start) - timedelta(seconds=30)
         return [r for r in session_rows.get((cli, session), [])
                 if not r["fixture"]
                 and r["status"] in TERMINAL and r["finished_at"]
-                and (r["cli"], r["native"]) in NATIVE_HANDLER[r["handler"]]
-                and lo <= stamp(r["received_at"]) < stamp(following)]
+                and (r["cli"], r["native"]) in NATIVE_HANDLER[r["handler"]]]
 
     candidates_with_rows = {key: coverage(c) for key, c in unique.items()}
     def useful(rows, required):
@@ -713,11 +709,13 @@ def capture_candidate(runtime, config, px=None):
 
     signatures = {key: digest(["graph" if graph_phase else "provenance", key,
                                sorted((r["invocation"], r["handler"], r["status"], r["reason"])
-                                      for r in rows)]) for key, rows in candidates_with_rows.items()}
+                                      for r in rows if (r["handler"] in GRAPH if graph_phase
+                                                        else r["handler"] in needed and not natural(r, provenance)))])
+                  for key, rows in candidates_with_rows.items()}
     eligible = [key for key, rows in candidates_with_rows.items()
                 if (graph_possible(rows) if graph_phase else useful(rows, needed))
                 and (signatures[key] not in history or
-                     now() - stamp(history[signatures[key]][-1]["at"]) >= timedelta(hours=1))]
+                     (graph_phase and history[signatures[key]][-1]["result"] == "validated"))]
     ordered = sorted(eligible, key=lambda k: (bool(history.get(signatures[k])),
                                               history.get(signatures[k], [{}])[-1].get("at", ""),
                                               -len(useful(candidates_with_rows[k], needed)),

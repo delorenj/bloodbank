@@ -1,5 +1,17 @@
 # BB-37 observation desk audit
 
+## Independent review correction — source only
+
+Review of `9034a6e` demonstrated that a prompt-receipt-relative time fence
+excluded valid Waybill pre-roll and settled overlap, and hourly rejected-candidate
+retries could consume the fixed budget indefinitely. The revised discovery filter
+uses retained same-session/CLI identities as a superset; only exact Waybill
+validation attests a turn. Unchanged rejection signatures no longer retry on
+elapsed time; new relevant receipt identities permit a fresh attempt. Successful
+graph witnesses can be refreshed after expiry when all other gates are ready.
+Transient failures are not automatically retried without new evidence. No
+runtime, service, board, scheduler, pin or acceptance gate was changed.
+
 ## Capture-progress source candidate — 2026-12-13
 
 The retained 2026-12-06–07 window completed with zero missing-binary receipts,
