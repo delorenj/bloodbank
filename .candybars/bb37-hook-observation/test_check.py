@@ -786,13 +786,14 @@ class DeskTest(unittest.TestCase):
         manifest = tomllib.loads((D.ROOT / ".candybars/bb37-hook-observation.candybar.toml").read_text())
         argv = manifest["candybar"]["runner"]["argv"]
         selected = argv[argv.index("--runtime") + 1]
-        self.assertEqual(selected, ".candybars/bb37-hook-observation/runtime-20261206")
+        self.assertEqual(selected, ".candybars/bb37-hook-observation/runtime-20261213")
         self.assertNotEqual(D.ROOT / selected, D.RUNTIME)
+        self.assertNotEqual(selected, ".candybars/bb37-hook-observation/runtime-20261206")
         for leaf in ("config.json", "samples/000001.json", "waybills/private.json"):
             probe = D.subprocess.run(["git", "check-ignore", "-v", "--no-index", "--", selected + "/" + leaf],
                                      cwd=D.ROOT, capture_output=True, timeout=5)
             self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
-            self.assertIn(b"/runtime-20261206/", probe.stdout)
+            self.assertIn(b"/runtime-20261213/", probe.stdout)
 
     def test_actual_entrypoint_source_pin_refuses_old_runtime_without_changes(self):
         harness = self.cli_harness()

@@ -1,29 +1,29 @@
-# BB-37 hook observation desk — capture-progress candidate
+# BB-37 hook observation desk — capture-progress recovery
 
-**Source candidate, not live:** select captures against retained session-level
-receipt identities that could add missing natural handler coverage. Do not refresh an
-already obtained graph witness while another gate remains unsatisfied; refresh
-only when the other five gates are ready. Waybill transcript/rollout and exact
+The capture-progress source at `209069df8c532fbc47df3ea7d81cdd83f72fe44b`
+passed independent SPEC and QUALITY review; landing and prospective activation
+remain parent-owned. No new runtime has been initialized or registered. The
+manifest selects the distinct ignored `runtime-20261213/` for that prospective
+window; the existing Candybar remains paused until the parent acts after landing.
+Read live Candybar state rather than inferring it from manifest `enabled`.
+
+The observer selects captures against retained session-level receipt identities
+that could add missing natural handler coverage. It refreshes graph-only evidence
+only when the other five gates are ready. Exact Waybill transcript/rollout and
 receipt joins remain authoritative; the prefilter does not attest provenance.
-The candidate has not been reviewed, landed, activated, or observed in production.
 
 The 2026-12-06 window ended without any Codex target receipt and cannot satisfy
-all-five coverage. Preserve that runtime, config, pins and evidence unchanged;
+all-five coverage. Preserve its runtime, config, pins and evidence unchanged;
 this code change cannot resume its desk-code pin. Parent owns any later reviewed
 activation and distinct prospective window, not an edit to historical state.
-The enabled/paused state of the existing job must be read from Candybar, not this
-source manifest. No board, schedule or hub changes are part of this candidate.
+No board, schedule or hub changes are part of this source change.
 
 ## Historical recovery candidate (2026-12-06)
 
-**Historical candidate:** delta retention and pre-write budget checks
-are local source only, awaiting independent parent review and ordinary landing.
-The manifest explicitly selects ignored `runtime-20261206/`, not the historical
-`runtime/`. No new window, hold binding, registration update, board write or
-restart has been performed. The existing enabled job still uses the old runtime;
-source `enabled = false` does not pause that job. Parent must coordinate pause,
-preserve the old runner locally, land reviewed source and deliberately initialize
-a distinct window before reconciling/resuming the single Candybar definition.
+The December 6 delta retention and pre-write budget correction landed and was
+activated in the separate `runtime-20261206/`; it superseded the earlier
+`runtime/`. The following ledger-budget findings refer to that earlier runtime,
+not the prospective runtime selected above.
 
 The exact pinned interpreter's read-only report reproduced `ledger_budget`.
 Historical samples total 134,271,777 bytes, beyond the unchanged 134,217,728-byte
@@ -46,8 +46,8 @@ The interpreter correction independently approved at
 `6f6f314809164aba183ea91a17860d7638fcf5bb` landed on main at
 `2409e12e66620b2cb36611dd1bf959e9b32db3ef`. Parent-authorized scoped registration
 readback/resume and a real Candybar manual invocation succeeded on 2026-11-29.
-The single job `01a22776-8cbf-7379-8b7b-9987a30209b1` is **enabled**, every ten
-minutes UTC. `enabled = false` in source remains creation-only metadata.
+The single job `01a22776-8cbf-7379-8b7b-9987a30209b1` was **enabled** at that
+time, every ten minutes UTC. `enabled = false` in source is creation-only metadata.
 **AC6 is false**: the defined day ends 2026-11-30T13:22:49.317Z; complete natural
 all-five coverage is still unproven. The first actual scheduled fire also succeeded
 at 14:00 UTC and retained a valid fresh graph witness. No board write, restart,
@@ -263,7 +263,7 @@ even when a graph witness already exists. Manual import applies identical gates:
 # Parent-only recipe schematic. Select a NEW ignored runtime after review;
 # never point init at runtime-20261206, which already holds evidence.
 DESK=.candybars/bb37-hook-observation/check.py
-RUNTIME=.candybars/bb37-hook-observation/runtime-NEW-REVIEWED-WINDOW
+RUNTIME=.candybars/bb37-hook-observation/runtime-20261213
 PY=/home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14
 git check-ignore -v --no-index -- "$RUNTIME/config.json"
 "$PY" -I "$DESK" --runtime "$RUNTIME" init --hold-actor NATIVE_PM_ACTOR_UUID
