@@ -573,16 +573,18 @@ def attestations(runtime, config):
     return result
 
 
+NATIVE_HANDLER = {
+    "codegraph-prompt": {("claude", "UserPromptSubmit"), ("codex", "UserPromptSubmit")},
+    "code-review-graph-status": {("claude", "SessionStart"), ("codex", "SessionStart")},
+    "code-review-graph-update": {("claude", "PostToolUse"), ("codex", "PostToolUse")},
+    "claude-notify": {("claude", "Notification"), ("claude", "PermissionRequest"),
+                      ("codex", "Notification"), ("codex", "PermissionRequest")},
+    "codex-turn-notify": {("codex", "Stop")},
+}
+
+
 def natural(row, provenance):
-    native_handler = {
-        "codegraph-prompt": {("claude", "UserPromptSubmit"), ("codex", "UserPromptSubmit")},
-        "code-review-graph-status": {("claude", "SessionStart"), ("codex", "SessionStart")},
-        "code-review-graph-update": {("claude", "PostToolUse"), ("codex", "PostToolUse")},
-        "claude-notify": {("claude", "Notification"), ("claude", "PermissionRequest"),
-                          ("codex", "Notification"), ("codex", "PermissionRequest")},
-        "codex-turn-notify": {("codex", "Stop")},
-    }
-    return (not row["fixture"] and (row["cli"], row["native"]) in native_handler[row["handler"]] and
+    return (not row["fixture"] and (row["cli"], row["native"]) in NATIVE_HANDLER[row["handler"]] and
             any(p["session"] == row["session"] and p["cli"] == row["cli"] and
                 [row["invocation"], row["handler"]] in p["rows"] for p in provenance))
 
@@ -631,9 +633,16 @@ def import_waybill(runtime, config, path):
 
 def capture_candidate(runtime, config, px=None):
     private_dir(runtime / "waybills")
-    captures = list((runtime / "waybills").glob("*.json"))
-    require(len(captures) < MAX_FILES and sum(p.stat().st_size for p in captures) < MAX_LEDGER_BYTES,
-            "private_capture_budget")
+    state = view(config, load_samples(runtime, config))
+    provenance = attestations(runtime, config)
+    readiness = report(runtime, config)
+    needed = {h for h in HANDLERS if not any(natural(r, provenance) and r["status"] in TERMINAL
+                                           for r in state["rows"].values() if r["handler"] == h)}
+    graph_phase = (not needed and not readiness["gates"]["fresh_joined_graph_waybill"] and
+                   all(value for key, value in readiness["gates"].items()
+                       if key != "fresh_joined_graph_waybill"))
+    if not needed and not graph_phase:
+        return {"attempted": 0, "graph_witness": False, "outcomes": []}
     env = {k: v for k, v in os.environ.items() if not k.startswith("WAYBILL_")}
     exe = str(Path.home() / ".local/bin/waybill")
     candidates = []
@@ -668,22 +677,55 @@ def capture_candidate(runtime, config, px=None):
     for path in attempts:
         require(read_json(path)["config"] == digest(config), "attempt_config_mismatch")
         for item in read_json(path)["attempts"]:
-            history[item["candidate"]] = item
-    # Oldest attempted first; unseen turns lead. This persistent cursor is
-    # bounded to three candidates, including rejected ones, per invocation.
-    provenance = attestations(runtime, config)
-    needed = {h for h in HANDLERS if not any(natural(r, provenance) and r["status"] in TERMINAL
-                                           for r in state["rows"].values() if r["handler"] == h)}
-    by_session = {}
+            history.setdefault(item["candidate"], []).append(item)
+    # Waybill derives t0 from native data, which may predate the prompt receipt;
+    # its settled end may extend beyond the next prompt. Retained receipts alone
+    # cannot establish either boundary, so use the whole sampled session here.
+    # This is only a discovery superset, never a native-turn attestation.
+    session_rows = {}
+    prompts = set()
     for row in state["rows"].values():
-        by_session.setdefault(row["session"], set()).add(row["handler"])
-    priorities = {key: -len(needed & by_session.get(identity(c["session_id"]), set()))
-                  for key, c in unique.items()}
-    ordered = sorted(unique, key=lambda k: (history.get(k, {}).get("at", ""), priorities[k],
-                                            unique[k]["received_at"], k))
+        session_rows.setdefault((row["cli"], row["session"]), []).append(row)
+        if row["handler"] == "codegraph-prompt" and row["native"] == "UserPromptSubmit":
+            prompts.add((row["cli"], row["session"], row["received_at"]))
+
+    def coverage(c):
+        session, cli, start = identity(c["session_id"]), c["cli"], c["received_at"]
+        if (cli, session, start) not in prompts:
+            return []
+        return [r for r in session_rows.get((cli, session), [])
+                if not r["fixture"]
+                and r["status"] in TERMINAL and r["finished_at"]
+                and (r["cli"], r["native"]) in NATIVE_HANDLER[r["handler"]]]
+
+    candidates_with_rows = {key: coverage(c) for key, c in unique.items()}
+    def useful(rows, required):
+        return {r["handler"] for r in rows if r["handler"] in required and not natural(r, provenance)}
+
+    def graph_possible(rows):
+        return {r["handler"] for r in rows if r["handler"] in GRAPH and
+                (r["status"], r["reason"]) in {("succeeded", "handler_completed"),
+                                              ("skipped", "repository_not_indexed")}} == set(GRAPH)
+
+    signatures = {key: digest(["graph" if graph_phase else "provenance", key,
+                               sorted((r["invocation"], r["handler"], r["status"], r["reason"])
+                                      for r in rows if (r["handler"] in GRAPH if graph_phase
+                                                        else r["handler"] in needed and not natural(r, provenance)))])
+                  for key, rows in candidates_with_rows.items()}
+    eligible = [key for key, rows in candidates_with_rows.items()
+                if (graph_possible(rows) if graph_phase else useful(rows, needed))
+                and (signatures[key] not in history or
+                     (graph_phase and history[signatures[key]][-1]["result"] == "validated"))]
+    ordered = sorted(eligible, key=lambda k: (bool(history.get(signatures[k])),
+                                              history.get(signatures[k], [{}])[-1].get("at", ""),
+                                              -len(useful(candidates_with_rows[k], needed)),
+                                              unique[k]["received_at"], k))
     outcomes = []
     witness = False
     for key in ordered[:3]:
+        rows = candidates_with_rows[key]
+        if not graph_phase and not useful(rows, needed):
+            continue
         files = list((runtime / "waybills").glob("*.json"))
         require(len(files) + 2 <= MAX_FILES and sum(p.stat().st_size for p in files) + 2 * MAX_FILE_BYTES <= MAX_LEDGER_BYTES,
                 "private_capture_budget")
@@ -706,7 +748,12 @@ def capture_candidate(runtime, config, px=None):
             witness = True
         except (Refusal, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
             outcome = str(error) if isinstance(error, Refusal) else type(error).__name__
-        outcomes.append({"candidate": key, "at": iso(now()), "result": outcome})
+        outcomes.append({"candidate": signatures[key], "at": iso(now()), "result": outcome})
+        provenance = attestations(runtime, config)
+        needed = {h for h in HANDLERS if not any(natural(r, provenance) and r["status"] in TERMINAL
+                                               for r in state["rows"].values() if r["handler"] == h)}
+        if graph_phase and witness:
+            break
     if outcomes:
         immutable(runtime / "attempts" / f"{len(attempts)+1:06d}.json", {"attempts": outcomes, "config": digest(config)})
     return {"attempted": len(outcomes), "graph_witness": witness, "outcomes": [o["result"] for o in outcomes]}
