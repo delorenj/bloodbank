@@ -1,6 +1,22 @@
-# BB-37 hook observation desk — recovery candidate, not live
+# BB-37 hook observation desk — capture-progress candidate
 
-**Current candidate (2026-12-06):** delta retention and pre-write budget checks
+**Source candidate, not live:** select captures against retained per-turn receipt
+identities that could add missing natural handler coverage. Do not refresh an
+already obtained graph witness while another gate remains unsatisfied; refresh
+only when the other five gates are ready. Waybill transcript/rollout and exact
+receipt joins remain authoritative; the prefilter does not attest provenance.
+The candidate has not been reviewed, landed, activated, or observed in production.
+
+The 2026-12-06 window ended without any Codex target receipt and cannot satisfy
+all-five coverage. Preserve that runtime, config, pins and evidence unchanged;
+this code change cannot resume its desk-code pin. Parent owns any later reviewed
+activation and distinct prospective window, not an edit to historical state.
+The enabled/paused state of the existing job must be read from Candybar, not this
+source manifest. No board, schedule or hub changes are part of this candidate.
+
+## Historical recovery candidate (2026-12-06)
+
+**Historical candidate:** delta retention and pre-write budget checks
 are local source only, awaiting independent parent review and ordinary landing.
 The manifest explicitly selects ignored `runtime-20261206/`, not the historical
 `runtime/`. No new window, hold binding, registration update, board write or
@@ -220,13 +236,18 @@ separate valid fresh witness. No nearby-log historical reclassification occurs.
 ## Read-only Waybill path
 
 One pass calls installed `waybill list --cli claude|codex --limit 12 --json`
-(8s process bound per CLI), merges those with original sampled prompt PK lookups,
-and rotates **at most three** candidates using an immutable hashed attempt cursor.
-Unseen/least-recently-attempted candidates lead, with missing-handler session
-coverage as a bounded tie-breaker. Incomplete first turns do not stop the pass or
-repeat forever ahead of older candidates. Earlier retained original turns remain
-eligible even if no longer in the recent list; only sampled original prompt PKs
-are recovered, never a new transcript/fleet scanner.
+(8s process bound per CLI), merges original sampled prompt PK lookups, and
+prefilters against terminal, route-compatible receipt identities in the prompt's
+session and approximate turn (30-second pre-roll, bounded by the next retained
+prompt). Only turns that may add an unverified missing handler are eligible.
+This bound is discovery, not proof that rows belong to the turn; the exact
+Waybill join decides. Unseen useful candidates lead, with at most three attempted
+per pass. Hashed candidate/coverage signatures prevent unchanged repeated captures
+for one hour; new receipt identities permit a new attempt, and failed attempts
+may retry after that cooldown. In graph-refresh phase only turns with potentially
+successful/legitimate-skip receipts for all three graphs qualify, and only when
+all five other readiness gates pass. A pruned prompt cannot be recovered by this
+prefilter; no gate is relaxed.
 
 Each uses installed `waybill capture --session … --at … --cli … --profile public
 --only hookhub,transcript --timeout 5 -o PRIVATE_FILE` (18s whole-process bound).
@@ -238,11 +259,10 @@ being a passing graph witness; the runner keeps acquiring missing provenance
 even when a graph witness already exists. Manual import applies identical gates:
 
 ```sh
-# Parent-only activation recipe AFTER independent review + ordinary landing.
-# Not executed by this source worker. First preserve the historical runner and
-# pause only the existing job; verify the new directory is ignored and absent.
+# Parent-only recipe schematic. Select a NEW ignored runtime after review;
+# never point init at runtime-20261206, which already holds evidence.
 DESK=.candybars/bb37-hook-observation/check.py
-RUNTIME=.candybars/bb37-hook-observation/runtime-20261206
+RUNTIME=.candybars/bb37-hook-observation/runtime-NEW-REVIEWED-WINDOW
 PY=/home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14
 git check-ignore -v --no-index -- "$RUNTIME/config.json"
 "$PY" -I "$DESK" --runtime "$RUNTIME" init --hold-actor NATIVE_PM_ACTOR_UUID
@@ -276,15 +296,12 @@ unassigned, unarchived/nonterminal. A newer unrelated comment/hold refuses.
 /home/delorenj/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3.14 -I -B .candybars/bb37-hook-observation/test_check.py -q
 ```
 
-The candidate focused suite has **47 passing tests** under both interpreters.
-New SQLite/actual-CLI fixtures cover post-end no-op byte preservation even at
-budget capacity, unchanged overlap/pending deltas, late pending selection and
-terminal transition, permanent pruned-pending invalidation, late insert/gap
-checks, terminal reason-digest mutation, exact canonical equality, pre-write
-byte/file refusal and the distinct fully ignored manifest runtime. Existing
-native provenance, fresh three-graph Waybill and owned hold-release tests still
-pass without changing their gates. Five targeted regressions fail against the
-unmodified origin/main observer in a private scratch negative control.
+The source candidate focused suite has **50 passing tests** under both interpreters.
+Actual-entrypoint private fixtures exercise missing Codex/no-repeat, later Claude
+notification and Codex Stop acquisition, final graph refresh, candidate rotation,
+and pre-capture storage refusal. Existing natural provenance, budget, source-pin,
+continuity and owned hold guards remain in the suite. These tests do not establish
+live traffic or deployment acceptance.
 
 No live mutation, window initialization, hold binding, Candybar definition update,
 restart, notification or generated traffic was used for this candidate. Parent

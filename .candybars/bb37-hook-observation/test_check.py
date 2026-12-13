@@ -552,6 +552,9 @@ class DeskTest(unittest.TestCase):
 
     def test_capture_is_readonly_bounded_and_keeps_raw_private(self):
         self.passing_setup()
+        import shutil
+        for name in ("provenance", "witnesses", "waybills"):
+            shutil.rmtree(self.runtime / name)
         at = T0 + timedelta(hours=24)
         row = {"turn_source": "transcript", "cli": "claude", "session_id": "native-session",
                "received_at": D.iso(T0 + timedelta(hours=23, minutes=30)),
@@ -676,7 +679,7 @@ class DeskTest(unittest.TestCase):
             with self.assertRaisesRegex(D.Refusal, "codex_origin_unknown"):
                 D.native_provenance(wb, self.config, state, T0 + timedelta(hours=24))
 
-    def cli_harness(self):
+    def cli_harness(self, capture_budget=None):
         global T0, PIN
         # Copy only desk+route+lease into a scratch repository. All executable
         # seams are private fakes; even a bad test cannot route px to production.
@@ -721,6 +724,8 @@ class DeskTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         # Only this scratch copy points at the private status service.
         code = (desk / "check.py").read_text().replace("127.0.0.1:8685", f"127.0.0.1:{server.server_port}")
+        if capture_budget is not None:
+            code = code.replace("MAX_LEDGER_BYTES = 128 * 1024 * 1024", f"MAX_LEDGER_BYTES = {capture_budget}")
         (desk / "check.py").write_text(code)
         spec = importlib.util.spec_from_file_location("private_cli", desk / "check.py")
         assert spec is not None and spec.loader is not None
@@ -972,21 +977,125 @@ class DeskTest(unittest.TestCase):
         result = self.cli(harness, "capture")
         self.assertEqual(result.returncode, 0, result.stdout)
         value = json.loads(result.stdout)
-        self.assertEqual(value["attempted"], 3)
-        self.assertLessEqual(value["outcomes"].count("validated"), 1)
-        self.assertIn("waybill_graph_coverage_missing", value["outcomes"])
+        self.assertEqual(value["attempted"], 2)
         report = json.loads(self.cli(harness, "report").stdout)
-        self.assertFalse(report["ac6_ready"], report)  # at least one of the two good CLI turns remains unseen
+        self.assertTrue(report["gates"]["all_five_native_non_test_terminal"], report)
         first = [json.loads(line) for line in log.read_text().splitlines() if json.loads(line)[0] == "capture"]
         second = self.cli(harness, "capture")
         self.assertEqual(second.returncode, 0, second.stdout)
-        second_calls = [json.loads(line) for line in log.read_text().splitlines() if json.loads(line)[0] == "capture"][3:]
-        candidate = lambda a: (a[a.index("--cli")+1], a[a.index("--at")+1])
-        self.assertNotIn(candidate(second_calls[0]), {candidate(a) for a in first})
+        self.assertEqual(json.loads(second.stdout)["attempted"], 0)
         self.assertTrue(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
-        self.assertEqual(len(first), 3)
-        self.assertEqual(len(list((self.runtime / "attempts").glob("*.json"))), 2)
+        self.assertEqual(len(first), 2)
+        self.assertEqual(len(list((self.runtime / "attempts").glob("*.json"))), 1)
         self.assertTrue(all(p.stat().st_mode & 0o077 == 0 for p in (self.runtime / "waybills").glob("*.json")))
+
+    def test_actual_entrypoint_waits_for_missing_codex_then_refreshes_graph(self):
+        harness = self.cli_harness()
+        for handler, native in zip(D.GRAPH, ("UserPromptSubmit", "SessionStart", "PostToolUse")):
+            self.add("graph-" + handler, T0 + timedelta(hours=23, minutes=30), handlers=[handler], native=native)
+        self.all_day()
+        self.provenance()
+        # Discard only the scratch witness to model stale graph freshness.
+        for path in (self.runtime / "witnesses").glob("*.json"):
+            path.unlink()
+        harness[3].write_text(json.dumps(self.ticket()))
+        source = self.base / "fake-captures.json"
+        source.write_text(json.dumps({"claude": self.proof(recorded=D.now())}))
+        log = self.base / "fake-waybill.jsonl"
+        fake = Path(harness[2]["HOME"]) / ".local/bin/waybill"
+        fake.write_text("#!/usr/bin/python3\nimport sys,json\nfrom pathlib import Path\n"
+            f"d=json.loads(Path({str(source)!r}).read_text()); log=Path({str(log)!r})\n"
+            "a=sys.argv[1:]; log.open('a').write(json.dumps(a)+'\\n')\n"
+            "if a[0]=='list': print('[]')\n"
+            "else:\n"
+            " p=Path(a[a.index('-o')+1]); p.write_text(json.dumps(d[a[a.index('--cli')+1]])); p.chmod(0o600)\n")
+        fake.chmod(0o700)
+        before = {p: p.read_bytes() for p in (self.runtime / "waybills").glob("*.json")}
+        for _ in range(3):
+            result = self.cli(harness, "run", "--no-release")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(json.loads(result.stdout)["ac6_ready"])
+        self.assertEqual(before, {p: p.read_bytes() for p in (self.runtime / "waybills").glob("*.json")})
+        self.assertFalse(any(json.loads(line)[0] == "capture" for line in log.read_text().splitlines()))
+        self.add("notify", T0 + timedelta(hours=23, minutes=30, seconds=5),
+                 handlers=["claude-notify"], native="Notification")
+        self.sample(25)
+        source.write_text(json.dumps({"claude": self.proof(recorded=D.now())}))
+        result = self.cli(harness, "run", "--no-release")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["attested_native_terminal"]["claude-notify"], 1)
+        self.assertFalse(json.loads(result.stdout)["gates"]["all_five_native_non_test_terminal"])
+        for path in (self.runtime / "witnesses").glob("*.json"):
+            path.unlink()  # scratch only: simulate a witness expiring before the next useful turn
+        self.add("codex-prompt", T0 + timedelta(hours=23, minutes=31), cli="codex",
+                 native="UserPromptSubmit", handlers=["codegraph-prompt"])
+        self.add("codex-stop", T0 + timedelta(hours=23, minutes=31), cli="codex",
+                 native="Stop", handlers=["codex-turn-notify"])
+        self.sample(25)
+        source.write_text(json.dumps({"claude": self.proof(recorded=D.now()),
+                                      "codex": self.proof(recorded=D.now(), cli="codex")}))
+        result = self.cli(harness, "run", "--no-release")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(json.loads(result.stdout)["gates"]["all_five_native_non_test_terminal"])
+        self.assertFalse(json.loads(result.stdout)["gates"]["fresh_joined_graph_waybill"])
+        result = self.cli(harness, "run", "--no-release")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(json.loads(result.stdout)["ac6_ready"], result.stdout)
+        captured = [json.loads(line) for line in log.read_text().splitlines() if json.loads(line)[0] == "capture"]
+        self.assertEqual([a[a.index("--cli") + 1] for a in captured], ["claude", "codex", "claude"])
+        self.assertTrue(all(p.read_bytes() == data for p, data in before.items()))
+        self.assertFalse((self.runtime / "release-intent.json").exists())
+
+    def test_actual_entrypoint_rejected_candidates_cannot_starve_later_turn(self):
+        harness = self.cli_harness()
+        for n in range(4):
+            self.add(f"bad-prompt-{n}", T0 + timedelta(minutes=10 + n),
+                     session=f"unverified-{n}", native="UserPromptSubmit", handlers=["codegraph-prompt"])
+        self.sample()
+        harness[3].write_text(json.dumps(self.ticket()))
+        source = self.base / "good-turn.json"
+        log = self.base / "candidate-captures.jsonl"
+        fake = Path(harness[2]["HOME"]) / ".local/bin/waybill"
+        fake.write_text("#!/usr/bin/python3\nimport sys,json\nfrom pathlib import Path\n"
+            f"source=Path({str(source)!r}); log=Path({str(log)!r}); a=sys.argv[1:]\n"
+            "if a[0]=='list': print('[]')\n"
+            "else:\n"
+            " log.open('a').write(json.dumps(a)+'\\n')\n"
+            " p=Path(a[a.index('-o')+1]); p.write_text(source.read_text() if a[a.index('--session')+1]=='native-session' else '{}'); p.chmod(0o600)\n")
+        fake.chmod(0o700)
+        first = self.cli(harness, "run", "--no-release")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(json.loads(first.stdout)["capture"]["attempted"], 3)
+        for handler, native in zip(D.GRAPH, ("UserPromptSubmit", "SessionStart", "PostToolUse")):
+            self.add("graph-" + handler, T0 + timedelta(minutes=30), handlers=[handler], native=native)
+        self.add("notify", T0 + timedelta(minutes=30), handlers=["claude-notify"], native="Notification")
+        self.sample(2)
+        source.write_text(json.dumps(self.proof(recorded=D.now())))
+        second = self.cli(harness, "run", "--no-release")
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(json.loads(second.stdout)["attested_native_terminal"]["claude-notify"], 1)
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertTrue(any(a[a.index("--session") + 1] == "native-session" for a in calls[3:]))
+        self.assertFalse(json.loads(second.stdout)["ac6_ready"])
+
+    def test_actual_entrypoint_capture_reservation_refuses_before_external_write(self):
+        harness = self.cli_harness(capture_budget=2 * D.MAX_FILE_BYTES - 1)
+        self.add("prompt", T0 + timedelta(minutes=10), native="UserPromptSubmit", handlers=["codegraph-prompt"])
+        self.sample()
+        harness[3].write_text(json.dumps(self.ticket()))
+        log = self.base / "budget-waybill.jsonl"
+        fake = Path(harness[2]["HOME"]) / ".local/bin/waybill"
+        fake.write_text("#!/usr/bin/python3\nimport sys,json\nfrom pathlib import Path\n"
+                        f"Path({str(log)!r}).open('a').write(json.dumps(sys.argv[1:])+'\\n')\n"
+                        "assert sys.argv[1]=='list'\nprint('[]')\n")
+        fake.chmod(0o700)
+        result = self.cli(harness, "run", "--no-release")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        value = json.loads(result.stdout)
+        self.assertEqual(value["capture"], "private_capture_budget")
+        self.assertFalse(value["ac6_ready"])
+        self.assertEqual(list((self.runtime / "waybills").glob("*.json")), [])
+        self.assertTrue(all(json.loads(line)[0] == "list" for line in log.read_text().splitlines()))
 
     def test_human_hold_stops_before_sampling_capture_and_lease(self):
         ticket = self.ticket()

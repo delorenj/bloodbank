@@ -1,5 +1,22 @@
 # BB-37 observation desk audit
 
+## Capture-progress source candidate — 2026-12-13
+
+The retained 2026-12-06–07 window completed with zero missing-binary receipts,
+no Codex target receipt, and no currently fresh graph witness. Captures exhausted
+the conservative reservation while the previous runner repeatedly pursued graph
+witnesses despite absent all-five provenance. Preserve that window unchanged.
+
+This source-only candidate filters potential captures using retained prompt/handler
+identities before Waybill and acquires a fresh graph witness only when all other
+readiness gates pass. Bounded transcript verification, six gates, source pins,
+immutable evidence and budgets are unchanged. Real-entrypoint fake-only fixtures:
+50 tests pass on both manifest Python 3.14.9 and `/usr/bin/python3`; `mise run
+hooks:check` passes and `mise run doctor` reports 9/9. No review, landing,
+activation, new window, live capture, board or scheduler mutation occurred.
+A new desk hash requires a distinct prospective window after independent review;
+source results are not AC6 evidence. See README for filter/cooldown limits.
+
 ## Historical baseline — first candidate, superseded by corrections below
 
 The following baseline findings are retained rather than rewritten as successes.
