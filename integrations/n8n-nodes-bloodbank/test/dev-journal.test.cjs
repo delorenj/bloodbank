@@ -102,7 +102,8 @@ test('SQLite journal tables preserve keyed merges and indexed query fields', (t)
   const db = new DatabaseSync(path);
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     .all().map((row) => row.name);
-  assert.deepEqual(tables, ['comment_reservations', 'episode_reservations', 'findings', 'occurrences', 'reports', 'rollups']);
+  assert.deepEqual(tables, ['comment_reservations', 'episode_reservations', 'findings', 'journal_write_context', 'occurrences', 'reports', 'rollups']);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM journal_write_context').get().count, 0);
   for (const [table, key] of [['comment_reservations', 'identity'], ['episode_reservations', 'fingerprint']]) {
     const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(({ name, type, notnull, pk }) => ({ name, type, notnull, pk }));
     assert.deepEqual(columns, [
