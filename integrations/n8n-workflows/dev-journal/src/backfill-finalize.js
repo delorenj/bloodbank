@@ -69,12 +69,20 @@ async function savePending(finding, record) {
   await upsert('occurrences', 'occurrence_id', occurrence.occurrence_id,
     { occurrence_id: occurrence.occurrence_id, evidence: JSON.stringify(lines) });
 }
-for (const finding of unresolved) {
+const work = unresolved.flatMap((finding) => {
+  const occurrences = (occurrencesByFingerprint.get(finding.fingerprint) || []).filter((occurrence) =>
+    reports.some((report) => report.backfill === true && report.report_date === occurrence.report_date));
+  return finding.ticket_id && occurrences.length
+    ? occurrences.sort((a, b) => String(a.report_date).localeCompare(String(b.report_date)))
+      .map((occurrence) => ({ finding: { ...finding, last_occurrence_id: occurrence.occurrence_id }, occurrence }))
+    : [{ finding, occurrence: null }];
+});
+for (const { finding, occurrence: selectedOccurrence, sourceOverride } of work) {
  try {
   const groupOccurrences = occurrencesByFingerprint.get(finding.fingerprint) || [];
   const backfillOccurrences = groupOccurrences.filter((occurrence) => reports.some((report) =>
     report.backfill === true && report.report_date === occurrence.report_date));
-  const metadataOccurrence = backfillOccurrences.sort((a, b) => String(b.report_date).localeCompare(String(a.report_date)))[0] ||
+  const metadataOccurrence = selectedOccurrence || backfillOccurrences.sort((a, b) => String(b.report_date).localeCompare(String(a.report_date)))[0] ||
     await one('occurrences', 'occurrence_id', finding.last_occurrence_id);
   const metadataLines = metadataOccurrence ? JSON.parse(metadataOccurrence.evidence || '[]') : [];
   const metadataLine = Array.isArray(metadataLines) ? metadataLines.find((v) =>
@@ -116,7 +124,8 @@ for (const finding of unresolved) {
       state: info.states.find((state) => state.id === issue.state) });
   }
   const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
-  let decision = reconciliationDecision(finding, candidates, boardLabels);
+  if (!finding.ticket_id && candidates.length) await assertReservedMarker(candidates, boardId, finding.fingerprint, null);
+  let decision = reconciliationDecision(finding, candidates, boardLabels, finding);
   let episode = null;
   if (decision.reason === 'terminal ticket requires owner reconciliation' && candidates.length === 1 &&
       candidates[0].issue.id === finding.ticket_id && candidates[0].key === finding.ticket_key) {
@@ -129,7 +138,17 @@ for (const finding of unresolved) {
         priorObservations.push(...(meta.source_observations || []).map(sourceObservation).filter(Boolean));
       }
     }
-    episode = laterEpisode(finding, candidates[0], sourceMeta.source_observations || [], priorObservations);
+    const episodeFinding = { ...finding, evidence: metadataLines.filter((line) => typeof line === 'string' && !line.startsWith('[reconciliation-')) };
+    const split = !sourceOverride && splitObservations(episodeFinding, sourceMeta.source_observations);
+    if (split) {
+      for (const source of split) work.push({ finding: { ...finding }, occurrence: metadataOccurrence, sourceOverride: source });
+      continue;
+    }
+    const sourceReports = reports.filter((report) => report.backfill === true &&
+      report.report_date === metadataOccurrence?.report_date && report.source_event_id &&
+      report.source_event_id === metadataOccurrence?.source_event_id);
+    const upperBound = sourceReports.length === 1 ? snapshotUpperBound(sourceReports[0]) : null;
+    episode = laterEpisode(episodeFinding, candidates[0], sourceOverride ? [sourceOverride] : sourceMeta.source_observations || [], priorObservations, upperBound);
     if (episode) {
       marker = `[dev-journal:${episode.fingerprint}]`;
       const episodeCandidates = [];
@@ -142,14 +161,18 @@ for (const finding of unresolved) {
       if (storedEpisode && !episodeCandidates.some((item) => item.issue.id === storedEpisode.ticket_id && item.key === storedEpisode.ticket_key)) {
         throw new Error('Stored episode ticket identity not found; owner review required');
       }
-      decision = reconciliationDecision(finding, episodeCandidates, boardLabels);
+      if (episodeCandidates.length && !storedEpisode?.ticket_id) {
+        await assertReservedMarker(episodeCandidates, boardId, episode.fingerprint, episode);
+      }
+      decision = reconciliationDecision(finding, episodeCandidates, boardLabels, storedEpisode);
     }
   }
   if (decision.action === 'unresolved' || decision.action === 'hold') {
     await savePending(finding, { action: decision.action, reason: decision.reason,
       ticket_key: decision.key || null, ticket_url: decision.ticket_url || null,
       evidence: decision.evidence || [], claimed_original_tickets: decision.claimed_original_tickets || null,
-      original_tickets: validatedOriginals(finding, decision, await rows('findings'), info.issues, boardKey, boardId) });
+      existing_claimed_tickets: existingClaimedTickets(decision, info.issues, boardKey),
+      original_tickets: null, disposition_references: dispositionReferences(decision, info.issues, boardKey, boardId) });
     continue;
   }
   let issue = decision.issue;
@@ -163,10 +186,17 @@ for (const finding of unresolved) {
     const description = `<p>${escapeHtml(finding.summary)}</p>` +
       `<p>Unresolved in the verified Dev Journal archive. First seen ${finding.first_seen}; last seen ${finding.last_seen}. Source project: ${escapeHtml(finding.project_id)}.</p>` +
       `<ul>${evidence.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` +
-      `<p>${escapeHtml(marker)}</p>` + (episode ? `<p>Earlier episode: ${escapeHtml(episode.earlier_key)}</p>` : '');
+      `<p>${escapeHtml(marker)}</p>` + (episode ? `<p>Earlier episode: ${escapeHtml(episode.earlier_key)}; prior delivery is not established by its terminal state.</p>` : '');
     const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
     const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
     if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
+    const reservation = createReservation(boardId, episode?.fingerprint || finding.fingerprint, episode);
+    if (episode && await helpers.journalGetCreateReservation(episode.fingerprint)) {
+      throw new Error('Legacy episode reservation requires owner review');
+    }
+    if (!await helpers.journalReserveEpisode(reservation.key, reservation.evidence)) {
+      throw new Error('Ticket create reserved; awaiting unique ticket marker or owner review');
+    }
     issue = await plane('POST', `https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/issues/`, {
       name: finding.summary, state: backlog.id, labels: [agentLabels[0].id],
       priority: finding.severity === 'critical' ? 'urgent' : finding.severity,

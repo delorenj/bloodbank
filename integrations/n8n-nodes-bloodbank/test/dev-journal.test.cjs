@@ -102,7 +102,18 @@ test('SQLite journal tables preserve keyed merges and indexed query fields', (t)
   const db = new DatabaseSync(path);
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     .all().map((row) => row.name);
-  assert.deepEqual(tables, ['findings', 'occurrences', 'reports', 'rollups']);
+  assert.deepEqual(tables, ['comment_reservations', 'episode_reservations', 'findings', 'occurrences', 'reports', 'rollups']);
+  for (const [table, key] of [['comment_reservations', 'identity'], ['episode_reservations', 'fingerprint']]) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(({ name, type, notnull, pk }) => ({ name, type, notnull, pk }));
+    assert.deepEqual(columns, [
+      { name: key, type: 'TEXT', notnull: 0, pk: 1 },
+      { name: 'evidence', type: 'TEXT', notnull: 1, pk: 0 },
+      { name: 'created_at', type: 'TEXT', notnull: 1, pk: 0 },
+    ]);
+    const primaryIndex = db.prepare(`PRAGMA index_list(${table})`).all().find((index) => index.origin === 'pk');
+    assert.ok(primaryIndex && primaryIndex.unique === 1, `${table} needs a unique primary-key index`);
+    assert.deepEqual(db.prepare(`PRAGMA index_info(${primaryIndex.name})`).all().map((column) => column.name), [key]);
+  }
   const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
     .all().map((row) => row.name);
   assert.ok(indexes.includes('reports_by_date'));

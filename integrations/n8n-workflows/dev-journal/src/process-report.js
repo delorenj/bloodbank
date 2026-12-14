@@ -152,10 +152,32 @@ async function matchTicket(board, marker, referencedKey, previousKey, previousId
 async function commentOnce(board, issue, occurrenceId, html) {
   const url = `https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/${issue.id}/comments/`;
   const marker = `[dev-journal-occurrence:${occurrenceId}]`;
+  const body = `${html}<p>${escapeHtml(marker)}</p>`;
+  const identity = JSON.stringify([board.board_id, issue.id, occurrenceId]);
+  const evidence = JSON.stringify({ board_id: board.board_id, issue_id: issue.id, occurrence_id: occurrenceId, body });
   const comments = await pages(url);
-  if (!comments.some((c) => String(c.comment_html || '').includes(marker))) {
-    await plane('POST', url, { comment_html: `${html}<p>${escapeHtml(marker)}</p>` });
+  const matching = comments.filter((c) => String(c.comment_html || '').includes(marker));
+  const reserved = await helpers.journalGetCommentReservation(identity);
+  if (reserved && reserved.evidence !== evidence) throw new Error('Comment reservation identity conflict');
+  if (matching.length) {
+    if (matching.length !== 1 || String(matching[0].comment_html || '') !== body) {
+      throw new Error('Comment marker conflict; owner review required');
+    }
+    return;
   }
+  async function assertWritable() {
+    const current = await matchTicket(board, `[dev-journal:${issue.description_html?.match(/\[dev-journal:([^\]]+)\]/)?.[1] || ''}]`, '', keyOf(issue, board.key), issue.id);
+    const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
+    const decision = reconciliationDecision({ status: 'open' }, current, labels,
+      { ticket_id: issue.id, ticket_key: keyOf(issue, board.key) });
+    if (decision.action !== 'attach') throw new Error('Ticket changed or held before comment; owner review required');
+  }
+  await assertWritable();
+  if (!await helpers.journalReserveComment(identity, evidence)) {
+    throw new Error('Comment reserved; awaiting marker or owner review');
+  }
+  await assertWritable();
+  await plane('POST', url, { comment_html: body });
 }
 const known = await rows('findings');
 const knownByFingerprint = new Map(known.map((row) => [row.fingerprint, row]));
@@ -183,12 +205,28 @@ for (const finding of normalized) {
   const previous = groups.get(id);
   if (previous) {
     previous.evidence = [...new Set([...previous.evidence, ...finding.evidence])].slice(0, 20);
-    previous.source_ids.push(...finding.source_ids);
+    previous.source_ids = [...new Set([...previous.source_ids, ...finding.source_ids])];
+    previous.source_observations ||= [];
+    const seen = new Set(previous.source_observations.map((item) => JSON.stringify(item)));
+    for (const observation of finding.source_observations || []) {
+      const key = JSON.stringify(observation);
+      if (!seen.has(key)) { previous.source_observations.push(observation); seen.add(key); }
+    }
+    for (const field of ['existing_fingerprint', 'existing_ticket_key', 'resolution_evidence']) {
+      if (finding[field] && previous[field] && finding[field] !== previous[field]) previous.metadata_conflict = true;
+      else if (finding[field]) previous[field] = finding[field];
+    }
     if (finding.status === 'open') previous.status = 'open';
   } else groups.set(id, { ...finding, fingerprint: id });
 }
 
-for (const finding of groups.values()) {
+const pendingFindings = [...groups.values()];
+for (const finding of pendingFindings) {
+  if (finding.metadata_conflict) {
+    errors.push(`Conflicting source metadata for ${finding.fingerprint}; owning PM review required`);
+    handled.push({ ...finding, error: 'Conflicting source metadata; owning PM review required' });
+    continue;
+  }
   const previous = knownByFingerprint.get(finding.fingerprint) || null;
   if (previous && !await one('occurrences', 'occurrence_id', `${date}:${finding.fingerprint}`) &&
       !validRecurrenceReference(finding, previous)) {
@@ -213,20 +251,29 @@ for (const finding of groups.values()) {
       const candidates = await matchTicket(board, marker, safeReference, ticketKey, ticketId);
       if ((finding.existing_ticket_key || ticketKey) && !candidates.length) throw new Error('Referenced ticket not found; owning PM review required');
       const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
-      let decision = reconciliationDecision(finding, candidates, boardLabels);
+      if (!previous?.ticket_id && candidates.length) await assertReservedMarker(candidates, board.board_id, finding.fingerprint, null);
+      let decision = reconciliationDecision(finding, candidates, boardLabels, previous);
+      let newEpisode = null;
       if (decision.reason === 'terminal ticket requires owner reconciliation' && candidates.length === 1 && previous?.ticket_id &&
           candidates[0].issue.id === previous.ticket_id && candidates[0].key === previous.ticket_key) {
         const priorObservations = [];
         for (const occurrence of await rows('occurrences')) {
-          if (occurrence.fingerprint !== finding.fingerprint) continue;
+          if (occurrence.fingerprint !== finding.fingerprint || occurrence.occurrence_id === occurrenceId) continue;
           const lines = JSON.parse(occurrence.evidence || '[]');
           for (const line of lines) if (typeof line === 'string' && line.startsWith('[reconciliation-source] ')) {
             const meta = JSON.parse(line.slice('[reconciliation-source] '.length));
             priorObservations.push(...(meta.source_observations || []).map(sourceObservation).filter(Boolean));
           }
         }
-        const episode = laterEpisode(finding, candidates[0], finding.source_observations, priorObservations);
+        const split = splitObservations(finding, finding.source_observations);
+        if (split) {
+          for (const source of split) pendingFindings.push({ ...finding,
+            evidence: [source.text], source_ids: [source.id], source_observations: [source] });
+          continue;
+        }
+        const episode = laterEpisode(finding, candidates[0], finding.source_observations, priorObservations, snapshotUpperBound(reportRow));
         if (episode) {
+          newEpisode = episode;
           finding.fingerprint = episode.fingerprint;
           occurrenceId = `${date}:${finding.fingerprint}`;
           finding.earlier_key = episode.earlier_key;
@@ -235,16 +282,21 @@ for (const finding of groups.values()) {
           if (storedEpisode && !episodeCandidates.some((candidate) => candidate.issue.id === storedEpisode.ticket_id && candidate.key === storedEpisode.ticket_key)) {
             throw new Error('Stored episode ticket identity not found; owner review required');
           }
-          decision = reconciliationDecision(finding, episodeCandidates, boardLabels);
+          if (episodeCandidates.length && !storedEpisode?.ticket_id) {
+            await assertReservedMarker(episodeCandidates, board.board_id, episode.fingerprint, episode);
+          }
+          decision = reconciliationDecision(finding, episodeCandidates, boardLabels, storedEpisode);
           ticketId = ''; ticketKey = ''; active = false;
         }
       }
       if (decision.action === 'unresolved' || decision.action === 'hold') {
         const boardIssues = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/`);
-        const originals = validatedOriginals(finding, decision, known, boardIssues, board.key, board.board_id);
+        const references = dispositionReferences(decision, boardIssues, board.key, board.board_id);
         const audit = JSON.stringify({ reason: decision.reason, action: decision.action, ticket_key: decision.key || null,
-          ticket_url: decision.ticket_url || null, evidence: decision.evidence || [], original_tickets: originals,
-          claimed_original_tickets: decision.claimed_original_tickets || null });
+          ticket_url: decision.ticket_url || null, evidence: decision.evidence || [], original_tickets: null,
+          disposition_references: references,
+          claimed_original_tickets: decision.claimed_original_tickets || null,
+          existing_claimed_tickets: existingClaimedTickets(decision, boardIssues, board.key) });
         errors.push(`Plane ${finding.fingerprint}: reconciliation pending ${audit}`);
         handled.push({ ...finding, ticket_key: decision.key || '', error: `reconciliation pending ${audit}` });
         continue;
@@ -258,13 +310,20 @@ for (const finding of groups.values()) {
           const backlog = boardStates.find((s) => s.name === 'Backlog') ||
             boardStates.find((s) => s.group === 'backlog');
           if (!backlog) throw new Error(`No Backlog state on board ${board.board_id}`);
-          const linked = finding.earlier_key ? `<p>Earlier episode: ${escapeHtml(finding.earlier_key)}</p>` : '';
+          const linked = finding.earlier_key ? `<p>Earlier episode: ${escapeHtml(finding.earlier_key)}; prior delivery is not established by its terminal state.</p>` : '';
           const description = `<p>${escapeHtml(finding.summary)}</p><p>First observed ${date} in the Dev Journal.</p>` +
             `<ul>${finding.evidence.map((e) => `<li>${escapeHtml(e)}</li>`).join('')}</ul>` +
             `<p>${escapeHtml(`[dev-journal:${finding.fingerprint}]`)}</p>${linked}`;
           const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
           const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
           if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
+          const reservation = createReservation(board.board_id, finding.fingerprint, newEpisode);
+          if (newEpisode && await helpers.journalGetCreateReservation(newEpisode.fingerprint)) {
+            throw new Error('Legacy episode reservation requires owner review');
+          }
+          if (!await helpers.journalReserveEpisode(reservation.key, reservation.evidence)) {
+            throw new Error('Ticket create reserved; awaiting unique ticket marker or owner review');
+          }
           target = await plane('POST', ticketUrl, { name: finding.summary, state: backlog.id,
             labels: [agentLabels[0].id], priority: finding.severity === 'critical' ? 'urgent' : finding.severity,
             description_html: description });

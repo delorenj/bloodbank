@@ -78,6 +78,12 @@ export class JournalStore {
         THEN 'complete' ELSE 'partial' END
         WHERE email_id IS NOT NULL AND email_id != '' AND email_phase IS NULL`);
       this.db.exec(`
+        CREATE TABLE IF NOT EXISTS episode_reservations (
+          fingerprint TEXT PRIMARY KEY, evidence TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS comment_reservations (
+          identity TEXT PRIMARY KEY, evidence TEXT NOT NULL, created_at TEXT NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS reports_by_date ON reports(report_date);
         CREATE INDEX IF NOT EXISTS occurrences_by_date ON occurrences(report_date);
         CREATE INDEX IF NOT EXISTS occurrences_by_fingerprint ON occurrences(fingerprint);
@@ -96,6 +102,42 @@ export class JournalStore {
     const kind = checkKind(kindInput);
     if (!(field in columns[kind])) throw new Error(`Unknown ${kind} column ${field}`);
     return rowFromSql(this.db.prepare(`SELECT * FROM ${kind} WHERE ${field} = ?`).get(value));
+  }
+
+  /** Read-only lookup: an untrusted remote marker must never create a fence. */
+  getCreateReservation(fingerprint: string): { fingerprint: string; evidence: string; created_at: string } | null {
+    if (!fingerprint) throw new Error('Create reservation identity required');
+    const row = this.db.prepare('SELECT fingerprint, evidence, created_at FROM episode_reservations WHERE fingerprint = ?').get(fingerprint);
+    return row ? { fingerprint: String(row.fingerprint), evidence: String(row.evidence), created_at: String(row.created_at) } : null;
+  }
+
+  /** A reservation is never retried blindly after an uncertain remote create. */
+  reserveEpisode(fingerprint: string, evidence: string): boolean {
+    if (!fingerprint || !evidence) throw new Error('Episode identity and evidence required');
+    return this.mailTransaction(() => {
+      const result = this.db.prepare('INSERT OR IGNORE INTO episode_reservations (fingerprint, evidence, created_at) VALUES (?, ?, ?)')
+        .run(fingerprint, evidence, new Date().toISOString());
+      const row = this.db.prepare('SELECT evidence FROM episode_reservations WHERE fingerprint = ?').get(fingerprint);
+      if (!row || row.evidence !== evidence) throw new Error('Episode reservation identity conflict');
+      return result.changes === 1;
+    });
+  }
+
+  getCommentReservation(identity: string): { identity: string; evidence: string } | null {
+    if (!identity) throw new Error('Comment reservation identity required');
+    const row = this.db.prepare('SELECT identity, evidence FROM comment_reservations WHERE identity = ?').get(identity);
+    return row ? { identity: String(row.identity), evidence: String(row.evidence) } : null;
+  }
+
+  reserveComment(identity: string, evidence: string): boolean {
+    if (!identity || !evidence) throw new Error('Comment identity and evidence required');
+    return this.mailTransaction(() => {
+      const result = this.db.prepare('INSERT OR IGNORE INTO comment_reservations (identity, evidence, created_at) VALUES (?, ?, ?)')
+        .run(identity, evidence, new Date().toISOString());
+      const row = this.getCommentReservation(identity);
+      if (!row || row.evidence !== evidence) throw new Error('Comment reservation identity conflict');
+      return result.changes === 1;
+    });
   }
 
   /** Serialize the decision and persisted bytes, not just the subsequent write. */
