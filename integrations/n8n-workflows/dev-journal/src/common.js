@@ -118,6 +118,14 @@ function laterEpisode(finding, candidate, observations, priorObservations) {
   // Fail closed until per-occurrence backfill replay can be proved.
   return null;
 }
+function existingClaimedTickets(decision, issues, boardKey) {
+  // A ticket key in a disposition is a claim, not proof of an original or delivery.
+  // Record the separately corroborated native identity without promoting the claim.
+  return (decision.claimed_original_tickets || []).flatMap((key) => {
+    const matches = issues.filter((issue) => (issue.identifier || `${boardKey}-${issue.sequence_id}`) === key);
+    return matches.length === 1 && matches[0].id ? [{ key, issue_id: matches[0].id }] : [];
+  });
+}
 function validatedOriginals(finding, decision, known, issues, boardKey, boardId) {
   const refs = decision.claimed_original_tickets || [];
   const accepted = [];

@@ -319,11 +319,8 @@ test('POOL evidence survives repeated actual normal and backfill reconciliation'
     env.data.get('dev_journal_findings').push({ fingerprint, project_id: 'infra', board_id: 'pool-board',
       ticket_id: key, ticket_key: key, area: 'pool', failure_mode: fixture.title, summary: fixture.title,
       severity: 'high', status: 'open', first_seen: date, last_seen: date, last_occurrence_id: 'prior' });
-    const originalRows = (fixture.claims || []).map((original, index) => ({
-      fingerprint: `${fingerprint}:original:${index}`, project_id: 'infra', board_id: 'pool-board',
-      ticket_id: `id-${original}`, ticket_key: original, area: 'pool',
-      failure_mode: fixture.title, summary: fixture.title, status: 'resolved' }));
-    env.data.get('dev_journal_findings').push(...originalRows);
+    const originalIssues = (fixture.claims || []).map((original) => ({ id: `id-${original}`, identifier: original,
+      state: 'terminal', labels: [], description_html: '' }));
     env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint, evidence: '["historical observation"]' });
     const writes = [];
     env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
@@ -332,7 +329,7 @@ test('POOL evidence survives repeated actual normal and backfill reconciliation'
       if (req.url.endsWith('/labels/')) return { results: [{ id: 'human-id', name: 'lifecycle:human' }] };
       if (req.url.endsWith('/issues/')) return { results: [{ id: key, identifier: key, state: 'terminal',
         labels: held ? [{ id: 'human-id' }] : [], description_html: `[dev-journal:${fingerprint}]` },
-        ...originalRows.map((row) => ({ id: row.ticket_id, identifier: row.ticket_key, state: 'terminal', labels: [], description_html: '' }))] };
+        ...originalIssues] };
       if (req.url.endsWith('/comments/')) return { results: [{ id: fixture.comment_id,
         created_at: '2026-12-06T11:31:52Z', comment_html: `Owner disposition ${(fixture.claims || []).join(' ')} ${fixture.links.join(' ')}` }] };
       throw new Error(`unexpected ${req.url}`);
@@ -360,8 +357,9 @@ test('POOL evidence survives repeated actual normal and backfill reconciliation'
       assert.equal(record.action, held ? 'hold' : 'unresolved');
       assert.equal(record.ticket_key, key);
       assert.equal(record.ticket_url, `https://plane.delo.sh/33god/browse/${key}/`);
-      assert.deepEqual(record.original_tickets, fixture.claims);
+      assert.equal(record.original_tickets, null);
       assert.deepEqual(record.claimed_original_tickets, fixture.claims);
+      assert.deepEqual(record.existing_claimed_tickets, originalIssues.map((item) => ({ key: item.identifier, issue_id: item.id })));
       assert.equal(record.evidence[0].id, fixture.comment_id);
       assert.deepEqual(record.evidence[0].links, fixture.links);
     }
@@ -570,6 +568,16 @@ test('original references require unique stored fingerprint, board, ticket key a
   assert.equal(validatedOriginals(finding, { claimed_original_tickets: ['POOL-334'] }, known, [], 'POOL', 'pool-board'), null);
   assert.equal(validatedOriginals(finding, { claimed_original_tickets: ['POOL-334'] }, [...known, known[0]], issues, 'POOL', 'pool-board'), null);
   assert.equal(validatedOriginals(finding, { claimed_original_tickets: null }, known, issues, 'POOL', 'pool-board'), null);
+});
+
+test('claimed ticket existence requires one native identity without promoting the claim', () => {
+  const { existingClaimedTickets } = new Function(`${read('src/common.js')}\nreturn { existingClaimedTickets };`)();
+  const decision = { claimed_original_tickets: ['POOL-334', 'POOL-329', 'POOL-330', 'POOL-999'] };
+  const issues = [{ identifier: 'POOL-334', id: 'one' },
+    { identifier: 'POOL-329', id: 'two' }, { identifier: 'POOL-329', id: 'ambiguous' },
+    { identifier: 'POOL-330' }];
+  assert.deepEqual(existingClaimedTickets(decision, issues, 'POOL'), [{ key: 'POOL-334', issue_id: 'one' }]);
+  assert.deepEqual(existingClaimedTickets({ claimed_original_tickets: null }, issues, 'POOL'), []);
 });
 
 test('recurrence references require a known, related fingerprint', () => {

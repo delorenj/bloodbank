@@ -149,6 +149,7 @@ for (const finding of unresolved) {
     await savePending(finding, { action: decision.action, reason: decision.reason,
       ticket_key: decision.key || null, ticket_url: decision.ticket_url || null,
       evidence: decision.evidence || [], claimed_original_tickets: decision.claimed_original_tickets || null,
+      existing_claimed_tickets: existingClaimedTickets(decision, info.issues, boardKey),
       original_tickets: validatedOriginals(finding, decision, await rows('findings'), info.issues, boardKey, boardId) });
     continue;
   }

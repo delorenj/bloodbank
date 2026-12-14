@@ -259,7 +259,8 @@ for (const finding of groups.values()) {
         const originals = validatedOriginals(finding, decision, known, boardIssues, board.key, board.board_id);
         const audit = JSON.stringify({ reason: decision.reason, action: decision.action, ticket_key: decision.key || null,
           ticket_url: decision.ticket_url || null, evidence: decision.evidence || [], original_tickets: originals,
-          claimed_original_tickets: decision.claimed_original_tickets || null });
+          claimed_original_tickets: decision.claimed_original_tickets || null,
+          existing_claimed_tickets: existingClaimedTickets(decision, boardIssues, board.key) });
         errors.push(`Plane ${finding.fingerprint}: reconciliation pending ${audit}`);
         handled.push({ ...finding, ticket_key: decision.key || '', error: `reconciliation pending ${audit}` });
         continue;
