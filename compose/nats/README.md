@@ -213,3 +213,30 @@ reboot does not rerun, so after a crash run it by hand:
 ```bash
 docker compose -f ~/code/33GOD/33god-platform/compose.yaml run --rm --no-deps nats-init
 ```
+
+## Durables the server lists but cannot resolve (after a hard reset)
+
+A hard reset can leave a durable consumer's state file (`obs/<consumer>/o.dat` in the
+store) zero-filled, because the size reached disk but the data did not. nats-server 2.10
+still lists the consumer, but `CONSUMER.INFO` answers 404 and `CONSUMER.CREATE` answers
+with an empty `consumer_create_response`. Clients restart forever. nats-py raises
+`ConsumerInfo.__init__() missing ... 'name', 'stream_name', and 'created'`, and daprd 1.13
+crashes on a nil pointer in `jetstreamPubSub.Subscribe`. On 12 and 13 Dec 2026 this hit
+`aai-llm-observability-pull-v1` and `candystore-events`, and their clients looped for
+about two days.
+
+```bash
+bin/bb-consumer-doctor check          # API half: listed-but-unresolvable durables (infra-doctor runs this every minute)
+sudo bin/bb-consumer-doctor check     # also decodes every o.dat and prints the repair line
+sudo bin/bb-consumer-doctor repair BLOODBANK_EVENTS/<consumer>@<ISO-time> [...] --yes
+```
+
+`repair` finds the first stream sequence at the given time and stops the server. It
+writes a valid state that resumes there, starts the server again, and confirms the
+durable resolves. The suggested time is the moment the bad file was last written, minus
+15 minutes. That is safe only for consumers that drop duplicates by event id, which
+candystore and aai-llm-observability both do.
+
+Prevention: `33god-platform/compose.yaml` runs the server with `sync_interval: always`.
+Every JetStream write is then fsynced, consumer state included, so a reset can lose at
+most the write in flight, never a whole file.

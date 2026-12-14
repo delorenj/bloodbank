@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Find and repair JetStream durable consumers whose stored state is broken.
+
+A hard reset of the host can leave a consumer's ``o.dat`` (its ack floor and
+delivered position) zero-filled: the size reached disk but the data did not.
+nats-server 2.10 then lists the durable but cannot resolve it. CONSUMER.INFO
+answers 404, and CONSUMER.CREATE answers with an empty
+``consumer_create_response``. nats-py raises ``ConsumerInfo.__init__() missing
+... 'name'`` and daprd 1.13 crashes with a nil pointer in
+``jetstreamPubSub.Subscribe``. Both restart forever. That happened to
+``aai-llm-observability-pull-v1`` (12 Dec 03:06) and ``candystore-events``
+(13 Dec 07:42).
+
+  bb-consumer-doctor check [--json]
+      Ask the API for every durable on every stream and flag the ones it
+      cannot resolve. Run as root to also decode every o.dat on disk and flag
+      the ones with a bad header. Exits 1 if it finds anything.
+
+  sudo bb-consumer-doctor repair STREAM/CONSUMER@WHEN [...] [--yes]
+      WHEN is an ISO-8601 UTC time or ``seq:N``. Look up the first stream
+      sequence at WHEN, stop the server, write a valid o.dat that resumes
+      there, start the server and confirm the durable resolves. The server
+      restarts once for all the specs given. Pick WHEN a little before the
+      consumer stopped and rely on the consumer to drop duplicates (both
+      consumers above dedupe by event id).
+
+Uses only the standard library. Reaches NATS at ``$NATS_URL`` (default
+nats://127.0.0.1:4222) and the store through the container's ``/data/jetstream``
+mount.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlparse
+
+CONTAINER = os.environ.get("BB_NATS_CONTAINER", "bloodbank-nats")
+NATS_URL = os.environ.get("NATS_URL", "nats://127.0.0.1:4222")
+STORE_MOUNT = "/data/jetstream"  # container path given to -sd
+ACCOUNT = "$G"
+STATE_MAGIC = 22  # nats-server filestore.go: magic for consumer state
+STATE_VERSIONS = (1, 2)
+
+
+# --------------------------------------------------------------------------- NATS
+
+
+class Nats:
+    """Just enough of the NATS protocol to make JetStream API requests."""
+
+    def __init__(self, url: str = NATS_URL, timeout: float = 5.0) -> None:
+        u = urlparse(url)
+        self.sock = socket.create_connection((u.hostname or "127.0.0.1", u.port or 4222), timeout)
+        self.buf = b""
+        self._line()  # INFO
+        self.sock.sendall(b'CONNECT {"verbose":false,"pedantic":false,"name":"bb-consumer-doctor","lang":"python-stdlib","version":"1","protocol":1}\r\nPING\r\n')
+        while self._line() != b"PONG":
+            pass
+        self.inbox = f"_INBOX.{uuid.uuid4().hex}"
+        self.sock.sendall(f"SUB {self.inbox}.* 1\r\n".encode())
+
+    def _fill(self) -> None:
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise ConnectionError("NATS closed the connection")
+        self.buf += chunk
+
+    def _line(self) -> bytes:
+        while b"\r\n" not in self.buf:
+            self._fill()
+        line, self.buf = self.buf.split(b"\r\n", 1)
+        return line
+
+    def _payload(self, size: int) -> bytes:
+        while len(self.buf) < size + 2:
+            self._fill()
+        data, self.buf = self.buf[:size], self.buf[size + 2:]
+        return data
+
+    def request(self, subject: str, payload: dict | None = None) -> dict:
+        reply = f"{self.inbox}.{uuid.uuid4().hex[:8]}"
+        body = json.dumps(payload).encode() if payload is not None else b""
+        self.sock.sendall(f"PUB {subject} {reply} {len(body)}\r\n".encode() + body + b"\r\n")
+        while True:
+            line = self._line()
+            if line == b"PING":
+                self.sock.sendall(b"PONG\r\n")
+                continue
+            if line.startswith(b"-ERR"):
+                raise RuntimeError(line.decode())
+            parts = line.split()
+            if parts and parts[0] == b"MSG":
+                data = self._payload(int(parts[-1]))
+                if parts[1].decode() == reply:
+                    return json.loads(data) if data else {}
+            elif parts and parts[0] == b"HMSG":
+                hdr, total = int(parts[-2]), int(parts[-1])
+                data = self._payload(total)[hdr:]
+                if parts[1].decode() == reply:
+                    return json.loads(data) if data else {}
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+def paged(nc: Nats, subject: str, key: str) -> list[str]:
+    out: list[str] = []
+    while True:
+        r = nc.request(subject, {"offset": len(out)})
+        batch = r.get(key) or []
+        out += batch
+        if not batch or len(out) >= r.get("total", 0):
+            return out
+
+
+def stream_seq_at(nc: Nats, stream: str, when: dt.datetime) -> int:
+    """First stream sequence whose message time is >= when (binary search)."""
+    state = nc.request(f"$JS.API.STREAM.INFO.{stream}")["state"]
+    lo, hi = state["first_seq"], state["last_seq"] + 1
+    target = when.timestamp()
+
+    def ts(seq: int) -> float | None:
+        r = nc.request(f"$JS.API.STREAM.MSG.GET.{stream}", {"seq": seq, "next_by_subj": ">"})
+        if "message" not in r:
+            return None
+        return parse_time(r["message"]["time"]).timestamp()
+
+    while lo < hi:
+        mid = (lo + hi) // 2
+        t = ts(mid)
+        if t is None or t >= target:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def parse_time(s: str) -> dt.datetime:
+    s = s.rstrip("Z")
+    if "." in s:  # Go emits nanoseconds; Python takes microseconds
+        head, frac = s.split(".", 1)
+        s = f"{head}.{frac[:6]}"
+    return dt.datetime.fromisoformat(s).replace(tzinfo=dt.timezone.utc)
+
+
+# ---------------------------------------------------------------- consumer state
+
+
+def uvarint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def read_uvarint(buf: bytes, i: int) -> tuple[int, int]:
+    x = shift = 0
+    while True:
+        if i >= len(buf):
+            raise ValueError("truncated varint")
+        c = buf[i]
+        i += 1
+        x |= (c & 0x7F) << shift
+        shift += 7
+        if c < 0x80:
+            return x, i
+
+
+def encode_state(stream_seq: int, consumer_seq: int = 1) -> bytes:
+    """A v2 state with nothing pending: ack floor == delivered == stream_seq."""
+    return (bytes([STATE_MAGIC, 2]) + uvarint(consumer_seq) + uvarint(stream_seq)
+            + uvarint(consumer_seq) + uvarint(stream_seq) + uvarint(0) + uvarint(0))
+
+
+def decode_state(buf: bytes) -> dict:
+    if len(buf) < 2 or buf[0] != STATE_MAGIC or buf[1] not in STATE_VERSIONS:
+        raise ValueError(f"bad header {list(buf[:2])} (want [{STATE_MAGIC}, 1|2])")
+    i = 2
+    vals = []
+    for _ in range(4):
+        v, i = read_uvarint(buf, i)
+        vals.append(v)
+    afc, afs, dc, ds = vals
+    if ds < afs or dc < afc:
+        raise ValueError(f"delivered {dc}/{ds} behind ack floor {afc}/{afs}")
+    return {"ack_floor": {"consumer": afc, "stream": afs}, "delivered": {"consumer": dc, "stream": ds}}
+
+
+def store_root(container: str = CONTAINER) -> Path:
+    mounts = json.loads(subprocess.check_output(
+        ["docker", "inspect", container, "--format", "{{json .Mounts}}"], text=True))
+    for m in mounts:
+        if m["Destination"] == STORE_MOUNT:
+            return Path(m["Source"]) / "jetstream" / ACCOUNT / "streams"
+    raise SystemExit(f"{container} has no {STORE_MOUNT} mount")
+
+
+# ------------------------------------------------------------------------ check
+
+
+def check(args: argparse.Namespace) -> int:
+    findings: list[dict] = []
+    nc = Nats()
+    try:
+        for stream in paged(nc, "$JS.API.STREAM.NAMES", "streams"):
+            for name in paged(nc, f"$JS.API.CONSUMER.NAMES.{stream}", "consumers"):
+                r = nc.request(f"$JS.API.CONSUMER.INFO.{stream}.{name}")
+                if "error" in r or "config" not in r:
+                    findings.append({"stream": stream, "consumer": name, "kind": "unresolvable",
+                                     "detail": r.get("error", "empty consumer_info_response")})
+    finally:
+        nc.close()
+
+    disk = "skipped (run as root to read the store)"
+    try:
+        root = store_root()
+        if os.access(root, os.R_OK | os.X_OK):
+            disk = "checked"
+            for odat in sorted(root.glob("*/obs/*/o.dat")):
+                try:
+                    decode_state(odat.read_bytes())
+                except ValueError as e:
+                    mtime = dt.datetime.fromtimestamp(odat.stat().st_mtime, dt.timezone.utc)
+                    suggest = (mtime - dt.timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    findings.append({"stream": odat.parents[2].name, "consumer": odat.parent.name,
+                                     "kind": "corrupt-state", "detail": str(e),
+                                     "last_written": mtime.isoformat(),
+                                     "suggest": f"{odat.parents[2].name}/{odat.parent.name}@{suggest}"})
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        disk = f"skipped ({e})"
+
+    if args.json:
+        print(json.dumps({"ok": not findings, "disk": disk, "findings": findings}, indent=2))
+    else:
+        print(f"store on disk: {disk}")
+        for f in findings:
+            line = f"{f['kind']:15} {f['stream']}/{f['consumer']}: {f['detail']}"
+            if "suggest" in f:
+                line += f"\n                repair: sudo bb-consumer-doctor repair {f['suggest']}"
+            print(line)
+        print("ok" if not findings else f"{len(findings)} finding(s)")
+    return 0 if not findings else 1
+
+
+# ----------------------------------------------------------------------- repair
+
+
+def parse_spec(spec: str) -> tuple[str, str, str]:
+    try:
+        target, when = spec.rsplit("@", 1)
+        stream, consumer = target.split("/", 1)
+    except ValueError:
+        raise SystemExit(f"bad spec {spec!r}: want STREAM/CONSUMER@ISO-TIME or STREAM/CONSUMER@seq:N")
+    return stream, consumer, when
+
+
+def wait_healthy(container: str, timeout: float = 60) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        status = subprocess.run(["docker", "inspect", container, "--format", "{{.State.Health.Status}}"],
+                                capture_output=True, text=True).stdout.strip()
+        if status == "healthy":
+            return
+        time.sleep(1)
+    raise SystemExit(f"{container} not healthy after {timeout}s")
+
+
+def repair(args: argparse.Namespace) -> int:
+    if os.geteuid() != 0:
+        raise SystemExit("repair writes into the docker volume: run it with sudo")
+    root = store_root(args.container)
+    plan = []
+    nc = Nats()
+    try:
+        for spec in args.specs:
+            stream, consumer, when = parse_spec(spec)
+            odat = root / stream / "obs" / consumer / "o.dat"
+            if not odat.parent.is_dir():
+                raise SystemExit(f"no stored consumer {stream}/{consumer} at {odat.parent}")
+            if when.startswith("seq:"):
+                seq = int(when[4:])
+            else:
+                seq = stream_seq_at(nc, stream, parse_time(when))
+            plan.append((stream, consumer, odat, seq))
+            print(f"{stream}/{consumer}: resume at stream seq {seq} (was: {odat.read_bytes()[:12].hex() or 'empty'})")
+    finally:
+        nc.close()
+
+    if not args.yes:
+        print("dry run: pass --yes to stop the server, write the state and start it again")
+        return 0
+
+    subprocess.run(["docker", "stop", args.container], check=True, capture_output=True)
+    try:
+        for _, _, odat, seq in plan:
+            tmp = odat.with_suffix(".tmp")
+            with open(tmp, "wb") as f:
+                f.write(encode_state(seq - 1))  # last delivered = seq-1, so seq comes next
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, odat)
+    finally:
+        subprocess.run(["docker", "start", args.container], check=True, capture_output=True)
+    wait_healthy(args.container)
+
+    nc = Nats()
+    bad = 0
+    try:
+        for stream, consumer, _, seq in plan:
+            r = nc.request(f"$JS.API.CONSUMER.INFO.{stream}.{consumer}")
+            if "config" in r:
+                print(f"{stream}/{consumer}: resolves, delivered stream seq {r['delivered']['stream_seq']}, "
+                      f"{r['num_pending']} pending")
+            else:
+                bad += 1
+                print(f"{stream}/{consumer}: STILL BROKEN: {r}")
+    finally:
+        nc.close()
+    return 1 if bad else 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(fn=check)
+    r = sub.add_parser("repair")
+    r.add_argument("specs", nargs="+", metavar="STREAM/CONSUMER@WHEN")
+    r.add_argument("--yes", action="store_true")
+    r.add_argument("--container", default=CONTAINER)
+    r.set_defaults(fn=repair)
+    args = p.parse_args()
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
