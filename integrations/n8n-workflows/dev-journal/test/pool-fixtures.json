@@ -1,0 +1,6 @@
+[
+  {"key":"POOL-343","title":"Historic account-choice hold","comment_id":"f2a2bdf3-2064-4188-9b1a-489fb791c721","claims":["POOL-334"],"links":["https://plane.delo.sh/33god/browse/POOL-334/"]},
+  {"key":"POOL-344","title":"Historic integration and interface hold","comment_id":"13eea86f-b0e8-4e8a-b18b-adb6d6f8fa75","claims":["POOL-329","POOL-330"],"links":["https://s3.delo.sh/projects/green-in-between/2026-12-05/pool-329-reviewed-checkpoint/handback.md","https://s3.delo.sh/projects/green-in-between/2026-12-05/pool-330-reviewed-checkpoint/handback.md"]},
+  {"key":"POOL-345","title":"Same-account session rotation suppresses durable-notification retry","comment_id":"36e92119-57ad-4cbe-847c-5e7d0b5d0e4d","claims":null,"links":["https://github.com/delorenj/green-in-between/commit/218793bb788eb86b1dedf86c969164b431d5905b"]},
+  {"key":"POOL-346","title":"Old invitation subject has no accepting stream","comment_id":"1cb60628-cf40-44db-a488-29ce05b89d74","claims":null,"links":["https://github.com/delorenj/green-in-between/commit/cd5d51d218448df9e2c6d594a075f37fc909a2d6"]}
+]

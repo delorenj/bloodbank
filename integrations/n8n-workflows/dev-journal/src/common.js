@@ -37,7 +37,7 @@ function semanticCategory(issue) {
     /(?:not running|not active|inactive|unknown to systemd|down|unavailable|missing systemd|service not found)/i.test(description);
   const reportSubject = area === 'report-delivery' ||
     /(?:report delivery|(?:daily|nightly|published|verified|staged) reports?|report archive|archived report|delivered streak)/i.test(description);
-  const reportFailure = /(?:missing|invalid|degraded|no valid|no published|no staged|skipped|delivery gap)/i.test(description);
+  const reportFailure = /(?:missing|invalid|no valid|without (?:a )?valid (?:archived |published |staged |daily )?report|degraded|no published|no staged|skipped|delivery gap)/i.test(description);
   if (area === 'report-delivery' && reportFailure) return 'infra:report-delivery:missing-or-invalid-report';
   if (duplicateCron && missingSkills) return '';
   if (gatewayDown && (missingSkills || duplicateCron) && area !== 'gateway-units') return '';
@@ -61,16 +61,95 @@ function issueTokens(issue) {
     'issue', 'daily', 'cron', 'jobs', 'status', 'error', 'missing', 'invalid']);
   return new Set(words.filter((word) => word.length >= 4 && !ignored.has(word) && !/^\d+$/.test(word)));
 }
+function referenceFacets(issue) {
+  const text = `${issue.failure_mode || ''} ${issue.summary || ''}`.toLowerCase();
+  return {
+    completion: /\b(?:completion|completed|success(?:ful)?)\b/.test(text),
+    claim: /\b(?:claim(?:s|ed)?|assert(?:s|ed)?|report(?:s|ed)?)\b/.test(text) && /\bdeliver(?:y|ed)\b/.test(text),
+    archive: /\b(?:archive|archived|published|staged)\b/.test(text),
+    validity: /\b(?:invalid|valid|missing|without|absent)\b/.test(text),
+    transport: /\b(?:transport|smtp|resend|recipient|inbox|email|mail)\b/.test(text),
+  };
+}
 function validRecurrenceReference(issue, known) {
-  if (!known) return false;
-  const category = semanticCategory(issue), prior = semanticCategory(known);
-  if (category || prior) return Boolean(category && category === prior);
-  const tokens = issueTokens(issue), earlier = issueTokens(known);
-  const shared = [...tokens].filter((token) => earlier.has(token)).length;
-  const sameProject = canonicalProject(issue.project_id) === canonicalProject(known.project_id);
-  const sameArea = canonicalArea(issue.area) === canonicalArea(known.area);
-  return (sameProject && sameArea && shared >= 1) ||
-    ((sameProject || sameArea) && shared >= 2) || shared >= 3;
+  if (!known || !issue.project_id || !known.project_id || !issue.area || !known.area ||
+      canonicalProject(issue.project_id) !== canonicalProject(known.project_id) ||
+      canonicalArea(issue.area) !== canonicalArea(known.area)) return false;
+  const a = referenceFacets(issue), b = referenceFacets(known);
+  if (a.transport !== b.transport || a.completion !== b.completion) return false;
+  const shared = [...issueTokens(issue)].filter((token) => issueTokens(known).has(token));
+  // Generic terms alone are not evidence of a shared root cause.
+  const generic = new Set(['delivery', 'delivered', 'degraded', 'published', 'archive', 'archived',
+    'reports', 'completion', 'claims', 'claim', 'valid', 'false', 'success']);
+  const substantive = shared.filter((token) => !generic.has(token));
+  if (a.completion && b.completion && a.claim && b.claim && a.archive && b.archive && a.validity && b.validity) {
+    return shared.length >= 2 && shared.some((word) => /^(archive|archived|published|claims?|completion)$/.test(word));
+  }
+  return substantive.length >= 2;
+}
+// A new observation must carry source-owned identity and time, never report time or model timing.
+function sourceObservation(candidate) {
+  const text = String(candidate?.text || '').trim();
+  const id = String(candidate?.source_id || '').trim();
+  const timestamp = String(candidate?.observed_at || '').trim();
+  if (!id || !text || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(timestamp) ||
+      !Number.isFinite(Date.parse(timestamp))) return null;
+  return { id, timestamp: new Date(timestamp).toISOString(), text };
+}
+function laterEpisode(finding, candidate, observations, priorObservations) {
+  // Fail closed until per-occurrence backfill replay can be proved.
+  return null;
+}
+function validatedOriginals(finding, decision, known, issues, boardKey, boardId) {
+  const refs = decision.claimed_original_tickets || [];
+  const accepted = [];
+  for (const ref of refs) {
+    const rows = known.filter((row) => row.ticket_key === ref && row.ticket_id && row.board_id === boardId &&
+      row.fingerprint && validRecurrenceReference(finding, row));
+    const matches = issues.filter((issue) => (issue.identifier || `${boardKey}-${issue.sequence_id}`) === ref);
+    if (rows.length === 1 && matches.length === 1 && rows[0].ticket_id === matches[0].id) accepted.push(ref);
+  }
+  return accepted.length ? accepted : null;
+}
+// The caller supplies only resolved board labels and candidates joined by a
+// complete marker or independently validated exact key. Text is not authority.
+function reconciliationDecision(finding, candidates, boardLabels) {
+  if (!Array.isArray(boardLabels) || !boardLabels.some((label) => label?.name === 'lifecycle:human')) {
+    return { action: 'unresolved', reason: 'board lifecycle labels unavailable' };
+  }
+  if (!Array.isArray(candidates)) return { action: 'unresolved', reason: 'candidate lookup unavailable' };
+  if (candidates.length > 1) return { action: 'unresolved', reason: 'ambiguous ticket identity' };
+  if (!candidates.length) return finding.status === 'resolved'
+    ? { action: 'unresolved', reason: 'resolution claim needs owner review' } : { action: 'create' };
+  const { issue, state, comments, key, match } = candidates[0];
+  if (!issue || !key || !['marker', 'validated-reference'].includes(match) ||
+      !Array.isArray(issue.labels) || !Array.isArray(comments) || !state?.group) {
+    return { action: 'unresolved', reason: 'incomplete ticket identity, state, labels or comments' };
+  }
+  const knownLabels = new Map(boardLabels.map((label) => [label.id, label.name]));
+  const labelNames = issue.labels.map((label) => {
+    const id = typeof label === 'string' ? label : label?.id;
+    return knownLabels.get(id);
+  });
+  if (labelNames.some((name) => !name)) return { action: 'unresolved', issue, key, reason: 'unresolved issue label' };
+  const text = [issue.description_html || '', ...comments.map((c) => c.comment_html || '')].join(' ');
+  const evidence = comments.map((c) => ({ id: c.id || null, created_at: c.created_at || null,
+    links: [...new Set(String(c.comment_html || '').match(/https?:\/\/[^\s<>"']+/g) || [])],
+    referenced_tickets: [...new Set(String(c.comment_html || '').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) || [])]
+      .filter((ref) => ref !== key) }));
+  const claimed_original_tickets = [...new Set(evidence.flatMap((item) => item.referenced_tickets))];
+  const audit = { ticket_url: `https://plane.delo.sh/33god/browse/${key}/`, evidence,
+    original_tickets: null, claimed_original_tickets: claimed_original_tickets.length ? claimed_original_tickets : null };
+  if (labelNames.includes('lifecycle:human') ||
+      /\b(?:human[ -]held|do not (?:modify|change|close|comment)|on hold|owner hold|hold for (?:human|owner))\b/i.test(text)) {
+    return { action: 'hold', issue, key, reason: 'held for human', ...audit };
+  }
+  if (['completed', 'cancelled'].includes(state.group)) {
+    return { action: 'unresolved', issue, key, reason: 'terminal ticket requires owner reconciliation', ...audit };
+  }
+  if (finding.status === 'resolved') return { action: 'unresolved', issue, key,
+    reason: 'resolution claim requires owner review', evidence, original_tickets: null };
+  return { action: 'attach', issue, key };
 }
 function nyDate(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York',

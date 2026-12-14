@@ -28,6 +28,8 @@ for (const [index, line] of needs.split('\n').filter((line) => /^\s*[-*]\s+/.tes
 for (const fact of content.collector_facts) {
   if (fact.status !== 'complete' && fact.status !== 'ok') sourceCandidates.push({
     id: `collector:${fact.id}:status`, text: `${fact.status}: ${fact.summary || fact.reason || ''}`,
+    source_id: typeof fact.id === 'string' ? fact.id : null,
+    observed_at: typeof fact.observed_at === 'string' ? fact.observed_at : null,
   });
   for (const [index, caveat] of (fact.caveats || []).entries()) sourceCandidates.push({
     id: `collector:${fact.id}:caveat:${index + 1}`, text: String(caveat),
