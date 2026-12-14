@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { JournalStore } from '../../../n8n-nodes-bloodbank/src/nodes/DevJournal/JournalStore.ts';
 import { journalPrograms } from '../../../n8n-nodes-bloodbank/src/nodes/DevJournal/programs.generated.ts';
@@ -22,13 +23,14 @@ function fixture(t) {
   const helpers = (store) => ({
     journalRows: (...args) => store.rows(...args), journalOne: (...args) => store.one(...args),
     journalUpsert: (...args) => store.upsert(...args), journalReserveMail: (...args) => store.reserveMail(...args),
+    journalPromoteBackfill: (...args) => store.promoteBackfill(...args),
     journalSettleMail: (...args) => store.settleMail(...args),
     httpRequest: async (request) => request.url.includes('/v1/registry') ?
       { projects: { infra: { ticket_provider: { type: 'plane', state: 'linked', workspace: '33god', board_id: 'infra-board', identifier: 'INFR' } } } } :
       { note_id: 'fake-note' },
     httpRequestWithAuthentication: async () => { throw Error('unexpected fake Plane call'); },
   });
-  return { a, b, helpers };
+  return { a, b, helpers, path: join(dir, 'journal.sqlite') };
 }
 const run = (operation, helpers, input = {}, ctx = {}) => new AsyncFunction('helpers', '$input', 'ctx', 'Date', journalPrograms[operation])(
   helpers, { first: () => ({ json: input }), all: () => [{ json: input }] }, ctx, FixedDate);
@@ -39,10 +41,8 @@ const event = (date = '2026-12-13', generation = 'real-1') => ({ id: 'event-1',
     report: { report_date: date, run_id: 'run-1', sections: [] } } } });
 const row = (s, key) => s.one('reports', 'report_key', key);
 
-test('refused publication, missing notice, late same-generation ingress and real processing remain distinct', async (t) => {
+test('missing notice, late same-generation ingress and real processing remain distinct', async (t) => {
   const { a, helpers } = fixture(t), h = helpers(a);
-  const send = async () => { throw Error('fake connection refused'); };
-  await assert.rejects(send, /refused/);
   const notice = (await run('deadlineMail', h))[0].json;
   assert.match(notice.email.text, /extraction has not been attempted; the issue count is unknown/);
   assert.match(notice.email.text, /does not retry snapshot publication/);
@@ -74,8 +74,11 @@ test('refused publication, missing notice, late same-generation ingress and real
 });
 
 test('wrong-date and historical backfill do not stand in for the due date or mutate a held row', async (t) => {
-  const { a, helpers } = fixture(t), h = helpers(a);
-  await run('ingest', h, event('2026-12-12'));
+  const { a, helpers } = fixture(t), h = helpers(a), old = event('2026-12-12');
+  await run('ingest', h, { ...old.data, source_event_id: old.id, backfill: true, content_sha256: old.data.content.content_sha256 });
+  const oldBefore = row(a, '2026-12-12:real-1');
+  await run('ingest', h, old);
+  assert.deepEqual(row(a, '2026-12-12:real-1'), oldBefore);
   const historical = event(); historical.data.content.generation_id = 'held';
   const data = { ...historical.data, source_event_id: historical.id, backfill: true,
     content_sha256: historical.data.content.content_sha256 };
@@ -85,12 +88,14 @@ test('wrong-date and historical backfill do not stand in for the due date or mut
   const before = row(a, '2026-12-13:held');
   const notice = (await run('deadlineMail', h))[0].json;
   assert.equal(notice.report_key, '2026-12-13:missing');
+  assert.match(notice.email.text, /verified snapshot is stored as backfill/);
+  assert.doesNotMatch(notice.email.text, /snapshot has not reached/);
   await run('ingest', h, historical);
   assert.deepEqual(row(a, '2026-12-13:held'), before);
 });
 
 test('pending mail retries on processor only when due, preserving frozen bytes and lease across lanes', async (t) => {
-  const { a, b, helpers } = fixture(t), h = helpers(a), other = helpers(b);
+  const { a, b, helpers, path } = fixture(t), h = helpers(a), other = helpers(b);
   const mail = (await run('deadlineMail', h))[0].json;
   const fail = await run('recordEmail', h, { error: 'fake ambiguous timeout' }, { mail });
   assert.equal(fail[0].json.delivered, false);
@@ -99,8 +104,10 @@ test('pending mail retries on processor only when due, preserving frozen bytes a
   assert.deepEqual(await run('selectReport', other), []);
   assert.deepEqual(await run('deadlineMail', other), []);
   assert.deepEqual(row(a, mail.report_key), before);
-  a.upsert('reports', 'report_key', mail.report_key, { next_attempt_at: '2000-01-01T00:00:00.000Z',
-    processing_lease_until: '2099-01-01T00:00:00.000Z' });
+  a.upsert('reports', 'report_key', mail.report_key, { processing_lease_until: '2099-01-01T00:00:00.000Z' });
+  const sql = new DatabaseSync(path);
+  sql.prepare('UPDATE reports SET mail_next_attempt_at = ? WHERE report_key = ?').run('2000-01-01T00:00:00.000Z', mail.report_key);
+  sql.close();
   before = row(a, mail.report_key);
   const [selected, deadline] = await Promise.all([run('selectReport', h), run('deadlineMail', other)]);
   assert.deepEqual(selected[0].json.mail_retry, mail);
@@ -138,6 +145,94 @@ test('deadline date selection at 07:00, year rollover and DST; off-hour limitati
     assert.equal(output[0].json.report_date, selected, timestamp);
     if (selected !== closed) assert.ok(timestamp === '2026-12-14T10:59:59Z' || timestamp === '2026-11-02T04:30:00Z');
   }
+});
+
+test('untouched same-generation current live duplicate promotes atomically without changing other fields', async (t) => {
+  const { a, helpers } = fixture(t), h = helpers(a), live = event();
+  const backfill = { ...live.data, source_event_id: live.id, backfill: true, content_sha256: live.data.content.content_sha256 };
+  await run('ingest', h, backfill);
+  const before = row(a, '2026-12-13:real-1');
+  assert.equal((await run('ingest', h, live))[0].json.already_received, true);
+  assert.deepEqual(row(a, before.report_key), { ...before, backfill: false });
+  const selected = (await run('selectReport', h))[0].json;
+  assert.equal(selected.report_key, before.report_key);
+  const response = { choices: [{ message: { content: JSON.stringify({ findings: [], non_issues: [] }) } }] };
+  const processed = (await run('processReport', h, response, { selected }))[0].json;
+  assert.equal(processed.backfill, false);
+  assert.equal((await run('prepareEmail', h, processed))[0].json.report_key, before.report_key);
+});
+
+test('settled, ambiguous and leased backfills stay held on live duplicate', async (t) => {
+  for (const hold of ['complete', 'lease', 'due', 'sent', 'ambiguous']) {
+    const { a, helpers } = fixture(t), h = helpers(a), live = event();
+    await run('ingest', h, { ...live.data, source_event_id: live.id, backfill: true, content_sha256: live.data.content.content_sha256 });
+    const key = '2026-12-13:real-1';
+    if (hold === 'complete') a.upsert('reports', 'report_key', key, { status: 'complete' });
+    if (hold === 'lease') a.upsert('reports', 'report_key', key, { processing_lease_until: '2099-01-01T00:00:00.000Z' });
+    if (hold === 'due') a.upsert('reports', 'report_key', key, { next_attempt_at: '2099-01-01T00:00:00.000Z' });
+    if (hold === 'sent' || hold === 'ambiguous') {
+      const identity = `dev-journal-v2:${key}:${'a'.repeat(64)}:partial`;
+      const mail = { report_key: key, email_phase: 'partial', mail_key: identity, email_hash: identity, email: { text: 'frozen' } };
+      a.reserveMail(key, mail);
+      a.settleMail(mail, hold === 'sent' ? 'receipt' : null, 'timeout');
+    }
+    const before = row(a, key);
+    await run('ingest', h, live);
+    assert.deepEqual(row(a, key), before, hold);
+    const notice = (await run('deadlineMail', h))[0].json;
+    assert.match(notice.email.text, /snapshot is stored as backfill/);
+    assert.doesNotMatch(notice.email.text, /snapshot has not reached/);
+  }
+});
+
+for (const result of ['complete', 'partial']) test(`in-flight ${result} extraction cannot overwrite independent mail due`, async (t) => {
+  const { a, b, helpers, path } = fixture(t), first = helpers(a), second = helpers(b);
+  await run('ingest', first, event());
+  const selected = (await run('selectReport', first))[0].json;
+  const claimed = row(a, selected.report_key);
+  const mail = (await run('deadlineMail', second))[0].json;
+  await run('recordEmail', second, { error: 'ambiguous timeout' }, { mail });
+  const pending = row(b, selected.report_key);
+  assert.ok(Date.parse(pending.mail_next_attempt_at) > Date.now());
+  assert.equal(pending.processing_lease_until, claimed.processing_lease_until);
+  const input = result === 'complete' ? { choices: [{ message: { content: JSON.stringify({ findings: [], non_issues: [] }) } }] } : { error: 'fake extractor unavailable' };
+  assert.equal((await run('processReport', first, input, { selected }))[0].json.status, result);
+  const after = row(b, selected.report_key);
+  assert.equal(after.mail_next_attempt_at, pending.mail_next_attempt_at);
+  assert.equal(after.pending_email, pending.pending_email);
+  assert.equal(after.processing_lease_until, '');
+  assert.equal(result === 'complete' ? after.next_attempt_at === '' : Boolean(after.next_attempt_at), true);
+  assert.deepEqual(await run('selectReport', second), []);
+  const sql = new DatabaseSync(path);
+  sql.prepare('UPDATE reports SET mail_next_attempt_at = ? WHERE report_key = ?').run('2000-01-01T00:00:00.000Z', selected.report_key);
+  sql.close();
+  assert.deepEqual((await run('selectReport', second))[0].json.mail_retry, mail);
+});
+
+test('legacy pending mail migrates shared due once without changing bytes, receipt or lease', (t) => {
+  const { a, b, path } = fixture(t);
+  const key = '2026-12-13:legacy';
+  a.upsert('reports', 'report_key', key, { report_key: key, content_sha256: 'abc', status: 'pending',
+    next_attempt_at: '2099-01-01T00:00:00.000Z', processing_lease_until: '2099-01-02T00:00:00.000Z', errors: '[]' });
+  const identity = `dev-journal-v2:${key}:abc:partial`;
+  const mail = { report_key: key, email_phase: 'partial', email_hash: identity, mail_key: identity, email: { text: 'frozen legacy' } };
+  a.reserveMail(key, mail);
+  a.close(); b.close();
+  const db = new DatabaseSync(path);
+  db.exec("UPDATE reports SET email_id = 'prior-receipt', email_hash = 'prior-hash', email_phase = 'partial', email_receipts = '[{\"id\":\"prior-receipt\"}]'");
+  db.exec('ALTER TABLE reports DROP COLUMN mail_next_attempt_at'); db.close();
+  const migrated = new JournalStore(path);
+  try {
+    const before = row(migrated, key);
+    assert.equal(before.mail_next_attempt_at, '2099-01-01T00:00:00.000Z');
+    assert.equal(before.processing_lease_until, '2099-01-02T00:00:00.000Z');
+    assert.equal(before.pending_email, JSON.stringify(mail));
+    assert.equal(before.email_id, 'prior-receipt');
+    assert.equal(before.email_receipts, '[{"id":"prior-receipt"}]');
+    assert.equal(migrated.reserveMail(key, null), null);
+    migrated.upsert('reports', 'report_key', key, { next_attempt_at: '' });
+    assert.equal(row(migrated, key).mail_next_attempt_at, before.mail_next_attempt_at);
+  } finally { migrated.close(); }
 });
 
 test('generated processor routes frozen retries away from extractor', () => {

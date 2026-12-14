@@ -13,7 +13,7 @@ const columns: Record<Kind, Record<string, string>> = {
     status: 'TEXT', note_id: 'TEXT', email_id: 'TEXT', email_hash: 'TEXT', email_sent_at: 'TEXT',
     processing_lease_until: 'TEXT', next_attempt_at: 'TEXT', attempts: 'INTEGER',
     errors: 'TEXT', processed_at: 'TEXT', received_at: 'TEXT',
-    email_phase: 'TEXT', pending_email: 'TEXT', email_receipts: 'TEXT',
+    email_phase: 'TEXT', pending_email: 'TEXT', email_receipts: 'TEXT', mail_next_attempt_at: 'TEXT',
   },
   findings: {
     fingerprint: 'TEXT PRIMARY KEY', project_id: 'TEXT', board_id: 'TEXT', ticket_id: 'TEXT',
@@ -72,6 +72,13 @@ export class JournalStore {
         .map((column) => column.name));
       for (const name of ['email_phase', 'pending_email', 'email_receipts']) {
         if (!reportColumns.has(name)) this.db.exec(`ALTER TABLE reports ADD COLUMN ${name} TEXT`);
+      }
+      if (!reportColumns.has('mail_next_attempt_at')) {
+        this.db.exec("ALTER TABLE reports ADD COLUMN mail_next_attempt_at TEXT");
+        // Existing frozen reservations inherited the old shared retry deadline.
+        if (reportColumns.has('next_attempt_at')) {
+          this.db.exec("UPDATE reports SET mail_next_attempt_at = next_attempt_at WHERE pending_email IS NOT NULL AND pending_email != ''");
+        }
       }
       // Infer old receipts before processing can overwrite status; never remove history.
       this.db.exec(`UPDATE reports SET email_phase = CASE WHEN status = 'complete'
@@ -140,13 +147,27 @@ export class JournalStore {
     });
   }
 
+  /** Promote only an untouched, unsent current-date backfill joined to the same live event. */
+  promoteBackfill(reportKey: string, eventId: string, runId: string, hash: string): boolean {
+    return this.mailTransaction(() => {
+      const row = this.one('reports', 'report_key', reportKey);
+      if (!row || !row.backfill || row.source_event_id !== eventId || row.run_id !== runId ||
+          row.content_sha256 !== hash || row.status !== 'pending' || Number(row.attempts || 0) !== 0 ||
+          row.processing_lease_until || row.next_attempt_at || row.mail_next_attempt_at || row.processed_at ||
+          row.email_id || row.email_hash || row.email_phase || row.email_sent_at || row.pending_email ||
+          (row.email_receipts && row.email_receipts !== '[]')) return false;
+      this.db.prepare('UPDATE reports SET backfill = 0 WHERE report_key = ?').run(reportKey);
+      return true;
+    });
+  }
+
   /** Serialize the decision and persisted bytes, not just the subsequent write. */
   reserveMail(reportKey: string, candidate: JournalRow | null): JournalRow | null {
     return this.mailTransaction(() => {
       const row = this.one('reports', 'report_key', reportKey);
       if (!row) throw new Error(`Missing mail report ${reportKey}`);
       if (row.pending_email) {
-        const due = row.next_attempt_at ? Date.parse(String(row.next_attempt_at)) : 0;
+        const due = row.mail_next_attempt_at ? Date.parse(String(row.mail_next_attempt_at)) : 0;
         if (!Number.isFinite(due) || due > Date.now()) return null;
         return JSON.parse(String(row.pending_email)) as JournalRow;
       }
@@ -160,7 +181,7 @@ export class JournalStore {
       // Historical receipts consume partial; completion permanently closes both slots.
       if (row.email_id && (phase === 'partial' || row.email_phase === 'complete' ||
           row.email_hash === `dev-journal-v2:${reportKey}:${row.content_sha256 || ''}:complete`)) return null;
-      this.db.prepare('UPDATE reports SET pending_email = ? WHERE report_key = ?')
+      this.db.prepare("UPDATE reports SET pending_email = ?, mail_next_attempt_at = '' WHERE report_key = ?")
         .run(JSON.stringify(candidate), reportKey);
       return candidate;
     });
@@ -179,7 +200,7 @@ export class JournalStore {
       }
       if (!receiptId) {
         const errors = [...new Set([...JSON.parse(String(row.errors || '[]')), reason])];
-        this.db.prepare('UPDATE reports SET errors = ?, next_attempt_at = ? WHERE report_key = ?')
+        this.db.prepare('UPDATE reports SET errors = ?, mail_next_attempt_at = ? WHERE report_key = ?')
           .run(JSON.stringify(errors), new Date(Date.now() + 10 * 60 * 1000).toISOString(), String(mail.report_key));
         return true;
       }
@@ -191,7 +212,7 @@ export class JournalStore {
       const at = new Date().toISOString();
       receipts.push({ id: receiptId, key: mail.mail_key, phase: mail.email_phase, at });
       this.db.prepare(`UPDATE reports SET email_id = ?, email_hash = ?, email_phase = ?,
-        email_sent_at = ?, pending_email = '', email_receipts = ? WHERE report_key = ?`)
+        email_sent_at = ?, pending_email = '', mail_next_attempt_at = '', email_receipts = ? WHERE report_key = ?`)
         .run(receiptId, String(mail.email_hash), String(mail.email_phase), at,
           JSON.stringify(receipts), String(mail.report_key));
       return true;
@@ -236,7 +257,7 @@ export class JournalStore {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (kind === 'reports' && this.one(kind, field, value)) {
-        const protectedFields = ['email_id', 'email_hash', 'email_phase', 'email_sent_at', 'pending_email', 'email_receipts'];
+        const protectedFields = ['email_id', 'email_hash', 'email_phase', 'email_sent_at', 'pending_email', 'email_receipts', 'mail_next_attempt_at'];
         if (names.some((name) => protectedFields.includes(name))) {
           throw new Error('Existing mail state requires reserveMail/settleMail');
         }

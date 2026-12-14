@@ -19,8 +19,12 @@ for (const item of $input.all()) {
   const reportKey = `${date}:${content.generation_id}`;
   const existing = await one('reports', 'report_key', reportKey);
   if (existing && (existing.content_sha256 !== content.content_sha256 ||
-      existing.source_event_id !== eventId)) {
+      existing.source_event_id !== eventId || existing.run_id !== runId)) {
     throw new Error(`Immutable report generation changed: ${reportKey}`);
+  }
+  if (existing && !backfill && existing.backfill &&
+      date === nyDate(new Date(Date.now() - 24 * 60 * 60 * 1000))) {
+    await helpers.journalPromoteBackfill(reportKey, eventId, runId, content.content_sha256);
   }
   if (!existing) await upsert('reports', 'report_key', reportKey, {
     report_key: reportKey,
