@@ -14,7 +14,10 @@ answers 404, and CONSUMER.CREATE answers with an empty
   bb-consumer-doctor check [--json]
       Ask the API for every durable on every stream and flag the ones it
       cannot resolve. Run as root to also decode every o.dat on disk and flag
-      the ones with a bad header. Exits 1 if it finds anything.
+      the ones NATS itself would refuse to decode. Exits 0 when clean, 1 on a
+      confirmed finding, and 2 when the check could not finish (NATS down or an
+      API error). infra-doctor reads 2 as WARN, so a NATS restart is not paged
+      as corruption.
 
   sudo bb-consumer-doctor repair STREAM/CONSUMER@WHEN [...] [--yes]
       WHEN is an ISO-8601 UTC time or ``seq:N``. Look up the first stream
@@ -48,6 +51,17 @@ STORE_MOUNT = "/data/jetstream"  # container path given to -sd
 ACCOUNT = "$G"
 STATE_MAGIC = 22  # nats-server filestore.go: magic for consumer state
 STATE_VERSIONS = (1, 2)
+HBIT = 1 << 63
+ERR_CONSUMER_NOT_FOUND = 10014
+ERR_NO_MESSAGE = 10037
+
+
+class Indeterminate(Exception):
+    """The check could not finish, so it can't say OK or broken."""
+
+
+def api_error(r: dict) -> dict | None:
+    return r.get("error") if isinstance(r, dict) else {"description": "non-object reply"}
 
 
 # --------------------------------------------------------------------------- NATS
@@ -62,8 +76,14 @@ class Nats:
         self.buf = b""
         self._line()  # INFO
         self.sock.sendall(b'CONNECT {"verbose":false,"pedantic":false,"name":"bb-consumer-doctor","lang":"python-stdlib","version":"1","protocol":1}\r\nPING\r\n')
-        while self._line() != b"PONG":
-            pass
+        while True:
+            line = self._line()
+            if line == b"PONG":
+                break
+            if line == b"PING":
+                self.sock.sendall(b"PONG\r\n")
+            elif line.startswith(b"-ERR"):
+                raise ConnectionError(line.decode())
         self.inbox = f"_INBOX.{uuid.uuid4().hex}"
         self.sock.sendall(f"SUB {self.inbox}.* 1\r\n".encode())
 
@@ -115,23 +135,37 @@ def paged(nc: Nats, subject: str, key: str) -> list[str]:
     out: list[str] = []
     while True:
         r = nc.request(subject, {"offset": len(out)})
+        if api_error(r) or "total" not in r:
+            raise Indeterminate(f"{subject}: {api_error(r) or 'reply without total'}")
         batch = r.get(key) or []
         out += batch
-        if not batch or len(out) >= r.get("total", 0):
+        if len(out) >= r["total"]:
             return out
+        if not batch:
+            raise Indeterminate(f"{subject}: page at offset {len(out)} empty before total {r['total']}")
 
 
 def stream_seq_at(nc: Nats, stream: str, when: dt.datetime) -> int:
     """First stream sequence whose message time is >= when (binary search)."""
-    state = nc.request(f"$JS.API.STREAM.INFO.{stream}")["state"]
+    info = nc.request(f"$JS.API.STREAM.INFO.{stream}")
+    if api_error(info):
+        raise SystemExit(f"STREAM.INFO {stream}: {api_error(info)}")
+    state = info["state"]
     lo, hi = state["first_seq"], state["last_seq"] + 1
     target = when.timestamp()
 
-    def ts(seq: int) -> float | None:
+    def next_msg(seq: int) -> dict | None:
         r = nc.request(f"$JS.API.STREAM.MSG.GET.{stream}", {"seq": seq, "next_by_subj": ">"})
-        if "message" not in r:
-            return None
-        return parse_time(r["message"]["time"]).timestamp()
+        err = api_error(r)
+        if err:
+            if err.get("err_code") == ERR_NO_MESSAGE:
+                return None
+            raise SystemExit(f"STREAM.MSG.GET {stream} seq {seq}: {err}")
+        return r["message"]
+
+    def ts(seq: int) -> float | None:
+        m = next_msg(seq)
+        return None if m is None else parse_time(m["time"]).timestamp()
 
     while lo < hi:
         mid = (lo + hi) // 2
@@ -140,7 +174,8 @@ def stream_seq_at(nc: Nats, stream: str, when: dt.datetime) -> int:
             hi = mid
         else:
             lo = mid + 1
-    return lo
+    m = next_msg(lo) if lo <= state["last_seq"] else None
+    return m["seq"] if m else lo  # first retained message at/after lo (skips interior deletes)
 
 
 def parse_time(s: str) -> dt.datetime:
@@ -155,6 +190,8 @@ def parse_time(s: str) -> dt.datetime:
 
 
 def uvarint(n: int) -> bytes:
+    if not 0 <= n < 1 << 64:
+        raise ValueError(f"uvarint out of range: {n}")
     out = bytearray()
     while True:
         b = n & 0x7F
@@ -181,22 +218,54 @@ def read_uvarint(buf: bytes, i: int) -> tuple[int, int]:
 
 def encode_state(stream_seq: int, consumer_seq: int = 1) -> bytes:
     """A v2 state with nothing pending: ack floor == delivered == stream_seq."""
+    if not 0 <= stream_seq < HBIT:
+        raise ValueError(f"stream seq out of range: {stream_seq}")
     return (bytes([STATE_MAGIC, 2]) + uvarint(consumer_seq) + uvarint(stream_seq)
             + uvarint(consumer_seq) + uvarint(stream_seq) + uvarint(0) + uvarint(0))
 
 
 def decode_state(buf: bytes) -> dict:
+    """Port of nats-server 2.10.29 decodeConsumerState: raises where it errors, accepts what it accepts."""
     if len(buf) < 2 or buf[0] != STATE_MAGIC or buf[1] not in STATE_VERSIONS:
         raise ValueError(f"bad header {list(buf[:2])} (want [{STATE_MAGIC}, 1|2])")
-    i = 2
-    vals = []
-    for _ in range(4):
-        v, i = read_uvarint(buf, i)
-        vals.append(v)
-    afc, afs, dc, ds = vals
-    if ds < afs or dc < afc:
-        raise ValueError(f"delivered {dc}/{ds} behind ack floor {afc}/{afs}")
-    return {"ack_floor": {"consumer": afc, "stream": afs}, "delivered": {"consumer": dc, "stream": ds}}
+    version, i = buf[1], 2
+
+    def seq() -> int | None:
+        nonlocal i
+        try:
+            v, i = read_uvarint(buf, i)
+            return v
+        except ValueError:
+            return None
+
+    def svarint() -> int | None:
+        u = seq()
+        return None if u is None else (u >> 1) ^ -(u & 1)
+
+    afc, afs, dc, ds = (seq() for _ in range(4))
+    if None in (afc, afs, dc, ds):
+        raise ValueError("truncated before the four sequence fields")
+    if version == 1:  # v1 stored delivered relative to the ack floor
+        if afc > 1:
+            dc += afc - 1
+        if afs > 1:
+            ds += afs - 1
+    if afs & HBIT or ds & HBIT:
+        raise ValueError("sequence has the high bit set")
+    pending = seq() or 0  # NATS reads a missing tail as zero
+    if pending:
+        if svarint() is None:
+            raise ValueError("truncated pending timestamp base")
+        for _ in range(pending):
+            sseq = seq()
+            if version == 2:
+                seq()
+            if svarint() is None or sseq is None:
+                raise ValueError("truncated pending entry")
+            if sseq + afs == 0:
+                raise ValueError("pending entry with stream seq 0")
+    return {"version": version, "ack_floor": {"consumer": afc, "stream": afs},
+            "delivered": {"consumer": dc, "stream": ds}, "pending": pending}
 
 
 def store_root(container: str = CONTAINER) -> Path:
@@ -211,18 +280,41 @@ def store_root(container: str = CONTAINER) -> Path:
 # ------------------------------------------------------------------------ check
 
 
-def check(args: argparse.Namespace) -> int:
-    findings: list[dict] = []
+def consumer_info(nc: Nats, stream: str, name: str) -> dict:
+    return nc.request(f"$JS.API.CONSUMER.INFO.{stream}.{name}")
+
+
+def api_findings(findings: list[dict]) -> None:
     nc = Nats()
     try:
         for stream in paged(nc, "$JS.API.STREAM.NAMES", "streams"):
             for name in paged(nc, f"$JS.API.CONSUMER.NAMES.{stream}", "consumers"):
-                r = nc.request(f"$JS.API.CONSUMER.INFO.{stream}.{name}")
-                if "error" in r or "config" not in r:
+                r = consumer_info(nc, stream, name)
+                if "config" in r:
+                    continue
+                time.sleep(2)  # a consumer mid-create or mid-restart can blink; ask once more
+                r = consumer_info(nc, stream, name)
+                if "config" in r:
+                    continue
+                err = api_error(r) or {}
+                if err.get("err_code") == ERR_CONSUMER_NOT_FOUND or not err:
+                    # Listed by CONSUMER.NAMES yet not found (or an empty reply): the broken-state signature.
                     findings.append({"stream": stream, "consumer": name, "kind": "unresolvable",
-                                     "detail": r.get("error", "empty consumer_info_response")})
+                                     "detail": err or "empty consumer_info_response"})
+                else:
+                    raise Indeterminate(f"CONSUMER.INFO {stream}.{name}: {err}")
     finally:
         nc.close()
+
+
+def check(args: argparse.Namespace) -> int:
+    findings: list[dict] = []
+    try:
+        api_findings(findings)
+    except (Indeterminate, OSError, ConnectionError, RuntimeError, ValueError) as e:
+        msg = f"indeterminate: {type(e).__name__}: {e}"
+        print(json.dumps({"ok": None, "error": msg}) if args.json else msg)
+        return 2
 
     disk = "skipped (run as root to read the store)"
     try:
@@ -288,14 +380,25 @@ def repair(args: argparse.Namespace) -> int:
         for spec in args.specs:
             stream, consumer, when = parse_spec(spec)
             odat = root / stream / "obs" / consumer / "o.dat"
-            if not odat.parent.is_dir():
-                raise SystemExit(f"no stored consumer {stream}/{consumer} at {odat.parent}")
+            if not odat.is_file():
+                raise SystemExit(f"no stored consumer state {stream}/{consumer} at {odat}")
+            info = nc.request(f"$JS.API.STREAM.INFO.{stream}")
+            if api_error(info):
+                raise SystemExit(f"STREAM.INFO {stream}: {api_error(info)}")
+            first, last = info["state"]["first_seq"], info["state"]["last_seq"]
             if when.startswith("seq:"):
-                seq = int(when[4:])
+                try:
+                    seq = int(when[4:])
+                except ValueError:
+                    raise SystemExit(f"bad sequence in {spec!r}")
             else:
                 seq = stream_seq_at(nc, stream, parse_time(when))
-            plan.append((stream, consumer, odat, seq))
-            print(f"{stream}/{consumer}: resume at stream seq {seq} (was: {odat.read_bytes()[:12].hex() or 'empty'})")
+            if not 1 <= seq <= last + 1:
+                raise SystemExit(f"{spec}: seq {seq} outside 1..{last + 1} (stream holds {first}..{last})")
+            st = odat.stat()
+            plan.append((stream, consumer, odat, seq, st.st_uid, st.st_gid, st.st_mode & 0o777))
+            print(f"{stream}/{consumer}: resume at stream seq {seq} (stream holds {first}..{last}; "
+                  f"stored state starts {odat.read_bytes()[:12].hex() or 'empty'})")
     finally:
         nc.close()
 
@@ -303,31 +406,57 @@ def repair(args: argparse.Namespace) -> int:
         print("dry run: pass --yes to stop the server, write the state and start it again")
         return 0
 
-    subprocess.run(["docker", "stop", args.container], check=True, capture_output=True)
+    stop = subprocess.run(["docker", "stop", args.container], capture_output=True, text=True)
+    running = subprocess.run(["docker", "inspect", args.container, "--format", "{{.State.Running}}"],
+                             capture_output=True, text=True).stdout.strip()
+    if stop.returncode != 0 or running != "false":
+        raise SystemExit(f"{args.container} did not stop ({stop.stderr.strip()}); nothing written")
+    written, failed = [], []
     try:
-        for _, _, odat, seq in plan:
-            tmp = odat.with_suffix(".tmp")
-            with open(tmp, "wb") as f:
-                f.write(encode_state(seq - 1))  # last delivered = seq-1, so seq comes next
-                f.flush()
-                os.fsync(f.fileno())
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, odat)
+        for stream, consumer, odat, seq, uid, gid, mode in plan:
+            try:
+                tmp = odat.with_name("o.dat.doctor-tmp")
+                with open(tmp, "wb") as f:
+                    f.write(encode_state(seq - 1))  # last delivered = seq-1, so seq comes next
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chown(tmp, uid, gid)
+                os.chmod(tmp, mode)
+                os.replace(tmp, odat)
+                dfd = os.open(odat.parent, os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+                written.append(f"{stream}/{consumer}")
+            except OSError as e:
+                failed.append(f"{stream}/{consumer}: {e}")
     finally:
-        subprocess.run(["docker", "start", args.container], check=True, capture_output=True)
+        start = subprocess.run(["docker", "start", args.container], capture_output=True, text=True)
+    if start.returncode != 0:
+        print(f"FAILED to start {args.container}: {start.stderr.strip()}\n"
+              f"wrote: {written or 'nothing'}; failed: {failed or 'none'}\n"
+              f"recover: fix the error above, then `docker start {args.container}`", file=sys.stderr)
+        return 3
+    if failed:
+        print(f"PARTIAL: wrote {written or 'nothing'}; failed {failed}", file=sys.stderr)
     wait_healthy(args.container)
 
     nc = Nats()
-    bad = 0
+    bad = len(failed)
     try:
-        for stream, consumer, _, seq in plan:
-            r = nc.request(f"$JS.API.CONSUMER.INFO.{stream}.{consumer}")
-            if "config" in r:
-                print(f"{stream}/{consumer}: resolves, delivered stream seq {r['delivered']['stream_seq']}, "
-                      f"{r['num_pending']} pending")
-            else:
+        for stream, consumer, _, seq, *_ in plan:
+            r = consumer_info(nc, stream, consumer)
+            if "config" not in r:
                 bad += 1
                 print(f"{stream}/{consumer}: STILL BROKEN: {r}")
+                continue
+            got = r["delivered"]["stream_seq"]
+            # Clients may already have pulled since the restart, so >= is the check.
+            ok = got >= seq - 1
+            bad += not ok
+            print(f"{stream}/{consumer}: resolves, delivered stream seq {got} (want >= {seq - 1}), "
+                  f"{r['num_pending']} pending{'' if ok else '  <-- CURSOR DID NOT LOAD'}")
     finally:
         nc.close()
     return 1 if bad else 0
