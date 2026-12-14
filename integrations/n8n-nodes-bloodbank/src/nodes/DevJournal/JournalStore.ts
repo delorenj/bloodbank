@@ -80,6 +80,26 @@ export class JournalStore {
           this.db.exec("UPDATE reports SET mail_next_attempt_at = next_attempt_at WHERE pending_email IS NOT NULL AND pending_email != ''");
         }
       }
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS journal_write_context (suppress_legacy_due INTEGER NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS reports_capture_legacy_retry_due
+        AFTER UPDATE OF next_attempt_at ON reports
+        WHEN NOT EXISTS (SELECT 1 FROM journal_write_context WHERE suppress_legacy_due = 1)
+          AND NEW.pending_email IS NOT NULL AND NEW.pending_email != ''
+          AND NEW.next_attempt_at IS NOT NULL AND NEW.next_attempt_at != ''
+          AND (NEW.mail_next_attempt_at IS NULL OR NEW.mail_next_attempt_at = '' OR
+            (julianday(NEW.mail_next_attempt_at) IS NOT NULL AND
+              (julianday(NEW.next_attempt_at) IS NULL OR julianday(NEW.next_attempt_at) > julianday(NEW.mail_next_attempt_at))))
+        BEGIN
+          UPDATE reports SET mail_next_attempt_at = NEW.next_attempt_at WHERE report_key = NEW.report_key;
+        END;
+        CREATE TRIGGER IF NOT EXISTS reports_clear_settled_mail_due
+        AFTER UPDATE OF pending_email ON reports
+        WHEN (NEW.pending_email IS NULL OR NEW.pending_email = '') AND OLD.pending_email IS NOT NULL AND OLD.pending_email != ''
+        BEGIN
+          UPDATE reports SET mail_next_attempt_at = '' WHERE report_key = NEW.report_key;
+        END;
+      `);
       // Infer old receipts before processing can overwrite status; never remove history.
       this.db.exec(`UPDATE reports SET email_phase = CASE WHEN status = 'complete'
         THEN 'complete' ELSE 'partial' END
@@ -147,6 +167,22 @@ export class JournalStore {
     });
   }
 
+  /** Claim exactly the snapshot selected, before any asynchronous enrichment. */
+  claimReport(snapshot: JournalRow, now: number): boolean {
+    return this.mailTransaction(() => {
+      const row = this.one('reports', 'report_key', String(snapshot.report_key));
+      if (!row || JSON.stringify(row) !== JSON.stringify(snapshot)) return false;
+      const retry = row.next_attempt_at ? Date.parse(String(row.next_attempt_at)) : 0;
+      const lease = row.processing_lease_until ? Date.parse(String(row.processing_lease_until)) : 0;
+      const done = row.status === 'complete' && (row.backfill || (row.email_id && row.email_phase === 'complete'));
+      if (row.generation_id === 'missing' || row.pending_email || !Number.isFinite(retry) ||
+          !Number.isFinite(lease) || retry > now || lease > now || done) return false;
+      this.db.prepare("UPDATE reports SET status = 'processing', attempts = ?, processing_lease_until = ? WHERE report_key = ?")
+        .run(Number(row.attempts || 0) + 1, new Date(now + 4 * 60 * 1000).toISOString(), String(row.report_key));
+      return true;
+    });
+  }
+
   /** Promote only an untouched, unsent current-date backfill joined to the same live event. */
   promoteBackfill(reportKey: string, eventId: string, runId: string, hash: string): boolean {
     return this.mailTransaction(() => {
@@ -200,8 +236,11 @@ export class JournalStore {
       }
       if (!receiptId) {
         const errors = [...new Set([...JSON.parse(String(row.errors || '[]')), reason])];
+        const next = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+        const previous = row.mail_next_attempt_at ? Date.parse(String(row.mail_next_attempt_at)) : 0;
+        const due = !Number.isFinite(previous) || previous > Date.parse(next) ? String(row.mail_next_attempt_at) : next;
         this.db.prepare('UPDATE reports SET errors = ?, mail_next_attempt_at = ? WHERE report_key = ?')
-          .run(JSON.stringify(errors), new Date(Date.now() + 10 * 60 * 1000).toISOString(), String(mail.report_key));
+          .run(JSON.stringify(errors), due, String(mail.report_key));
         return true;
       }
       const receipts = JSON.parse(String(row.email_receipts || '[]')) as JournalRow[];
@@ -262,7 +301,11 @@ export class JournalStore {
           throw new Error('Existing mail state requires reserveMail/settleMail');
         }
       }
+      // Suppression is transaction-scoped: older writers cannot acquire the write lock
+      // until it is removed, and rollback also removes it.
+      this.db.prepare('INSERT INTO journal_write_context (suppress_legacy_due) VALUES (1)').run();
       this.db.prepare(statement).run(...values);
+      this.db.exec('DELETE FROM journal_write_context');
       const row = this.one(kind, field, value);
       this.db.exec('COMMIT');
       if (!row) throw new Error(`${kind} ${value} disappeared after upsert`);

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +24,7 @@ function fixture(t) {
   const helpers = (store) => ({
     journalRows: (...args) => store.rows(...args), journalOne: (...args) => store.one(...args),
     journalUpsert: (...args) => store.upsert(...args), journalReserveMail: (...args) => store.reserveMail(...args),
+    journalClaimReport: (...args) => store.claimReport(...args),
     journalPromoteBackfill: (...args) => store.promoteBackfill(...args),
     journalSettleMail: (...args) => store.settleMail(...args),
     httpRequest: async (request) => request.url.includes('/v1/registry') ?
@@ -220,7 +222,7 @@ test('legacy pending mail migrates shared due once without changing bytes, recei
   a.close(); b.close();
   const db = new DatabaseSync(path);
   db.exec("UPDATE reports SET email_id = 'prior-receipt', email_hash = 'prior-hash', email_phase = 'partial', email_receipts = '[{\"id\":\"prior-receipt\"}]'");
-  db.exec('ALTER TABLE reports DROP COLUMN mail_next_attempt_at'); db.close();
+  db.exec('DROP TRIGGER reports_capture_legacy_retry_due; DROP TRIGGER reports_clear_settled_mail_due; ALTER TABLE reports DROP COLUMN mail_next_attempt_at'); db.close();
   const migrated = new JournalStore(path);
   try {
     const before = row(migrated, key);
@@ -233,6 +235,89 @@ test('legacy pending mail migrates shared due once without changing bytes, recei
     migrated.upsert('reports', 'report_key', key, { next_attempt_at: '' });
     assert.equal(row(migrated, key).mail_next_attempt_at, before.mail_next_attempt_at);
   } finally { migrated.close(); }
+});
+
+test('mixed base and candidate settlements fence legacy deadlines across migration and extraction', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bb89-base-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = execFileSync('git', ['show', 'dec91b3e8914dcd69c2fa1ba98318027ccd95d4c:integrations/n8n-nodes-bloodbank/src/nodes/DevJournal/JournalStore.ts'], { cwd: root, encoding: 'utf8' });
+  const file = join(dir, 'base.mts'); writeFileSync(file, source);
+  const { JournalStore: BaseStore } = await import(new URL(`file://${file}`).href);
+  for (const order of ['base-first', 'candidate-first']) {
+    const path = join(dir, `${order}.sqlite`), old = new BaseStore(path), key = `2026-12-13:${order}`;
+    old.upsert('reports', 'report_key', key, { report_key: key, content_sha256: 'abc', status: 'processing', next_attempt_at: '', processing_lease_until: '2099-01-01T00:00:00.000Z', errors: '[]' });
+    const id = `dev-journal-v2:${key}:abc:partial`;
+    const mail = { report_key: key, email_phase: 'partial', mail_key: id, email_hash: id, email: { text: 'frozen' } };
+    old.reserveMail(key, mail);
+    if (order === 'base-first') old.settleMail(mail, null, 'ambiguous');
+    const current = new JournalStore(path);
+    try {
+      if (order === 'candidate-first') old.settleMail(mail, null, 'ambiguous');
+      let held = row(current, key);
+      assert.ok(Date.parse(held.mail_next_attempt_at) > Date.now());
+      assert.equal(held.mail_next_attempt_at, held.next_attempt_at);
+      assert.equal(current.reserveMail(key, null), null);
+      assert.equal(held.processing_lease_until, '2099-01-01T00:00:00.000Z');
+      old.upsert('reports', 'report_key', key, { next_attempt_at: '', status: 'complete' });
+      assert.equal(row(current, key).mail_next_attempt_at, held.mail_next_attempt_at);
+      assert.equal(current.reserveMail(key, null), null);
+      old.upsert('reports', 'report_key', key, { next_attempt_at: '2099-01-02T00:00:00.000Z' });
+      held = row(current, key);
+      assert.equal(held.mail_next_attempt_at, '2099-01-02T00:00:00.000Z');
+      current.settleMail(mail, null, 'candidate ambiguous');
+      assert.equal(row(current, key).mail_next_attempt_at, held.mail_next_attempt_at);
+      assert.equal(row(current, key).pending_email, JSON.stringify(mail));
+      assert.equal(old.settleMail(mail, 'legacy-receipt', ''), true);
+      const settled = row(current, key);
+      assert.equal(settled.pending_email, ''); assert.equal(settled.mail_next_attempt_at, '');
+      assert.equal(settled.email_id, 'legacy-receipt'); assert.equal(settled.processing_lease_until, held.processing_lease_until);
+      assert.equal(current.reserveMail(key, null), null);
+      assert.equal(current.settleMail(mail, null, 'stale'), false);
+      const key2 = `${key}-second`;
+      old.upsert('reports', 'report_key', key2, { report_key: key2, content_sha256: 'abc', status: 'pending', errors: '[]', next_attempt_at: '', processing_lease_until: 'held' });
+      const id2 = `dev-journal-v2:${key2}:abc:partial`, mail2 = { ...mail, report_key: key2, mail_key: id2, email_hash: id2 };
+      old.reserveMail(key2, mail2);
+      current.settleMail(mail2, null, 'candidate timeout');
+      const due2 = row(current, key2).mail_next_attempt_at;
+      old.upsert('reports', 'report_key', key2, { next_attempt_at: '' });
+      assert.equal(row(current, key2).mail_next_attempt_at, due2);
+      old.settleMail(mail2, null, 'legacy timeout');
+      assert.ok(Date.parse(row(current, key2).mail_next_attempt_at) >= Date.parse(due2));
+      assert.equal(current.reserveMail(key2, null), null);
+      assert.equal(current.settleMail(mail2, 'candidate-receipt', ''), true);
+      assert.equal(old.settleMail(mail2, null, 'late legacy failure'), false);
+      assert.equal(row(current, key2).email_id, 'candidate-receipt');
+      assert.equal(row(current, key2).processing_lease_until, 'held');
+    } finally { old.close(); current.close(); }
+  }
+});
+
+for (const order of ['claim-first', 'promotion-first']) test(`promotion and exact-snapshot claim serialize: ${order}`, async (t) => {
+  const { a, b, helpers } = fixture(t), first = helpers(a), second = helpers(b), live = event();
+  await run('ingest', first, { ...live.data, source_event_id: live.id, backfill: true, content_sha256: live.data.content.content_sha256 });
+  let release, signal; const ready = new Promise(r => signal = r), blocked = new Promise(r => release = r);
+  if (order === 'claim-first') {
+    first.journalRows = async kind => { if (kind === 'findings') { signal(); await blocked; } return a.rows(kind); };
+  } else {
+    first.journalClaimReport = async (...args) => { signal(); await blocked; return a.claimReport(...args); };
+  }
+  const selection = run('selectReport', first); await ready;
+  await run('ingest', second, live);
+  const afterJoin = row(b, '2026-12-13:real-1');
+  assert.equal(afterJoin.backfill, order === 'claim-first');
+  release(); const result = await selection;
+  if (order === 'promotion-first') {
+    assert.deepEqual(result, []);
+    const liveSelected = (await run('selectReport', second))[0].json;
+    assert.equal(liveSelected.report_key, afterJoin.report_key);
+  } else {
+    const selected = result[0].json;
+    const input = { choices: [{ message: { content: JSON.stringify({ findings: [], non_issues: [] }) } }] };
+    const processed = (await run('processReport', first, input, { selected }))[0].json;
+    assert.equal(processed.backfill, true);
+    assert.deepEqual(await run('prepareEmail', first, processed), []);
+    assert.equal(row(b, afterJoin.report_key).backfill, true);
+  }
 });
 
 test('generated processor routes frozen retries away from extractor', () => {

@@ -109,6 +109,7 @@ export class DevJournal implements INodeType {
         journalGetCreateReservation: (fingerprint: string) => storage.getCreateReservation(fingerprint),
         journalGetCommentReservation: (identity: string) => storage.getCommentReservation(identity),
         journalReserveComment: (identity: string, evidence: string) => storage.reserveComment(identity, evidence),
+        journalClaimReport: (snapshot: Record<string, unknown>, now: number) => storage.claimReport(snapshot, now),
         journalPromoteBackfill: (key: string, eventId: string, runId: string, hash: string) =>
           storage.promoteBackfill(key, eventId, runId, hash),
         journalReserveMail: (key: string, candidate: Record<string, unknown> | null) =>

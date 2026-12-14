@@ -52,6 +52,13 @@ function store(names) {
       else { row = { ...update }; rows.push(row); }
       return row;
     },
+    async journalClaimReport(snapshot, now) {
+      const row = await helpers.journalOne('reports', 'report_key', snapshot.report_key);
+      if (!row || JSON.stringify(row) !== JSON.stringify(snapshot)) return false;
+      Object.assign(row, { status: 'processing', attempts: Number(row.attempts || 0) + 1,
+        processing_lease_until: new Date(now + 4 * 60 * 1000).toISOString() });
+      return true;
+    },
     async journalReserveMail(key, mail) {
       const row = await helpers.journalOne('reports', 'report_key', key);
       if (row.pending_email) return JSON.parse(row.pending_email);
