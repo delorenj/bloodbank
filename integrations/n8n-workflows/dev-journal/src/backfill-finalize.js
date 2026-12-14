@@ -69,12 +69,20 @@ async function savePending(finding, record) {
   await upsert('occurrences', 'occurrence_id', occurrence.occurrence_id,
     { occurrence_id: occurrence.occurrence_id, evidence: JSON.stringify(lines) });
 }
-for (const finding of unresolved) {
+const work = unresolved.flatMap((finding) => {
+  const occurrences = (occurrencesByFingerprint.get(finding.fingerprint) || []).filter((occurrence) =>
+    reports.some((report) => report.backfill === true && report.report_date === occurrence.report_date));
+  return finding.ticket_id && occurrences.length
+    ? occurrences.sort((a, b) => String(a.report_date).localeCompare(String(b.report_date)))
+      .map((occurrence) => ({ finding: { ...finding, last_occurrence_id: occurrence.occurrence_id }, occurrence }))
+    : [{ finding, occurrence: null }];
+});
+for (const { finding, occurrence: selectedOccurrence } of work) {
  try {
   const groupOccurrences = occurrencesByFingerprint.get(finding.fingerprint) || [];
   const backfillOccurrences = groupOccurrences.filter((occurrence) => reports.some((report) =>
     report.backfill === true && report.report_date === occurrence.report_date));
-  const metadataOccurrence = backfillOccurrences.sort((a, b) => String(b.report_date).localeCompare(String(a.report_date)))[0] ||
+  const metadataOccurrence = selectedOccurrence || backfillOccurrences.sort((a, b) => String(b.report_date).localeCompare(String(a.report_date)))[0] ||
     await one('occurrences', 'occurrence_id', finding.last_occurrence_id);
   const metadataLines = metadataOccurrence ? JSON.parse(metadataOccurrence.evidence || '[]') : [];
   const metadataLine = Array.isArray(metadataLines) ? metadataLines.find((v) =>
@@ -172,8 +180,10 @@ for (const finding of unresolved) {
     const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
     const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
     if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
-    if (episode && !await helpers.journalReserveEpisode(episode.fingerprint, JSON.stringify(episode.observation))) {
-      throw new Error('Episode create reserved; awaiting unique ticket marker or owner review');
+    const createKey = episode?.fingerprint || `initial:${boardId}:${finding.fingerprint}`;
+    const createEvidence = episode ? JSON.stringify(episode.observation) : createKey;
+    if (!await helpers.journalReserveEpisode(createKey, createEvidence)) {
+      throw new Error('Ticket create reserved; awaiting unique ticket marker or owner review');
     }
     issue = await plane('POST', `https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/issues/`, {
       name: finding.summary, state: backlog.id, labels: [agentLabels[0].id],

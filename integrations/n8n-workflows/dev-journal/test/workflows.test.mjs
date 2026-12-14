@@ -489,15 +489,116 @@ test('later episode remains pending until per-occurrence replay is safe', async 
   }
 });
 
+test('backfill processes distinct native episodes and repeated reports idempotently', async () => {
+  for (const repeated of [false, true]) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const fp = 'infra:storage:checksum-verification-failure';
+    env.data.get('dev_journal_findings').push({ fingerprint: fp, project_id: 'infra', area: 'storage',
+      failure_mode: 'checksum verification failure', summary: 'checksum verification failure', status: 'open', severity: 'high',
+      board_id: 'infra-board', ticket_id: 'old', ticket_key: 'INFR-1', last_occurrence_id: 'old', last_seen: '2026-12-05' });
+    const issues = [{ id: 'old', identifier: 'INFR-1', state: 'done', completed_at: '2026-12-06T00:00:00Z', labels: [], description_html: `[dev-journal:${fp}]` }];
+    let posts = 0;
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.url.endsWith('/states/')) return [{ id: 'done', group: 'completed' }, { id: 'backlog', group: 'backlog' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'h', name: 'lifecycle:human' }, { id: 'a', name: 'agent-filed' }];
+      if (req.url.endsWith('/issues/') && req.method === 'GET') return issues;
+      if (req.url.endsWith('/issues/') && req.method === 'POST') {
+        const issue = { id: `new-${++posts}`, identifier: `INFR-${posts + 1}`, state: 'backlog', labels: ['a'], description_html: req.body.description_html };
+        issues.push(issue); return issue;
+      }
+      if (req.url.endsWith('/comments/')) return [];
+      throw Error(`unexpected ${req.method} ${req.url}`);
+    };
+    for (const [i, date] of ['2026-12-07', '2026-12-08'].entries()) {
+      const n = repeated ? 1 : i + 1;
+      const text = `checksum verification failure event_id=evt-00${n} occurred at 2026-12-0${n + 6}T10:00:00Z`;
+      env.data.get('dev_journal_reports').push({ report_key: `${date}:gen`, report_date: date, backfill: true, status: 'complete' });
+      env.data.get('dev_journal_occurrences').push({ occurrence_id: date, fingerprint: fp, report_date: date,
+        evidence: JSON.stringify([text, `[reconciliation-source] ${JSON.stringify({ source_observations: [{ id: 'collector:storage:caveat:1', text }] })}`]) });
+    }
+    await execute('backfill-finalize', env, [{}]);
+    await execute('backfill-finalize', env, [{}]);
+    assert.equal(posts, repeated ? 1 : 2);
+  }
+});
+
+test('mixed incident and unrelated event tuple never create in either writer', async () => {
+  for (const backfill of [false, true]) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const date = '2026-12-07', fp = 'infra:storage:checksum-verification-failure';
+    const text = 'checksum verification failure still ongoing; database vacuum event_id=vacuum-123 completed at 2026-12-07T10:00:00Z';
+    const report = { report_key: `${date}:g`, report_date: date, backfill, status: 'pending',
+      payload: JSON.stringify({ markdown: '# Journal', report: { sections: [] }, collector_facts: [{ id: 'storage', status: 'complete', summary: 'status', metrics: {}, caveats: [text] }] }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    env.data.get('dev_journal_findings').push({ fingerprint: fp, project_id: 'infra', area: 'storage', failure_mode: 'checksum verification failure', summary: 'checksum verification failure', status: 'open', severity: 'high', board_id: 'infra-board', ticket_id: 'old', ticket_key: 'INFR-1', first_seen: '2026-12-05', last_seen: '2026-12-05', last_occurrence_id: 'old' });
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'old', fingerprint: fp, report_date: '2026-12-05', evidence: '["old"]' });
+    const writes = [];
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.method !== 'GET') { writes.push(req); throw Error('unexpected ticket write'); }
+      if (req.url.endsWith('/states/')) return [{ id: 'done', group: 'completed' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'h', name: 'lifecycle:human' }];
+      if (req.url.endsWith('/issues/')) return [{ id: 'old', identifier: 'INFR-1', state: 'done', completed_at: '2026-12-06T00:00:00Z', labels: [], description_html: `[dev-journal:${fp}]` }];
+      if (req.url.endsWith('/comments/')) return [];
+      throw Error('unexpected fake request');
+    };
+    const selected = (await execute('select-report', env, [{}]))[0].json;
+    const raw = { project_id: 'infra', area: 'storage', failure_mode: 'checksum verification failure', summary: 'checksum verification failure', status: 'open', severity: 'high', evidence: [text], source_ids: [selected.source_candidates[0].id], existing_fingerprint: fp };
+    const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+    const result = await execute('process-report', env, [input], { selected });
+    if (backfill) {
+      const finalized = await execute('backfill-finalize', env, [{}]);
+      assert.ok(finalized[0].json.pending.length);
+    } else assert.equal(result[0].json.status, 'partial');
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('initial create is single-flight after timeout for both writers', async () => {
+  for (const backfill of [false, true]) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const date = '2026-12-07', fp = 'infra:worker:worker-unhealthy';
+    const report = { report_key: `${date}:gen`, report_date: date, backfill,
+      status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    if (backfill) {
+      env.data.get('dev_journal_findings').push({ fingerprint: fp, project_id: 'infra', area: 'worker', failure_mode: 'worker unhealthy', summary: 'worker unhealthy', status: 'open', severity: 'high', last_occurrence_id: 'one' });
+      env.data.get('dev_journal_occurrences').push({ occurrence_id: 'one', fingerprint: fp, report_date: date, evidence: '["worker unhealthy"]' });
+    }
+    let creates = 0, visible = false, created;
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.url.endsWith('/states/')) return [{ id: 'b', group: 'backlog' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'h', name: 'lifecycle:human' }, { id: 'a', name: 'agent-filed' }];
+      if (req.url.endsWith('/issues/') && req.method === 'GET') return visible ? [created] : [];
+      if (req.url.endsWith('/issues/') && req.method === 'POST') {
+        creates++; created = { id: 'new', identifier: 'INFR-9', state: 'b', labels: ['a'], description_html: req.body.description_html };
+        throw Error('fake accepted then timeout');
+      }
+      if (req.url.endsWith('/comments/')) return [];
+      throw Error('unexpected fake request');
+    };
+    const raw = { project_id: 'infra', area: 'worker', failure_mode: 'worker unhealthy', summary: 'worker unhealthy', status: 'open', severity: 'high', evidence: ['worker unhealthy'], source_ids: ['s'] };
+    const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+    const run = () => backfill ? execute('backfill-finalize', env, [{}]) : execute('process-report', env, [input], { selected: { report_key: report.report_key, source_candidates: [{ id: 's', text: 'worker unhealthy' }] } });
+    await Promise.all([run(), run()]);
+    await run();
+    assert.equal(creates, 1);
+    visible = true;
+    await run();
+    assert.equal(creates, 1);
+    assert.equal(env.data.get('dev_journal_findings').find((f) => f.fingerprint === fp)?.ticket_id, 'new');
+  }
+});
+
 test('episode excerpt and chronology fail closed on ambiguous or historical evidence', () => {
   const { sourceObservation, laterEpisode } = new Function(`${read('src/common.js')}\nreturn { sourceObservation, laterEpisode };`)();
   const text = 'storage checksum failure event_id=evt-123 occurred at 2026-12-07T10:00:00Z';
   const candidate = { id: 'collector:storage:caveat:1', text };
   const issue = { key: 'INFR-1', state: { group: 'completed' }, issue: { completed_at: '2026-12-06T00:00:00Z' } };
-  const finding = { fingerprint: 'infra:storage:checksum', status: 'open', evidence: [text] };
+  const finding = { fingerprint: 'infra:storage:checksum', status: 'open', failure_mode: 'storage checksum failure', evidence: [text] };
   assert.ok(laterEpisode(finding, issue, [candidate], []));
   for (const bad of [
     text.replace('event_id=evt-123 ', ''), text.replace('2026-12-07T10:00:00Z', ''),
+    'checksum verification failure still ongoing; database vacuum event_id=vacuum-123 completed at 2026-12-07T10:00:00Z',
     `${text} event_id=evt-456`, `${text} 2026-12-08T10:00:00Z`,
     `Historical ${text}`, `"${text}"`, `no ${text}`, `coverage ${text}`,
   ]) assert.equal(sourceObservation({ ...candidate, text: bad }), null, bad);
@@ -506,7 +607,7 @@ test('episode excerpt and chronology fail closed on ambiguous or historical evid
   assert.equal(laterEpisode(finding, { ...issue, issue: { updated_at: '2026-12-06T00:00:00Z' } }, [candidate], []), null);
   assert.equal(laterEpisode(finding, { ...issue, issue: { completed_at: '2026-12-08T00:00:00Z' } }, [candidate], []), null);
   assert.equal(laterEpisode(finding, issue, [candidate, candidate], []), null);
-  assert.equal(laterEpisode(finding, issue, [candidate], [sourceObservation(candidate)]), null);
+  assert.deepEqual(laterEpisode(finding, issue, [candidate], [sourceObservation(candidate)]), laterEpisode(finding, issue, [candidate], []));
 });
 
 test('native collector excerpt creates a later episode once, including uncertain create', async () => {
@@ -688,6 +789,8 @@ test('archive-validity recurrence handles asymmetric wording without declaring a
   const timezone = { ...prior, summary: 'Completion claims delivery without a valid archived report because timezone selection fails' };
   assert.equal(validRecurrenceReference(checksum, timezone), false);
   assert.equal(validRecurrenceReference(checksum, prior), false);
+  assert.equal(validRecurrenceReference({ ...current, summary: `${current.failure_mode} with digest verification failure` },
+    { ...prior, summary: `${prior.failure_mode} with encryption key failure` }), false);
   assert.equal(validRecurrenceReference({ ...current, failure_mode: 'Completion claims delivery without a valid archived report due to checksum mismatch' },
     { ...prior, failure_mode: 'Completion claims delivery without a valid archived report due to wrong timezone' }), false);
   assert.equal(validRecurrenceReference(current, null), false);
@@ -1025,8 +1128,8 @@ test('conflicting open-ticket disposition is unresolved in both writers', async 
       if (req.url.endsWith('/labels/')) return [{ id: 'human', name: 'lifecycle:human' }];
       if (req.url.endsWith('/issues/')) return [{ id: 'one', identifier: 'INFR-1', state: 'open',
         labels: [], description_html: `[dev-journal:${fp}]` }];
-      if (req.url.endsWith('/comments/')) return [{ id: 'a', comment_html: 'Owner says fixed' },
-        { id: 'b', comment_html: 'Owner says still unresolved' }];
+      if (req.url.endsWith('/comments/')) return [{ id: 'a', comment_html: 'Owner confirmed: fixed in production.' },
+        { id: 'b', comment_html: 'Owner reports the issue continues to fail.' }];
       throw new Error('Unexpected Plane request');
     };
     if (backfill) {

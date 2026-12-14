@@ -90,7 +90,8 @@ function validRecurrenceReference(issue, known) {
     if (!mode || mode !== slug(known.failure_mode)) return false;
     const cause = (row) => {
       const text = `${row.failure_mode || ''} ${row.summary || ''}`.toLowerCase();
-      const match = text.match(/\b(?:because|due to|caused by|resulting from|root cause(?: is|:)?)\s+([^.;]+)/);
+      const match = text.match(/\b(?:because|due to|caused by|resulting from|root cause(?: is|:)?)\s+([^.;]+)/) ||
+        text.match(/\bwith\s+([^.;]*\b(?:failure|failed|mismatch|error)\b[^.;]*)/);
       return match ? slug(match[1]) : '';
     };
     const specificCause = (row) => {
@@ -109,12 +110,10 @@ function validRecurrenceReference(issue, known) {
 function sourceObservation(candidate) {
   if (!/^collector:[^:]+:(?:status|caveat:\d+)$/.test(String(candidate?.id || ''))) return null;
   const text = String(candidate?.text || '');
-  if (!text || /["'“”‘’`]|\b(?:historical|history|previous|previously|earlier|prior|quoted|example|archive|archived|report generated|coverage|resolved|fixed|not|no|never)\b/i.test(text)) return null;
-  const ids = [...text.matchAll(/\b(?:event|execution|incident)[ _-]?id\s*[:=]\s*([a-zA-Z0-9][a-zA-Z0-9_.-]{2,100})\b/gi)];
-  const dates = [...text.matchAll(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\b/g)];
-  if (ids.length !== 1 || dates.length !== 1 || !Number.isFinite(Date.parse(dates[0][0]))) return null;
-  if (!/\b(?:failed|failure|failing|error|broken|unhealthy|unavailable)\b/i.test(text)) return null;
-  return { id: ids[0][1], timestamp: new Date(dates[0][0]).toISOString(), text };
+  if (!text || /[;!?"'“”‘’`\n]|\b(?:historical|history|previous|previously|earlier|prior|quoted|example|archive|archived|report generated|coverage|resolved|fixed|not|no|never)\b/i.test(text)) return null;
+  const match = text.match(/^([a-z][a-z0-9 -]{2,160}\b(?:failed|failure|failing|error|broken|unhealthy|unavailable))\s+(?:event|execution|incident)[ _-]?id\s*[:=]\s*([a-zA-Z0-9][a-zA-Z0-9_.-]{2,100})\s+occurred at\s+(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))\.?$/i);
+  if (!match || !Number.isFinite(Date.parse(match[3])) || /\b(?:and|or|but|while|whereas|then|after|before)\b/i.test(match[1])) return null;
+  return { id: match[2], timestamp: new Date(match[3]).toISOString(), text, failure: match[1] };
 }
 function laterEpisode(finding, candidate, observations, priorObservations) {
   if (finding.status !== 'open' || !candidate?.issue || !Array.isArray(observations)) return null;
@@ -122,8 +121,10 @@ function laterEpisode(finding, candidate, observations, priorObservations) {
     candidate.state?.group === 'cancelled' ? candidate.issue.cancelled_at : null;
   if (typeof boundary !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(boundary) || !Number.isFinite(Date.parse(boundary))) return null;
   const parsed = observations.map(sourceObservation).filter(Boolean).filter((item) =>
-    (finding.evidence || []).includes(item.text) && Date.parse(item.timestamp) > Date.parse(boundary));
-  if (parsed.length !== 1 || priorObservations.some((item) => item.id === parsed[0].id)) return null;
+    (finding.evidence || []).includes(item.text) && slug(item.failure) === slug(finding.failure_mode) &&
+    Date.parse(item.timestamp) > Date.parse(boundary));
+  if (parsed.length !== 1 || priorObservations.some((item) => item.id === parsed[0].id &&
+    item.timestamp !== parsed[0].timestamp)) return null;
   const fingerprint = `${finding.fingerprint}:episode:${encodeURIComponent(parsed[0].id)}:${parsed[0].timestamp}`;
   if (fingerprint.length > 220) return null;
   return { fingerprint, earlier_key: candidate.key, observation: parsed[0] };
@@ -192,7 +193,7 @@ function reconciliationDecision(finding, candidates, boardLabels, stored = null)
   }
   // Explicit disposition claims require an owner join; incidental words such
   // as "repair logs" are not a claim that the issue is resolved.
-  if (comments.some((comment) => /\b(?:(?:owner|pm|maintainer)\s+(?:says|confirmed|reports|declares)\s+(?:(?:this|it|the issue)\s+(?:is|was)\s+)?(?:fixed|resolved|unresolved|still\s+(?:open|broken|failing))|(?:this|it|the issue)\s+(?:is|was|remains)\s+(?:fixed|resolved|unresolved|still\s+(?:open|broken|failing)))\b/i.test(String(comment.comment_html || '').replace(/<[^>]*>/g, ' ')))) {
+  if (comments.some((comment) => /\b(?:owner|pm|maintainer)\b[^.!?]{0,120}\b(?:fixed|resolved|unresolved|fail(?:s|ed|ing)?|continues?|broken|not\s+fixed)\b|\b(?:this|it|the issue)\s+(?:is|was|remains)\s+(?:fixed|resolved|unresolved|still\s+(?:open|broken|failing))\b/i.test(String(comment.comment_html || '').replace(/<[^>]*>/g, ' ')))) {
     return { action: 'unresolved', issue, key, reason: 'disposition evidence requires owner review', ...audit };
   }
   if (finding.status === 'resolved') return { action: 'unresolved', issue, key,

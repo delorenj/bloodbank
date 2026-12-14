@@ -286,8 +286,10 @@ for (const finding of groups.values()) {
           const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
           const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
           if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
-          if (newEpisode && !await helpers.journalReserveEpisode(newEpisode.fingerprint, JSON.stringify(newEpisode.observation))) {
-            throw new Error('Episode create reserved; awaiting unique ticket marker or owner review');
+          const createKey = newEpisode?.fingerprint || `initial:${board.board_id}:${finding.fingerprint}`;
+          const createEvidence = newEpisode ? JSON.stringify(newEpisode.observation) : createKey;
+          if (!await helpers.journalReserveEpisode(createKey, createEvidence)) {
+            throw new Error('Ticket create reserved; awaiting unique ticket marker or owner review');
           }
           target = await plane('POST', ticketUrl, { name: finding.summary, state: backlog.id,
             labels: [agentLabels[0].id], priority: finding.severity === 'critical' ? 'urgent' : finding.severity,
