@@ -213,7 +213,7 @@ for (const finding of groups.values()) {
       const candidates = await matchTicket(board, marker, safeReference, ticketKey, ticketId);
       if ((finding.existing_ticket_key || ticketKey) && !candidates.length) throw new Error('Referenced ticket not found; owning PM review required');
       const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
-      let decision = reconciliationDecision(finding, candidates, boardLabels);
+      let decision = reconciliationDecision(finding, candidates, boardLabels, previous);
       if (decision.reason === 'terminal ticket requires owner reconciliation' && candidates.length === 1 && previous?.ticket_id &&
           candidates[0].issue.id === previous.ticket_id && candidates[0].key === previous.ticket_key) {
         const priorObservations = [];

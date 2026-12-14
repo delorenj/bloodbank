@@ -116,7 +116,7 @@ for (const finding of unresolved) {
       state: info.states.find((state) => state.id === issue.state) });
   }
   const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
-  let decision = reconciliationDecision(finding, candidates, boardLabels);
+  let decision = reconciliationDecision(finding, candidates, boardLabels, finding);
   let episode = null;
   if (decision.reason === 'terminal ticket requires owner reconciliation' && candidates.length === 1 &&
       candidates[0].issue.id === finding.ticket_id && candidates[0].key === finding.ticket_key) {

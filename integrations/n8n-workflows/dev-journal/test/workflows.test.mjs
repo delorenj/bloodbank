@@ -863,6 +863,89 @@ test('deadline and processor share a frozen partial slot, then allow completion'
   assert.equal((await execute('prepare-email', env, [{ ...processed, status: 'complete' }])).length, 1);
 });
 
+test('both writers refuse marker matches that conflict with stored ticket identity', async () => {
+  for (const backfill of [false, true]) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const date = '2026-12-05', fp = 'infra:storage:checksum-verification-failure';
+    const finding = { fingerprint: fp, project_id: 'infra', area: 'storage',
+      failure_mode: 'checksum verification failure', summary: 'checksum verification failure',
+      status: 'open', severity: 'high', board_id: 'infra-board', ticket_id: 'one',
+      ticket_key: 'INFR-1', first_seen: date, last_seen: date, last_occurrence_id: 'prior' };
+    const report = { report_key: `${date}:g`, report_date: date, backfill,
+      status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    env.data.get('dev_journal_findings').push(finding);
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint: fp,
+      report_date: date, ticket_key: 'INFR-1', evidence: '["checksum failed"]' });
+    const writes = [];
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.method !== 'GET') { writes.push(req); throw new Error('Plane write forbidden'); }
+      if (req.url.endsWith('/states/')) return [{ id: 'open', group: 'started' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'human', name: 'lifecycle:human' }];
+      if (req.url.endsWith('/issues/')) return [{ id: 'two', identifier: 'INFR-2', state: 'open',
+        labels: [], description_html: `[dev-journal:${fp}]` }];
+      if (req.url.endsWith('/comments/')) return [];
+      throw new Error('Unexpected Plane request');
+    };
+    if (backfill) {
+      const result = await execute('backfill-finalize', env, [{}]);
+      assert.match(result[0].json.pending[0].reason, /stored ticket identity/);
+    } else {
+      const raw = { ...finding, evidence: ['checksum failed'], source_ids: ['source'], existing_fingerprint: fp };
+      const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+      const result = await execute('process-report', env, [input], { selected: {
+        report_key: report.report_key, source_candidates: [{ id: 'source', text: 'checksum failed' }] } });
+      assert.equal(result[0].json.status, 'partial');
+      assert.match(report.errors, /stored ticket identity/);
+    }
+    assert.equal(finding.ticket_id, 'one');
+    assert.equal(finding.ticket_key, 'INFR-1');
+    assert.equal(env.data.get('dev_journal_occurrences')[0].ticket_key, 'INFR-1');
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('conflicting open-ticket disposition is unresolved in both writers', async () => {
+  for (const backfill of [false, true]) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const date = '2026-12-05', fp = 'infra:storage:checksum-verification-failure';
+    const finding = { fingerprint: fp, project_id: 'infra', area: 'storage',
+      failure_mode: 'checksum verification failure', summary: 'checksum verification failure',
+      status: 'open', severity: 'high', board_id: 'infra-board', ticket_id: 'one',
+      ticket_key: 'INFR-1', first_seen: date, last_seen: date, last_occurrence_id: 'prior' };
+    const report = { report_key: `${date}:g`, report_date: date, backfill,
+      status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    env.data.get('dev_journal_findings').push(finding);
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint: fp,
+      report_date: date, ticket_key: 'INFR-1', evidence: '["checksum failed"]' });
+    const writes = [];
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.method !== 'GET') { writes.push(req); throw new Error('Plane write forbidden'); }
+      if (req.url.endsWith('/states/')) return [{ id: 'open', group: 'started' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'human', name: 'lifecycle:human' }];
+      if (req.url.endsWith('/issues/')) return [{ id: 'one', identifier: 'INFR-1', state: 'open',
+        labels: [], description_html: `[dev-journal:${fp}]` }];
+      if (req.url.endsWith('/comments/')) return [{ id: 'a', comment_html: 'Owner says fixed' },
+        { id: 'b', comment_html: 'Owner says still unresolved' }];
+      throw new Error('Unexpected Plane request');
+    };
+    if (backfill) {
+      const result = await execute('backfill-finalize', env, [{}]);
+      assert.match(result[0].json.pending[0].reason, /disposition evidence/);
+    } else {
+      const raw = { ...finding, evidence: ['checksum failed'], source_ids: ['source'], existing_fingerprint: fp };
+      const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+      const result = await execute('process-report', env, [input], { selected: {
+        report_key: report.report_key, source_candidates: [{ id: 'source', text: 'checksum failed' }] } });
+      assert.equal(result[0].json.status, 'partial');
+      assert.match(report.errors, /disposition evidence/);
+    }
+    assert.equal(finding.ticket_key, 'INFR-1');
+    assert.deepEqual(writes, []);
+  }
+});
+
 test('direct complete delivery needs no partial and retries neither complete nor partial', async () => {
   const env = store(['reports']);
   const row = { report_key: '2026-10-24:gen', report_date: '2026-10-24', errors: '[]' };

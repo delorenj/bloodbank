@@ -113,7 +113,14 @@ function validatedOriginals(finding, decision, known, issues, boardKey, boardId)
 }
 // The caller supplies only resolved board labels and candidates joined by a
 // complete marker or independently validated exact key. Text is not authority.
-function reconciliationDecision(finding, candidates, boardLabels) {
+function reconciliationDecision(finding, candidates, boardLabels, stored = null) {
+  // A marker is a lookup hint, never authority to replace a durable ticket join.
+  if (stored && (stored.ticket_id || stored.ticket_key)) {
+    if (!stored.ticket_id || !stored.ticket_key || candidates.length !== 1 ||
+        candidates[0].issue?.id !== stored.ticket_id || candidates[0].key !== stored.ticket_key) {
+      return { action: 'unresolved', reason: 'stored ticket identity conflicts or is missing' };
+    }
+  }
   if (!Array.isArray(boardLabels) || !boardLabels.some((label) => label?.name === 'lifecycle:human')) {
     return { action: 'unresolved', reason: 'board lifecycle labels unavailable' };
   }
@@ -146,6 +153,11 @@ function reconciliationDecision(finding, candidates, boardLabels) {
   }
   if (['completed', 'cancelled'].includes(state.group)) {
     return { action: 'unresolved', issue, key, reason: 'terminal ticket requires owner reconciliation', ...audit };
+  }
+  // Comments asserting either resolution or its absence require an owner join;
+  // neither natural-language assertion authorizes an automatic attachment.
+  if (comments.some((comment) => /\b(?:fixed|resolved|unresolved|still (?:open|broken|failing)|not (?:fixed|resolved)|repair(?:ed)?)\b/i.test(String(comment.comment_html || '')))) {
+    return { action: 'unresolved', issue, key, reason: 'disposition evidence requires owner review', ...audit };
   }
   if (finding.status === 'resolved') return { action: 'unresolved', issue, key,
     reason: 'resolution claim requires owner review', evidence, original_tickets: null };
