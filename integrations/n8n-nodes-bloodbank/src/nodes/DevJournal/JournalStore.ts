@@ -101,6 +101,13 @@ export class JournalStore {
     return rowFromSql(this.db.prepare(`SELECT * FROM ${kind} WHERE ${field} = ?`).get(value));
   }
 
+  /** Read-only lookup: an untrusted remote marker must never create a fence. */
+  getCreateReservation(fingerprint: string): { fingerprint: string; evidence: string; created_at: string } | null {
+    if (!fingerprint) throw new Error('Create reservation identity required');
+    const row = this.db.prepare('SELECT fingerprint, evidence, created_at FROM episode_reservations WHERE fingerprint = ?').get(fingerprint);
+    return row ? { fingerprint: String(row.fingerprint), evidence: String(row.evidence), created_at: String(row.created_at) } : null;
+  }
+
   /** A reservation is never retried blindly after an uncertain remote create. */
   reserveEpisode(fingerprint: string, evidence: string): boolean {
     if (!fingerprint || !evidence) throw new Error('Episode identity and evidence required');

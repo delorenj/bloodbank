@@ -124,6 +124,7 @@ for (const { finding, occurrence: selectedOccurrence, sourceOverride } of work) 
       state: info.states.find((state) => state.id === issue.state) });
   }
   const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
+  if (!finding.ticket_id && candidates.length) await assertReservedMarker(candidates, boardId, finding.fingerprint, null);
   let decision = reconciliationDecision(finding, candidates, boardLabels, finding);
   let episode = null;
   if (decision.reason === 'terminal ticket requires owner reconciliation' && candidates.length === 1 &&
@@ -156,8 +157,8 @@ for (const { finding, occurrence: selectedOccurrence, sourceOverride } of work) 
       if (storedEpisode && !episodeCandidates.some((item) => item.issue.id === storedEpisode.ticket_id && item.key === storedEpisode.ticket_key)) {
         throw new Error('Stored episode ticket identity not found; owner review required');
       }
-      if (episodeCandidates.length && await helpers.journalReserveEpisode(episode.fingerprint, JSON.stringify(episode.observation))) {
-        throw new Error('Episode marker has no prior reservation; owner review required');
+      if (episodeCandidates.length && !storedEpisode?.ticket_id) {
+        await assertReservedMarker(episodeCandidates, boardId, episode.fingerprint, episode);
       }
       decision = reconciliationDecision(finding, episodeCandidates, boardLabels, storedEpisode);
     }
@@ -167,7 +168,7 @@ for (const { finding, occurrence: selectedOccurrence, sourceOverride } of work) 
       ticket_key: decision.key || null, ticket_url: decision.ticket_url || null,
       evidence: decision.evidence || [], claimed_original_tickets: decision.claimed_original_tickets || null,
       existing_claimed_tickets: existingClaimedTickets(decision, info.issues, boardKey),
-      original_tickets: validatedOriginals(finding, decision, await rows('findings'), info.issues, boardKey, boardId) });
+      original_tickets: validatedOriginals(decision, info.issues, boardKey, boardId) });
     continue;
   }
   let issue = decision.issue;
@@ -185,9 +186,11 @@ for (const { finding, occurrence: selectedOccurrence, sourceOverride } of work) 
     const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
     const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
     if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
-    const createKey = episode?.fingerprint || `initial:${boardId}:${finding.fingerprint}`;
-    const createEvidence = episode ? JSON.stringify(episode.observation) : createKey;
-    if (!await helpers.journalReserveEpisode(createKey, createEvidence)) {
+    const reservation = createReservation(boardId, episode?.fingerprint || finding.fingerprint, episode);
+    if (episode && await helpers.journalGetCreateReservation(episode.fingerprint)) {
+      throw new Error('Legacy episode reservation requires owner review');
+    }
+    if (!await helpers.journalReserveEpisode(reservation.key, reservation.evidence)) {
       throw new Error('Ticket create reserved; awaiting unique ticket marker or owner review');
     }
     issue = await plane('POST', `https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/issues/`, {

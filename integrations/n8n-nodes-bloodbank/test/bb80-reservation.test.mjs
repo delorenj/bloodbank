@@ -9,7 +9,11 @@ test('episode reservation persists and excludes independent store handles', () =
   const path = join(root, 'journal.sqlite');
   const first = new JournalStore(path), second = new JournalStore(path);
   try {
+    assert.equal(first.getCreateReservation('ep-1'), null);
+    assert.equal(second.getCreateReservation('ep-1'), null);
     assert.equal(first.reserveEpisode('ep-1', 'source'), true);
+    assert.equal(second.getCreateReservation('ep-1').evidence, 'source');
+    assert.equal(second.getCreateReservation('ep-1').fingerprint, 'ep-1');
     assert.equal(second.reserveEpisode('ep-1', 'source'), false);
     assert.throws(() => second.reserveEpisode('ep-1', 'different'), /identity conflict/);
     first.close();

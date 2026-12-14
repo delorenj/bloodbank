@@ -144,6 +144,23 @@ function laterEpisode(finding, candidate, observations, priorObservations) {
   if (fingerprint.length > 220) return null;
   return { fingerprint, earlier_key: candidate.key, observation: parsed[0] };
 }
+function createReservation(boardId, fingerprint, episode) {
+  const key = `${episode ? 'episode' : 'initial'}:${boardId}:${fingerprint}`;
+  return { key, evidence: JSON.stringify({ board_id: boardId, fingerprint,
+    marker: `[dev-journal:${fingerprint}]`, observation: episode?.observation || null }) };
+}
+async function assertReservedMarker(candidates, boardId, fingerprint, episode) {
+  if (!candidates.length) return;
+  const { key, evidence } = createReservation(boardId, fingerprint, episode);
+  const reservation = await helpers.journalGetCreateReservation(key);
+  const candidate = candidates[0];
+  if (candidates.length !== 1 || !candidate.issue?.id || !candidate.key || candidate.match !== 'marker' ||
+      (candidate.issue.project && candidate.issue.project !== boardId) ||
+      !String(candidate.issue.description_html || '').includes(`[dev-journal:${fingerprint}]`) ||
+      !reservation || reservation.fingerprint !== key || reservation.evidence !== evidence) {
+    throw new Error('Ticket marker has no matching unique create reservation; owner review required');
+  }
+}
 function existingClaimedTickets(decision, issues, boardKey) {
   // A ticket key in a disposition is a claim, not proof of an original or delivery.
   // Record the separately corroborated native identity without promoting the claim.
@@ -152,16 +169,34 @@ function existingClaimedTickets(decision, issues, boardKey) {
     return matches.length === 1 && matches[0].id ? [{ key, issue_id: matches[0].id }] : [];
   });
 }
-function validatedOriginals(finding, decision, known, issues, boardKey, boardId) {
-  const refs = decision.claimed_original_tickets || [];
-  const accepted = [];
-  for (const ref of refs) {
-    const rows = known.filter((row) => row.ticket_key === ref && row.ticket_id && row.board_id === boardId &&
-      row.fingerprint && validRecurrenceReference(finding, row));
-    const matches = issues.filter((issue) => (issue.identifier || `${boardKey}-${issue.sequence_id}`) === ref);
-    if (rows.length === 1 && matches.length === 1 && rows[0].ticket_id === matches[0].id) accepted.push(ref);
+function dispositionEvidence(comment) {
+  const text = String(comment.comment_html || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const actor = comment.actor_id || comment.actor || comment.created_by || null;
+  // A PM stamp classifies the statement; neither it nor the native actor id
+  // confers write authority or proves delivery.
+  const match = text.match(/^\[pm\]\s*((?:cancelled|canceled)\s+as\s+(?:superseded\s+by|a\s+duplicate\s+tracker\s+of)\s+((?:[A-Z][A-Z0-9]+-\d+)(?:\s*(?:,|and)\s*[A-Z][A-Z0-9]+-\d+)*))(?=[:;.]|\s*$)/i);
+  const refs = match ? [...new Set(match[2].match(/\b[A-Z][A-Z0-9]+-\d+\b/g) || [])] : [];
+  return { id: comment.id || null, created_at: comment.created_at || null,
+    actor_id: typeof actor === 'string' ? actor : null, actor_kind: comment.actor_kind || null,
+    classification: match ? 'pm_disposition' : null, disposition_clause: match ? match[1] : null,
+    original_references: refs,
+    links: [...new Set(String(comment.comment_html || '').match(/https?:\/\/[^\s<>"']+/g) || [])],
+    referenced_tickets: [...new Set(String(comment.comment_html || '').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) || [])] };
+}
+function validatedOriginals(decision, issues, boardKey, boardId) {
+  const dispositions = (decision.evidence || []).filter((e) => e.classification === 'pm_disposition');
+  const clauses = dispositions.filter((e) => e.id && e.actor_id && e.original_references?.length);
+  const sets = [...new Set(clauses.map((e) => [...e.original_references].sort().join('|')))];
+  if (clauses.length !== dispositions.length || sets.length > 1) return null;
+  if (sets.length === 1) {
+    const claimed = clauses[0].original_references;
+    if (!claimed.every((ref) => ref.startsWith(`${boardKey}-`) && ref !== decision.key &&
+        issues.filter((issue) => (issue.identifier || `${boardKey}-${issue.sequence_id}`) === ref && issue.id &&
+          (!issue.project || issue.project === boardId)).length === 1 &&
+        issues.filter((issue) => (issue.identifier || `${boardKey}-${issue.sequence_id}`) === ref).length === 1)) return null;
+    return claimed;
   }
-  return accepted.length ? accepted : null;
+  return null;
 }
 // The caller supplies only resolved board labels and candidates joined by a
 // complete marker or independently validated exact key. Text is not authority.
@@ -192,10 +227,11 @@ function reconciliationDecision(finding, candidates, boardLabels, stored = null)
   });
   if (labelNames.some((name) => !name)) return { action: 'unresolved', issue, key, reason: 'unresolved issue label' };
   const text = [issue.description_html || '', ...comments.map((c) => c.comment_html || '')].join(' ');
-  const evidence = comments.map((c) => ({ id: c.id || null, created_at: c.created_at || null,
-    links: [...new Set(String(c.comment_html || '').match(/https?:\/\/[^\s<>"']+/g) || [])],
-    referenced_tickets: [...new Set(String(c.comment_html || '').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) || [])]
-      .filter((ref) => ref !== key) }));
+  const evidence = comments.map((c) => {
+    const item = dispositionEvidence(c);
+    item.referenced_tickets = item.referenced_tickets.filter((ref) => ref !== key);
+    return item;
+  });
   const claimed_original_tickets = [...new Set(evidence.flatMap((item) => item.referenced_tickets))];
   const audit = { ticket_url: `https://plane.delo.sh/33god/browse/${key}/`, evidence,
     original_tickets: null, claimed_original_tickets: claimed_original_tickets.length ? claimed_original_tickets : null };

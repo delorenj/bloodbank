@@ -13,6 +13,9 @@ function store(names) {
   const calls = { http: [] };
   const reservations = new Map();
   const helpers = {
+    async journalGetCreateReservation(key) {
+      return reservations.has(key) ? { fingerprint: key, evidence: reservations.get(key) } : null;
+    },
     async journalReserveEpisode(key, evidence) {
       if (reservations.has(key)) {
         if (reservations.get(key) !== evidence) throw new Error('Episode reservation identity conflict');
@@ -339,8 +342,12 @@ test('POOL evidence survives repeated actual normal and backfill reconciliation'
       if (req.url.endsWith('/issues/')) return { results: [{ id: key, identifier: key, state: 'terminal',
         labels: held ? [{ id: 'human-id' }] : [], description_html: `[dev-journal:${fingerprint}]` },
         ...originalIssues] };
-      if (req.url.endsWith('/comments/')) return { results: [{ id: fixture.comment_id,
-        created_at: '2026-12-06T11:31:52Z', comment_html: `Owner disposition ${(fixture.claims || []).join(' ')} ${fixture.links.join(' ')}` }] };
+      if (req.url.endsWith('/comments/')) {
+        const disposition = fixture.key === 'POOL-343' ? '[pm] Cancelled as superseded by POOL-334: the account-choice question and subsequent rollout record already belong there.' :
+          fixture.key === 'POOL-344' ? '[pm] Cancelled as a duplicate tracker of POOL-329 and POOL-330; keep their original evidence and completion dependencies there.' : '[pm] Cancelled as stale; retain evidence.';
+        return { results: [{ id: fixture.comment_id, actor: 'native-pm-id',
+          created_at: '2026-12-06T11:31:52Z', comment_html: `<p>${disposition} ${fixture.links.join(' ')}</p>` }] };
+      }
       throw new Error(`unexpected ${req.url}`);
     };
     const raw = { project_id: 'infra', area: 'pool', failure_mode: fixture.title, summary: fixture.title,
@@ -366,14 +373,35 @@ test('POOL evidence survives repeated actual normal and backfill reconciliation'
       assert.equal(record.action, held ? 'hold' : 'unresolved');
       assert.equal(record.ticket_key, key);
       assert.equal(record.ticket_url, `https://plane.delo.sh/33god/browse/${key}/`);
-      assert.equal(record.original_tickets, null);
+      assert.deepEqual(record.original_tickets, fixture.claims);
       assert.deepEqual(record.claimed_original_tickets, fixture.claims);
+      assert.equal(record.evidence[0].actor_id, 'native-pm-id');
+      if (fixture.claims) {
+        assert.equal(record.evidence[0].classification, 'pm_disposition');
+        assert.deepEqual(record.evidence[0].original_references, fixture.claims);
+        assert.match(record.evidence[0].disposition_clause, /Cancelled as/);
+      }
       assert.deepEqual(record.existing_claimed_tickets, originalIssues.map((item) => ({ key: item.identifier, issue_id: item.id })));
       assert.equal(record.evidence[0].id, fixture.comment_id);
       assert.deepEqual(record.evidence[0].links, fixture.links);
     }
     assert.deepEqual(writes, []);
   }
+});
+
+test('disposition originals need an attributed explicit clause and complete unique native identities', () => {
+  const { dispositionEvidence, validatedOriginals } = new Function(`${read('src/common.js')}\nreturn { dispositionEvidence, validatedOriginals };`)();
+  const clause = (text, actor = 'native') => dispositionEvidence({ id: 'comment', actor, comment_html: `<p>${text}</p>` });
+  const comments = [clause('[pm] Cancelled as a duplicate tracker of POOL-329 and POOL-330; keep their evidence. Related PX-41.')];
+  const decision = { key: 'POOL-344', evidence: comments, claimed_original_tickets: ['POOL-329', 'POOL-330', 'PX-41'] };
+  const items = [{ id: 'one', identifier: 'POOL-329', project: 'pool' }, { id: 'two', identifier: 'POOL-330', project: 'pool' }];
+  const verify = (d, issues) => validatedOriginals(d, issues, 'POOL', 'pool');
+  assert.deepEqual(verify(decision, items), ['POOL-329', 'POOL-330']);
+  assert.equal(verify(decision, items.slice(0, 1)), null);
+  assert.equal(verify(decision, [...items, { ...items[0] }]), null);
+  assert.equal(verify({ ...decision, evidence: [clause('[pm] Cancelled as a duplicate tracker of POOL-329 and POOL-330;', '')] }, items), null);
+  assert.equal(verify({ ...decision, evidence: [...comments, clause('[pm] Cancelled as superseded by POOL-329:')] }, items), null);
+  assert.equal(verify({ ...decision, evidence: [clause('[pm] Related POOL-329 and POOL-330.')] }, items), null);
 });
 
 test('backfill reference failures persist and do not stop independent creation', async () => {
@@ -589,6 +617,50 @@ test('initial create is single-flight after timeout for both writers', async () 
   }
 });
 
+test('untrusted and conflicting create markers never reserve or attach on repeated attempts', async () => {
+  for (const backfill of [false, true]) for (const episode of [false, true]) for (const conflict of [false, true]) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const date = '2026-12-07', fp = episode ? 'infra:storage:checksum-verification-failure' : 'infra:worker:worker-unhealthy';
+    const text = episode ? 'checksum verification failure event_id=evt-123 occurred at 2026-12-07T10:00:00Z' : 'worker unhealthy';
+    const source = { id: episode ? 'collector:storage:caveat:1' : 'source', text };
+    const finding = { fingerprint: fp, project_id: 'infra', area: episode ? 'storage' : 'worker',
+      failure_mode: episode ? 'checksum verification failure' : text, summary: episode ? 'checksum verification failure' : text,
+      status: 'open', severity: 'high', last_occurrence_id: 'prior', last_seen: date };
+    const report = { report_key: `${date}:g`, report_date: date, backfill, status: backfill ? 'complete' : 'processing',
+      payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    if (backfill || episode) env.data.get('dev_journal_findings').push(finding);
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint: fp, report_date: date,
+      evidence: JSON.stringify([text, `[reconciliation-source] ${JSON.stringify({ source_observations: [source] })}`]) });
+    const epFp = `${fp}:episode:evt-123:2026-12-07T10:00:00.000Z`;
+    const key = episode ? `episode:infra-board:${epFp}` : `initial:infra-board:${fp}`;
+    if (episode) Object.assign(finding, { board_id: 'infra-board', ticket_id: 'old', ticket_key: 'INFR-1' });
+    if (conflict) await env.helpers.journalReserveEpisode(key, 'different identity');
+    const marker = episode ? epFp : fp;
+    const issues = [{ id: 'fake', identifier: 'INFR-9', project: 'infra-board', state: 'backlog', labels: ['a'], description_html: `[dev-journal:${marker}]` }];
+    if (episode) issues.push({ id: 'old', identifier: 'INFR-1', state: 'done', labels: [],
+      completed_at: '2026-12-06T00:00:00Z', description_html: `[dev-journal:${fp}]` });
+    const writes = [];
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.method !== 'GET') { writes.push(req); throw Error('unexpected write'); }
+      if (req.url.endsWith('/states/')) return [{ id: 'done', group: 'completed' }, { id: 'backlog', group: 'backlog' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'h', name: 'lifecycle:human' }, { id: 'a', name: 'agent-filed' }];
+      if (req.url.endsWith('/issues/')) return issues;
+      if (req.url.endsWith('/comments/')) return [];
+      throw Error('unexpected request');
+    };
+    const raw = { ...finding, evidence: [text], source_ids: [source.id], existing_fingerprint: episode ? fp : '' };
+    const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+    for (let i = 0; i < 2; i++) {
+      const result = backfill ? await execute('backfill-finalize', env, [{}]) : await execute('process-report', env, [input], { selected: { report_key: report.report_key, source_candidates: [source] } });
+      if (backfill) assert.match(result[0].json.pending[0].reason, /no matching unique create reservation/);
+      else assert.match(report.errors, /no matching unique create reservation/);
+      assert.equal((await env.helpers.journalGetCreateReservation(key))?.evidence || null, conflict ? 'different identity' : null);
+      assert.deepEqual(writes, []);
+    }
+  }
+});
+
 test('episode excerpt and chronology fail closed on ambiguous or historical evidence', () => {
   const { sourceObservation, laterEpisode } = new Function(`${read('src/common.js')}\nreturn { sourceObservation, laterEpisode };`)();
   const text = 'storage checksum failure event_id=evt-123 occurred at 2026-12-07T10:00:00Z';
@@ -733,21 +805,13 @@ test('INFR archive validity reference reconciles existing ticket in both writer 
   }
 });
 
-test('original references require unique stored fingerprint, board, ticket key and issue id', () => {
+test('incidental ticket references are not promoted to originals', () => {
   const { validatedOriginals } = new Function(`${read('src/common.js')}\nreturn { validatedOriginals };`)();
-  const finding = { project_id: 'gib', area: 'session', failure_mode: 'account selection rollout hold',
-    summary: 'account selection rollout hold' };
-  const base = { ...finding, fingerprint: 'gib:session:account-selection-rollout', board_id: 'pool-board' };
-  const known = [{ ...base, ticket_key: 'POOL-334', ticket_id: 'id334' },
-    { ...base, fingerprint: 'gib:session:account-selection-rollout-2', ticket_key: 'POOL-329', ticket_id: 'id329' },
-    { ...base, fingerprint: 'gib:session:account-selection-rollout-3', ticket_key: 'POOL-330', ticket_id: 'id330' }];
   const issues = [{ id: 'id334', identifier: 'POOL-334' }, { id: 'id329', identifier: 'POOL-329' },
     { id: 'id330', identifier: 'POOL-330' }];
-  assert.deepEqual(validatedOriginals(finding, { claimed_original_tickets: ['POOL-334'] }, known, issues, 'POOL', 'pool-board'), ['POOL-334']);
-  assert.deepEqual(validatedOriginals(finding, { claimed_original_tickets: ['POOL-329', 'POOL-330'] }, known, issues, 'POOL', 'pool-board'), ['POOL-329', 'POOL-330']);
-  assert.equal(validatedOriginals(finding, { claimed_original_tickets: ['POOL-334'] }, known, [], 'POOL', 'pool-board'), null);
-  assert.equal(validatedOriginals(finding, { claimed_original_tickets: ['POOL-334'] }, [...known, known[0]], issues, 'POOL', 'pool-board'), null);
-  assert.equal(validatedOriginals(finding, { claimed_original_tickets: null }, known, issues, 'POOL', 'pool-board'), null);
+  // Related journal rows and incidental comment mentions are not original clauses.
+  assert.equal(validatedOriginals({ claimed_original_tickets: ['POOL-334'] }, issues, 'POOL', 'pool-board'), null);
+  assert.equal(validatedOriginals({ claimed_original_tickets: ['POOL-329', 'POOL-330'] }, issues, 'POOL', 'pool-board'), null);
 });
 
 test('claimed ticket existence requires one native identity without promoting the claim', () => {
