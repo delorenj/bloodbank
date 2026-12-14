@@ -11,7 +11,16 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 function store(names) {
   const data = new Map(names.map((name) => [`dev_journal_${name}`, []]));
   const calls = { http: [] };
+  const reservations = new Map();
   const helpers = {
+    async journalReserveEpisode(key, evidence) {
+      if (reservations.has(key)) {
+        if (reservations.get(key) !== evidence) throw new Error('Episode reservation identity conflict');
+        return false;
+      }
+      reservations.set(key, evidence);
+      return true;
+    },
     async journalRows(kind) {
       return data.get(`dev_journal_${kind}`) || [];
     },
@@ -477,6 +486,76 @@ test('later episode remains pending until per-occurrence replay is safe', async 
         source_candidates: observations } });
     }
     assert.equal(creates, 0, `${backfill} ${scenario}`);
+  }
+});
+
+test('episode excerpt and chronology fail closed on ambiguous or historical evidence', () => {
+  const { sourceObservation, laterEpisode } = new Function(`${read('src/common.js')}\nreturn { sourceObservation, laterEpisode };`)();
+  const text = 'storage checksum failure event_id=evt-123 occurred at 2026-12-07T10:00:00Z';
+  const candidate = { id: 'collector:storage:caveat:1', text };
+  const issue = { key: 'INFR-1', state: { group: 'completed' }, issue: { completed_at: '2026-12-06T00:00:00Z' } };
+  const finding = { fingerprint: 'infra:storage:checksum', status: 'open', evidence: [text] };
+  assert.ok(laterEpisode(finding, issue, [candidate], []));
+  for (const bad of [
+    text.replace('event_id=evt-123 ', ''), text.replace('2026-12-07T10:00:00Z', ''),
+    `${text} event_id=evt-456`, `${text} 2026-12-08T10:00:00Z`,
+    `Historical ${text}`, `"${text}"`, `no ${text}`, `coverage ${text}`,
+  ]) assert.equal(sourceObservation({ ...candidate, text: bad }), null, bad);
+  assert.equal(sourceObservation({ ...candidate, id: 'needs-you:1' }), null);
+  assert.equal(laterEpisode({ ...finding, evidence: ['model paraphrase'] }, issue, [candidate], []), null);
+  assert.equal(laterEpisode(finding, { ...issue, issue: { updated_at: '2026-12-06T00:00:00Z' } }, [candidate], []), null);
+  assert.equal(laterEpisode(finding, { ...issue, issue: { completed_at: '2026-12-08T00:00:00Z' } }, [candidate], []), null);
+  assert.equal(laterEpisode(finding, issue, [candidate, candidate], []), null);
+  assert.equal(laterEpisode(finding, issue, [candidate], [sourceObservation(candidate)]), null);
+});
+
+test('native collector excerpt creates a later episode once, including uncertain create', async () => {
+  for (const backfill of [false, true]) for (const uncertain of [false, true, 'concurrent']) for (const sourceKind of ['summary', 'caveat']) for (const terminal of ['completed', 'cancelled']) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const fp = 'infra:storage:checksum-verification-failure', date = '2026-12-07';
+    const text = 'checksum verification failure event_id=evt-123 occurred at 2026-12-07T10:00:00Z';
+    const report = { report_key: `${date}:gen`, report_date: date, backfill, generation_id: 'gen', status: 'pending',
+      payload: JSON.stringify({ markdown: '# Journal', report: { sections: [] }, collector_facts: [
+        { id: 'storage', status: sourceKind === 'summary' ? 'partial' : 'complete', summary: sourceKind === 'summary' ? text : 'status', metrics: {}, caveats: sourceKind === 'caveat' ? [text] : [] }] }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    env.data.get('dev_journal_findings').push({ fingerprint: fp, project_id: 'infra', area: 'storage',
+      failure_mode: 'checksum verification failure', summary: 'checksum verification failure', status: 'open', severity: 'high',
+      board_id: 'infra-board', ticket_id: 'old', ticket_key: 'INFR-1', last_seen: '2026-12-05', first_seen: '2026-12-05', last_occurrence_id: 'old-occ' });
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'old-occ', fingerprint: fp, report_date: '2026-12-05', evidence: '["old"]' });
+    let visible = !uncertain, creates = 0;
+    const old = { id: 'old', identifier: 'INFR-1', state: 'done', [terminal === 'completed' ? 'completed_at' : 'cancelled_at']: '2026-12-06T00:00:00Z', labels: [], description_html: `[dev-journal:${fp}]` };
+    let created;
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.url.endsWith('/states/')) return [{ id: 'done', group: terminal }, { id: 'backlog', group: 'backlog' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'h', name: 'lifecycle:human' }, { id: 'a', name: 'agent-filed' }];
+      if (req.url.endsWith('/issues/') && req.method === 'GET') return [old, ...(visible && created ? [created] : [])];
+      if (req.url.endsWith('/issues/') && req.method === 'POST') {
+        creates++; assert.deepEqual(req.body.labels, ['a']);
+        created = { id: 'new', identifier: 'INFR-9', state: 'backlog', labels: ['a'], description_html: req.body.description_html };
+        if (uncertain === true) throw new Error('fake timeout after accepted create');
+        return created;
+      }
+      if (req.url.endsWith('/comments/') && req.method === 'GET') return [];
+      if (req.url.endsWith('/comments/') && req.method === 'POST') return {};
+      throw new Error('unexpected Plane call');
+    };
+    const selected = (await execute('select-report', env, [{}]))[0].json;
+    assert.equal(selected.source_candidates[0].text, text);
+    const raw = { project_id: 'infra', area: 'storage', failure_mode: 'checksum verification failure',
+      summary: 'checksum verification failure', status: 'open', severity: 'high', evidence: [text],
+      source_ids: [selected.source_candidates[0].id], existing_fingerprint: fp };
+    const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+    if (backfill) {
+      await execute('process-report', env, [input], { selected });
+      if (uncertain === 'concurrent') { await Promise.all([execute('backfill-finalize', env, [{}]), execute('backfill-finalize', env, [{}])]); visible = true; await execute('backfill-finalize', env, [{}]); }
+      else { await execute('backfill-finalize', env, [{}]); if (uncertain) { await execute('backfill-finalize', env, [{}]); assert.equal(creates, 1); visible = true; await execute('backfill-finalize', env, [{}]); } }
+    } else {
+      if (uncertain === 'concurrent') { await Promise.all([execute('process-report', env, [input], { selected }), execute('process-report', env, [input], { selected })]); visible = true; await execute('process-report', env, [input], { selected }); }
+      else { await execute('process-report', env, [input], { selected }); if (uncertain) { await execute('process-report', env, [input], { selected }); assert.equal(creates, 1); visible = true; await execute('process-report', env, [input], { selected }); } }
+    }
+    assert.equal(creates, 1);
+    assert.ok(env.data.get('dev_journal_findings').some((f) => f.fingerprint.includes(':episode:') && f.ticket_key === 'INFR-9'));
+    assert.equal(env.data.get('dev_journal_findings').find((f) => f.fingerprint === fp).ticket_key, 'INFR-1');
   }
 });
 

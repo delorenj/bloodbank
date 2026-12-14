@@ -107,16 +107,26 @@ function validRecurrenceReference(issue, known) {
 }
 // A new observation must carry source-owned identity and time, never report time or model timing.
 function sourceObservation(candidate) {
-  const text = String(candidate?.text || '').trim();
-  const id = String(candidate?.source_id || '').trim();
-  const timestamp = String(candidate?.observed_at || '').trim();
-  if (!id || !text || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(timestamp) ||
-      !Number.isFinite(Date.parse(timestamp))) return null;
-  return { id, timestamp: new Date(timestamp).toISOString(), text };
+  if (!/^collector:[^:]+:(?:status|caveat:\d+)$/.test(String(candidate?.id || ''))) return null;
+  const text = String(candidate?.text || '');
+  if (!text || /["'“”‘’`]|\b(?:historical|history|previous|previously|earlier|prior|quoted|example|archive|archived|report generated|coverage|resolved|fixed|not|no|never)\b/i.test(text)) return null;
+  const ids = [...text.matchAll(/\b(?:event|execution|incident)[ _-]?id\s*[:=]\s*([a-zA-Z0-9][a-zA-Z0-9_.-]{2,100})\b/gi)];
+  const dates = [...text.matchAll(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\b/g)];
+  if (ids.length !== 1 || dates.length !== 1 || !Number.isFinite(Date.parse(dates[0][0]))) return null;
+  if (!/\b(?:failed|failure|failing|error|broken|unhealthy|unavailable)\b/i.test(text)) return null;
+  return { id: ids[0][1], timestamp: new Date(dates[0][0]).toISOString(), text };
 }
 function laterEpisode(finding, candidate, observations, priorObservations) {
-  // Fail closed until per-occurrence backfill replay can be proved.
-  return null;
+  if (finding.status !== 'open' || !candidate?.issue || !Array.isArray(observations)) return null;
+  const boundary = candidate.state?.group === 'completed' ? candidate.issue.completed_at :
+    candidate.state?.group === 'cancelled' ? candidate.issue.cancelled_at : null;
+  if (typeof boundary !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(boundary) || !Number.isFinite(Date.parse(boundary))) return null;
+  const parsed = observations.map(sourceObservation).filter(Boolean).filter((item) =>
+    (finding.evidence || []).includes(item.text) && Date.parse(item.timestamp) > Date.parse(boundary));
+  if (parsed.length !== 1 || priorObservations.some((item) => item.id === parsed[0].id)) return null;
+  const fingerprint = `${finding.fingerprint}:episode:${encodeURIComponent(parsed[0].id)}:${parsed[0].timestamp}`;
+  if (fingerprint.length > 220) return null;
+  return { fingerprint, earlier_key: candidate.key, observation: parsed[0] };
 }
 function existingClaimedTickets(decision, issues, boardKey) {
   // A ticket key in a disposition is a claim, not proof of an original or delivery.

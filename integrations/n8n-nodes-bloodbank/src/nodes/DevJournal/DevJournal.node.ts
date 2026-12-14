@@ -105,6 +105,7 @@ export class DevJournal implements INodeType {
         journalOne: (kind: string, key: string, value: string) => storage.one(kind, key, value),
         journalUpsert: (kind: string, key: string, value: string, data: Record<string, unknown>) =>
           storage.upsert(kind, key, value, data),
+        journalReserveEpisode: (fingerprint: string, evidence: string) => storage.reserveEpisode(fingerprint, evidence),
         journalReserveMail: (key: string, candidate: Record<string, unknown> | null) =>
           storage.reserveMail(key, candidate),
         journalSettleMail: (mail: Record<string, unknown>, id: string | null, reason: string) =>

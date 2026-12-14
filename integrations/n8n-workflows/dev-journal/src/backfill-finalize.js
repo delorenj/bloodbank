@@ -129,7 +129,8 @@ for (const finding of unresolved) {
         priorObservations.push(...(meta.source_observations || []).map(sourceObservation).filter(Boolean));
       }
     }
-    episode = laterEpisode(finding, candidates[0], sourceMeta.source_observations || [], priorObservations);
+    const episodeFinding = { ...finding, evidence: metadataLines.filter((line) => typeof line === 'string' && !line.startsWith('[reconciliation-')) };
+    episode = laterEpisode(episodeFinding, candidates[0], sourceMeta.source_observations || [], priorObservations);
     if (episode) {
       marker = `[dev-journal:${episode.fingerprint}]`;
       const episodeCandidates = [];
@@ -142,7 +143,10 @@ for (const finding of unresolved) {
       if (storedEpisode && !episodeCandidates.some((item) => item.issue.id === storedEpisode.ticket_id && item.key === storedEpisode.ticket_key)) {
         throw new Error('Stored episode ticket identity not found; owner review required');
       }
-      decision = reconciliationDecision(finding, episodeCandidates, boardLabels);
+      if (episodeCandidates.length && await helpers.journalReserveEpisode(episode.fingerprint, JSON.stringify(episode.observation))) {
+        throw new Error('Episode marker has no prior reservation; owner review required');
+      }
+      decision = reconciliationDecision(finding, episodeCandidates, boardLabels, storedEpisode);
     }
   }
   if (decision.action === 'unresolved' || decision.action === 'hold') {
@@ -164,10 +168,13 @@ for (const finding of unresolved) {
     const description = `<p>${escapeHtml(finding.summary)}</p>` +
       `<p>Unresolved in the verified Dev Journal archive. First seen ${finding.first_seen}; last seen ${finding.last_seen}. Source project: ${escapeHtml(finding.project_id)}.</p>` +
       `<ul>${evidence.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` +
-      `<p>${escapeHtml(marker)}</p>` + (episode ? `<p>Earlier episode: ${escapeHtml(episode.earlier_key)}</p>` : '');
+      `<p>${escapeHtml(marker)}</p>` + (episode ? `<p>Earlier episode: ${escapeHtml(episode.earlier_key)}; prior delivery is not established by its terminal state.</p>` : '');
     const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/labels/`);
     const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
     if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
+    if (episode && !await helpers.journalReserveEpisode(episode.fingerprint, JSON.stringify(episode.observation))) {
+      throw new Error('Episode create reserved; awaiting unique ticket marker or owner review');
+    }
     issue = await plane('POST', `https://plane.delo.sh/api/v1/workspaces/33god/projects/${boardId}/issues/`, {
       name: finding.summary, state: backlog.id, labels: [agentLabels[0].id],
       priority: finding.severity === 'critical' ? 'urgent' : finding.severity,

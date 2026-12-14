@@ -229,11 +229,12 @@ for (const finding of groups.values()) {
       if ((finding.existing_ticket_key || ticketKey) && !candidates.length) throw new Error('Referenced ticket not found; owning PM review required');
       const boardLabels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
       let decision = reconciliationDecision(finding, candidates, boardLabels, previous);
+      let newEpisode = null;
       if (decision.reason === 'terminal ticket requires owner reconciliation' && candidates.length === 1 && previous?.ticket_id &&
           candidates[0].issue.id === previous.ticket_id && candidates[0].key === previous.ticket_key) {
         const priorObservations = [];
         for (const occurrence of await rows('occurrences')) {
-          if (occurrence.fingerprint !== finding.fingerprint) continue;
+          if (occurrence.fingerprint !== finding.fingerprint || occurrence.occurrence_id === occurrenceId) continue;
           const lines = JSON.parse(occurrence.evidence || '[]');
           for (const line of lines) if (typeof line === 'string' && line.startsWith('[reconciliation-source] ')) {
             const meta = JSON.parse(line.slice('[reconciliation-source] '.length));
@@ -242,6 +243,7 @@ for (const finding of groups.values()) {
         }
         const episode = laterEpisode(finding, candidates[0], finding.source_observations, priorObservations);
         if (episode) {
+          newEpisode = episode;
           finding.fingerprint = episode.fingerprint;
           occurrenceId = `${date}:${finding.fingerprint}`;
           finding.earlier_key = episode.earlier_key;
@@ -250,7 +252,10 @@ for (const finding of groups.values()) {
           if (storedEpisode && !episodeCandidates.some((candidate) => candidate.issue.id === storedEpisode.ticket_id && candidate.key === storedEpisode.ticket_key)) {
             throw new Error('Stored episode ticket identity not found; owner review required');
           }
-          decision = reconciliationDecision(finding, episodeCandidates, boardLabels);
+          if (episodeCandidates.length && await helpers.journalReserveEpisode(episode.fingerprint, JSON.stringify(episode.observation))) {
+            throw new Error('Episode marker has no prior reservation; owner review required');
+          }
+          decision = reconciliationDecision(finding, episodeCandidates, boardLabels, storedEpisode);
           ticketId = ''; ticketKey = ''; active = false;
         }
       }
@@ -274,13 +279,16 @@ for (const finding of groups.values()) {
           const backlog = boardStates.find((s) => s.name === 'Backlog') ||
             boardStates.find((s) => s.group === 'backlog');
           if (!backlog) throw new Error(`No Backlog state on board ${board.board_id}`);
-          const linked = finding.earlier_key ? `<p>Earlier episode: ${escapeHtml(finding.earlier_key)}</p>` : '';
+          const linked = finding.earlier_key ? `<p>Earlier episode: ${escapeHtml(finding.earlier_key)}; prior delivery is not established by its terminal state.</p>` : '';
           const description = `<p>${escapeHtml(finding.summary)}</p><p>First observed ${date} in the Dev Journal.</p>` +
             `<ul>${finding.evidence.map((e) => `<li>${escapeHtml(e)}</li>`).join('')}</ul>` +
             `<p>${escapeHtml(`[dev-journal:${finding.fingerprint}]`)}</p>${linked}`;
           const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
           const agentLabels = labels.filter((label) => String(label.name).toLowerCase() === 'agent-filed');
           if (agentLabels.length !== 1) throw new Error('Expected exactly one agent-filed label');
+          if (newEpisode && !await helpers.journalReserveEpisode(newEpisode.fingerprint, JSON.stringify(newEpisode.observation))) {
+            throw new Error('Episode create reserved; awaiting unique ticket marker or owner review');
+          }
           target = await plane('POST', ticketUrl, { name: finding.summary, state: backlog.id,
             labels: [agentLabels[0].id], priority: finding.severity === 'critical' ? 'urgent' : finding.severity,
             description_html: description });
