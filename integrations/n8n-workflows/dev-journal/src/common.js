@@ -83,7 +83,25 @@ function validRecurrenceReference(issue, known) {
     'reports', 'completion', 'claims', 'claim', 'valid', 'false', 'success']);
   const substantive = shared.filter((token) => !generic.has(token));
   if (a.completion && b.completion && a.claim && b.claim && a.archive && b.archive && a.validity && b.validity) {
-    return shared.length >= 2 && shared.some((word) => /^(archive|archived|published|claims?|completion)$/.test(word));
+    // Generic archive/claim facets alone cannot join separate root problems.
+    // An explicit differing cause is not reconciled merely because the
+    // consequence is described identically.
+    const mode = slug(issue.failure_mode);
+    if (!mode || mode !== slug(known.failure_mode)) return false;
+    const cause = (row) => {
+      const text = `${row.failure_mode || ''} ${row.summary || ''}`.toLowerCase();
+      const match = text.match(/\b(?:because|due to|caused by|resulting from|root cause(?: is|:)?)\s+([^.;]+)/);
+      return match ? slug(match[1]) : '';
+    };
+    const specificCause = (row) => {
+      const text = `${row.failure_mode || ''} ${row.summary || ''}`.toLowerCase();
+      return ['checksum', 'timezone', 'permission', 'schema', 'signature', 'truncation']
+        .filter((word) => new RegExp(`\\b${word}\\b`).test(text)).join(':');
+    };
+    const leftCause = cause(issue), rightCause = cause(known);
+    const leftSpecific = specificCause(issue), rightSpecific = specificCause(known);
+    return leftSpecific === rightSpecific &&
+      ((!leftCause && !rightCause) || Boolean(leftCause && leftCause === rightCause));
   }
   return substantive.length >= 2;
 }
@@ -115,6 +133,7 @@ function validatedOriginals(finding, decision, known, issues, boardKey, boardId)
 // complete marker or independently validated exact key. Text is not authority.
 function reconciliationDecision(finding, candidates, boardLabels, stored = null) {
   // A marker is a lookup hint, never authority to replace a durable ticket join.
+  if (!Array.isArray(candidates)) return { action: 'unresolved', reason: 'candidate lookup unavailable' };
   if (stored && (stored.ticket_id || stored.ticket_key)) {
     if (!stored.ticket_id || !stored.ticket_key || candidates.length !== 1 ||
         candidates[0].issue?.id !== stored.ticket_id || candidates[0].key !== stored.ticket_key) {
@@ -124,7 +143,6 @@ function reconciliationDecision(finding, candidates, boardLabels, stored = null)
   if (!Array.isArray(boardLabels) || !boardLabels.some((label) => label?.name === 'lifecycle:human')) {
     return { action: 'unresolved', reason: 'board lifecycle labels unavailable' };
   }
-  if (!Array.isArray(candidates)) return { action: 'unresolved', reason: 'candidate lookup unavailable' };
   if (candidates.length > 1) return { action: 'unresolved', reason: 'ambiguous ticket identity' };
   if (!candidates.length) return finding.status === 'resolved'
     ? { action: 'unresolved', reason: 'resolution claim needs owner review' } : { action: 'create' };
@@ -154,9 +172,9 @@ function reconciliationDecision(finding, candidates, boardLabels, stored = null)
   if (['completed', 'cancelled'].includes(state.group)) {
     return { action: 'unresolved', issue, key, reason: 'terminal ticket requires owner reconciliation', ...audit };
   }
-  // Comments asserting either resolution or its absence require an owner join;
-  // neither natural-language assertion authorizes an automatic attachment.
-  if (comments.some((comment) => /\b(?:fixed|resolved|unresolved|still (?:open|broken|failing)|not (?:fixed|resolved)|repair(?:ed)?)\b/i.test(String(comment.comment_html || '')))) {
+  // Explicit disposition claims require an owner join; incidental words such
+  // as "repair logs" are not a claim that the issue is resolved.
+  if (comments.some((comment) => /\b(?:(?:owner|pm|maintainer)\s+(?:says|confirmed|reports|declares)\s+(?:(?:this|it|the issue)\s+(?:is|was)\s+)?(?:fixed|resolved|unresolved|still\s+(?:open|broken|failing))|(?:this|it|the issue)\s+(?:is|was|remains)\s+(?:fixed|resolved|unresolved|still\s+(?:open|broken|failing)))\b/i.test(String(comment.comment_html || '').replace(/<[^>]*>/g, ' ')))) {
     return { action: 'unresolved', issue, key, reason: 'disposition evidence requires owner review', ...audit };
   }
   if (finding.status === 'resolved') return { action: 'unresolved', issue, key,

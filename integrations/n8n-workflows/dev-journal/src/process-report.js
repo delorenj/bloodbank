@@ -183,12 +183,27 @@ for (const finding of normalized) {
   const previous = groups.get(id);
   if (previous) {
     previous.evidence = [...new Set([...previous.evidence, ...finding.evidence])].slice(0, 20);
-    previous.source_ids.push(...finding.source_ids);
+    previous.source_ids = [...new Set([...previous.source_ids, ...finding.source_ids])];
+    previous.source_observations ||= [];
+    const seen = new Set(previous.source_observations.map((item) => JSON.stringify(item)));
+    for (const observation of finding.source_observations || []) {
+      const key = JSON.stringify(observation);
+      if (!seen.has(key)) { previous.source_observations.push(observation); seen.add(key); }
+    }
+    for (const field of ['existing_fingerprint', 'existing_ticket_key', 'resolution_evidence']) {
+      if (finding[field] && previous[field] && finding[field] !== previous[field]) previous.metadata_conflict = true;
+      else if (finding[field]) previous[field] = finding[field];
+    }
     if (finding.status === 'open') previous.status = 'open';
   } else groups.set(id, { ...finding, fingerprint: id });
 }
 
 for (const finding of groups.values()) {
+  if (finding.metadata_conflict) {
+    errors.push(`Conflicting source metadata for ${finding.fingerprint}; owning PM review required`);
+    handled.push({ ...finding, error: 'Conflicting source metadata; owning PM review required' });
+    continue;
+  }
   const previous = knownByFingerprint.get(finding.fingerprint) || null;
   if (previous && !await one('occurrences', 'occurrence_id', `${date}:${finding.fingerprint}`) &&
       !validRecurrenceReference(finding, previous)) {

@@ -319,6 +319,11 @@ test('POOL evidence survives repeated actual normal and backfill reconciliation'
     env.data.get('dev_journal_findings').push({ fingerprint, project_id: 'infra', board_id: 'pool-board',
       ticket_id: key, ticket_key: key, area: 'pool', failure_mode: fixture.title, summary: fixture.title,
       severity: 'high', status: 'open', first_seen: date, last_seen: date, last_occurrence_id: 'prior' });
+    const originalRows = (fixture.claims || []).map((original, index) => ({
+      fingerprint: `${fingerprint}:original:${index}`, project_id: 'infra', board_id: 'pool-board',
+      ticket_id: `id-${original}`, ticket_key: original, area: 'pool',
+      failure_mode: fixture.title, summary: fixture.title, status: 'resolved' }));
+    env.data.get('dev_journal_findings').push(...originalRows);
     env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint, evidence: '["historical observation"]' });
     const writes = [];
     env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
@@ -326,7 +331,8 @@ test('POOL evidence survives repeated actual normal and backfill reconciliation'
       if (req.url.endsWith('/states/')) return [{ id: 'terminal', group: fixture.key === 'POOL-343' ? 'completed' : 'cancelled' }];
       if (req.url.endsWith('/labels/')) return { results: [{ id: 'human-id', name: 'lifecycle:human' }] };
       if (req.url.endsWith('/issues/')) return { results: [{ id: key, identifier: key, state: 'terminal',
-        labels: held ? [{ id: 'human-id' }] : [], description_html: `[dev-journal:${fingerprint}]` }] };
+        labels: held ? [{ id: 'human-id' }] : [], description_html: `[dev-journal:${fingerprint}]` },
+        ...originalRows.map((row) => ({ id: row.ticket_id, identifier: row.ticket_key, state: 'terminal', labels: [], description_html: '' }))] };
       if (req.url.endsWith('/comments/')) return { results: [{ id: fixture.comment_id,
         created_at: '2026-12-06T11:31:52Z', comment_html: `Owner disposition ${(fixture.claims || []).join(' ')} ${fixture.links.join(' ')}` }] };
       throw new Error(`unexpected ${req.url}`);
@@ -354,7 +360,7 @@ test('POOL evidence survives repeated actual normal and backfill reconciliation'
       assert.equal(record.action, held ? 'hold' : 'unresolved');
       assert.equal(record.ticket_key, key);
       assert.equal(record.ticket_url, `https://plane.delo.sh/33god/browse/${key}/`);
-      assert.equal(record.original_tickets, null);
+      assert.deepEqual(record.original_tickets, fixture.claims);
       assert.deepEqual(record.claimed_original_tickets, fixture.claims);
       assert.equal(record.evidence[0].id, fixture.comment_id);
       assert.deepEqual(record.evidence[0].links, fixture.links);
@@ -591,6 +597,12 @@ test('archive-validity recurrence handles asymmetric wording without declaring a
     failure_mode: 'Completion claims delivery without a valid archived report',
     summary: 'Reconcile invalid archived reports against completion claims' };
   assert.equal(validRecurrenceReference(current, prior), true);
+  const checksum = { ...current, summary: 'Completion claims delivery without a valid archived report because checksum validation fails' };
+  const timezone = { ...prior, summary: 'Completion claims delivery without a valid archived report because timezone selection fails' };
+  assert.equal(validRecurrenceReference(checksum, timezone), false);
+  assert.equal(validRecurrenceReference(checksum, prior), false);
+  assert.equal(validRecurrenceReference({ ...current, failure_mode: 'Completion claims delivery without a valid archived report due to checksum mismatch' },
+    { ...prior, failure_mode: 'Completion claims delivery without a valid archived report due to wrong timezone' }), false);
   assert.equal(validRecurrenceReference(current, null), false);
   assert.equal(validRecurrenceReference(current, { project_id: 'infra', area: 'cron-jobs',
     failure_mode: 'duplicate cron registration' }), false);
@@ -944,6 +956,90 @@ test('conflicting open-ticket disposition is unresolved in both writers', async 
     assert.equal(finding.ticket_key, 'INFR-1');
     assert.deepEqual(writes, []);
   }
+});
+
+test('both writers attach an open issue with an ordinary repair-log comment', async () => {
+  for (const backfill of [false, true]) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const date = '2026-12-05', fp = 'infra:storage:checksum-verification-failure';
+    const finding = { fingerprint: fp, project_id: 'infra', area: 'storage',
+      failure_mode: 'checksum verification failure', summary: 'checksum verification failure',
+      status: 'open', severity: 'high', board_id: 'infra-board', ticket_id: 'one',
+      ticket_key: 'INFR-1', first_seen: date, last_seen: date, last_occurrence_id: 'prior' };
+    const report = { report_key: `${date}:g`, report_date: date, backfill,
+      status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    env.data.get('dev_journal_findings').push(finding);
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint: fp,
+      report_date: date, ticket_key: 'INFR-1', evidence: '["checksum failed"]' });
+    const writes = [];
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.method === 'POST' && req.url.endsWith('/comments/')) { writes.push(req); return {}; }
+      if (req.method !== 'GET') throw new Error('unexpected fake write');
+      if (req.url.endsWith('/states/')) return [{ id: 'open', group: 'started' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'human', name: 'lifecycle:human' }];
+      if (req.url.endsWith('/issues/')) return [{ id: 'one', identifier: 'INFR-1', state: 'open',
+        labels: [], description_html: `[dev-journal:${fp}]` }];
+      if (req.url.endsWith('/comments/')) return [{ id: 'a', comment_html: 'Repair logs attached for investigation.' }];
+      throw new Error('Unexpected Plane request');
+    };
+    if (backfill) {
+      const result = await execute('backfill-finalize', env, [{}]);
+      assert.equal(result[0].json.attached, 1);
+      assert.deepEqual(result[0].json.pending, []);
+      assert.equal(writes.length, 0);
+    } else {
+      const raw = { ...finding, evidence: ['checksum failed'], source_ids: ['source'], existing_fingerprint: fp };
+      const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] };
+      const result = await execute('process-report', env, [input], { selected: {
+        report_key: report.report_key, source_candidates: [{ id: 'source', text: 'checksum failed' }] } });
+      assert.equal(result[0].json.status, 'complete');
+      assert.equal(writes.length, 1);
+    }
+    assert.equal(finding.ticket_key, 'INFR-1');
+  }
+});
+
+test('conflicting source references in merged findings fail closed', async () => {
+  const env = store(['reports', 'findings', 'occurrences']);
+  const date = '2026-12-05', reportKey = `${date}:g`;
+  env.data.get('dev_journal_reports').push({ report_key: reportKey, report_date: date, backfill: true,
+    status: 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' });
+  const raw = (id, key) => ({ project_id: 'infra', area: 'storage', failure_mode: 'checksum verification failure',
+    summary: 'checksum verification failure', status: 'open', severity: 'high', evidence: [`failure ${id}`],
+    source_ids: [id], existing_ticket_key: key });
+  const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw('a', 'INFR-1'), raw('b', 'INFR-2')], non_issues: [] }) } }] };
+  const result = await execute('process-report', env, [input], { selected: { report_key: reportKey,
+    source_candidates: [{ id: 'a', text: 'failure a' }, { id: 'b', text: 'failure b' }] } });
+  assert.equal(result[0].json.status, 'partial');
+  assert.match(env.data.get('dev_journal_reports')[0].errors, /Conflicting source metadata/);
+  assert.deepEqual(env.data.get('dev_journal_occurrences'), []);
+});
+
+test('merged source observations survive normal backfill extraction and finalizer', async () => {
+  const env = store(['reports', 'findings', 'occurrences']);
+  const date = '2026-12-05', reportKey = `${date}:g`;
+  env.data.get('dev_journal_reports').push({ report_key: reportKey, report_date: date, backfill: true,
+    status: 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' });
+  const raw = (id) => ({ project_id: 'infra', area: 'storage', failure_mode: 'checksum verification failure',
+    summary: 'checksum verification failure', status: 'open', severity: 'high', evidence: [`failure ${id}`], source_ids: [id] });
+  const candidates = ['a', 'b'].map((id) => ({ id, source_id: `collector-${id}`,
+    observed_at: `2026-12-05T12:0${id === 'a' ? 1 : 2}:00Z`, text: `failure ${id}` }));
+  const input = { choices: [{ message: { content: JSON.stringify({ findings: [raw('a'), raw('b')], non_issues: [] }) } }] };
+  await execute('process-report', env, [input], { selected: { report_key: reportKey, source_candidates: candidates } });
+  const occurrence = env.data.get('dev_journal_occurrences')[0];
+  const readSource = () => JSON.parse(JSON.parse(occurrence.evidence).find((v) => v.startsWith('[reconciliation-source] ')).slice('[reconciliation-source] '.length));
+  assert.deepEqual(readSource().source_observations, candidates);
+  env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+    if (req.url.endsWith('/states/')) return [{ id: 'backlog', group: 'backlog' }];
+    if (req.url.endsWith('/labels/')) return [{ id: 'agent', name: 'agent-filed' }, { id: 'human', name: 'lifecycle:human' }];
+    if (req.url.endsWith('/issues/') && req.method === 'GET') return [];
+    if (req.url.endsWith('/issues/') && req.method === 'POST') return { id: 'created', sequence_id: 1 };
+    throw new Error('unexpected request');
+  };
+  const out = await execute('backfill-finalize', env, [{}]);
+  assert.equal(out[0].json.created, 1);
+  assert.deepEqual(readSource().source_observations, candidates);
 });
 
 test('direct complete delivery needs no partial and retries neither complete nor partial', async () => {
