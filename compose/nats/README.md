@@ -238,5 +238,9 @@ durable resolves. The suggested time is the moment the bad file was last written
 candystore and aai-llm-observability both do.
 
 Prevention: `33god-platform/compose.yaml` runs the server with `sync_interval: always`.
-Every JetStream write is then fsynced, consumer state included, so a reset can lose at
-most the write in flight, never a whole file.
+Every JetStream write is then fsynced, consumer state included, which closes the
+delayed-allocation window that produced the zero-filled files. It doesn't make the write
+atomic. NATS rewrites `o.dat` with `O_TRUNC|O_SYNC`, so a crash between the truncate and
+the write can still leave an empty file. NATS reads an empty file as "no state", and the
+durable then replays from its deliver policy rather than becoming unresolvable. Keep the
+probe and this procedure in place: the setting reduces the risk but does not remove it.
