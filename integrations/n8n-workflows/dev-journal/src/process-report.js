@@ -198,7 +198,8 @@ for (const finding of normalized) {
   } else groups.set(id, { ...finding, fingerprint: id });
 }
 
-for (const finding of groups.values()) {
+const pendingFindings = [...groups.values()];
+for (const finding of pendingFindings) {
   if (finding.metadata_conflict) {
     errors.push(`Conflicting source metadata for ${finding.fingerprint}; owning PM review required`);
     handled.push({ ...finding, error: 'Conflicting source metadata; owning PM review required' });
@@ -240,6 +241,12 @@ for (const finding of groups.values()) {
             const meta = JSON.parse(line.slice('[reconciliation-source] '.length));
             priorObservations.push(...(meta.source_observations || []).map(sourceObservation).filter(Boolean));
           }
+        }
+        const split = splitObservations(finding, finding.source_observations);
+        if (split) {
+          for (const source of split) pendingFindings.push({ ...finding,
+            evidence: [source.text], source_ids: [source.id], source_observations: [source] });
+          continue;
         }
         const episode = laterEpisode(finding, candidates[0], finding.source_observations, priorObservations);
         if (episode) {

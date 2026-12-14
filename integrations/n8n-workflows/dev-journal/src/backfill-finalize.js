@@ -77,7 +77,7 @@ const work = unresolved.flatMap((finding) => {
       .map((occurrence) => ({ finding: { ...finding, last_occurrence_id: occurrence.occurrence_id }, occurrence }))
     : [{ finding, occurrence: null }];
 });
-for (const { finding, occurrence: selectedOccurrence } of work) {
+for (const { finding, occurrence: selectedOccurrence, sourceOverride } of work) {
  try {
   const groupOccurrences = occurrencesByFingerprint.get(finding.fingerprint) || [];
   const backfillOccurrences = groupOccurrences.filter((occurrence) => reports.some((report) =>
@@ -138,7 +138,12 @@ for (const { finding, occurrence: selectedOccurrence } of work) {
       }
     }
     const episodeFinding = { ...finding, evidence: metadataLines.filter((line) => typeof line === 'string' && !line.startsWith('[reconciliation-')) };
-    episode = laterEpisode(episodeFinding, candidates[0], sourceMeta.source_observations || [], priorObservations);
+    const split = !sourceOverride && splitObservations(episodeFinding, sourceMeta.source_observations);
+    if (split) {
+      for (const source of split) work.push({ finding: { ...finding }, occurrence: metadataOccurrence, sourceOverride: source });
+      continue;
+    }
+    episode = laterEpisode(episodeFinding, candidates[0], sourceOverride ? [sourceOverride] : sourceMeta.source_observations || [], priorObservations);
     if (episode) {
       marker = `[dev-journal:${episode.fingerprint}]`;
       const episodeCandidates = [];

@@ -115,6 +115,21 @@ function sourceObservation(candidate) {
   if (!match || !Number.isFinite(Date.parse(match[3])) || /\b(?:and|or|but|while|whereas|then|after|before)\b/i.test(match[1])) return null;
   return { id: match[2], timestamp: new Date(match[3]).toISOString(), text, failure: match[1] };
 }
+// Split one collector batch only when every selected source is a distinct,
+// explicitly attributed observation. Conflicting identities must never race.
+function splitObservations(finding, observations) {
+  if (!Array.isArray(observations) || observations.length < 2) return null;
+  const parsed = observations.map(sourceObservation);
+  if (parsed.some((item) => !item || !(finding.evidence || []).includes(item.text) ||
+      slug(item.failure) !== slug(finding.failure_mode))) return null;
+  const byId = new Map();
+  for (let i = 0; i < parsed.length; i++) {
+    const item = parsed[i], previous = byId.get(item.id);
+    if (previous && (previous.parsed.timestamp !== item.timestamp || previous.parsed.text !== item.text)) return null;
+    if (!previous) byId.set(item.id, { parsed: item, source: observations[i] });
+  }
+  return [...byId.values()].map(({ source }) => source);
+}
 function laterEpisode(finding, candidate, observations, priorObservations) {
   if (finding.status !== 'open' || !candidate?.issue || !Array.isArray(observations)) return null;
   const boundary = candidate.state?.group === 'completed' ? candidate.issue.completed_at :
