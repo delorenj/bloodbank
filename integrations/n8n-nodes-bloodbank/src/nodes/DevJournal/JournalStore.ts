@@ -81,6 +81,9 @@ export class JournalStore {
         CREATE TABLE IF NOT EXISTS episode_reservations (
           fingerprint TEXT PRIMARY KEY, evidence TEXT NOT NULL, created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS comment_reservations (
+          identity TEXT PRIMARY KEY, evidence TEXT NOT NULL, created_at TEXT NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS reports_by_date ON reports(report_date);
         CREATE INDEX IF NOT EXISTS occurrences_by_date ON occurrences(report_date);
         CREATE INDEX IF NOT EXISTS occurrences_by_fingerprint ON occurrences(fingerprint);
@@ -116,6 +119,23 @@ export class JournalStore {
         .run(fingerprint, evidence, new Date().toISOString());
       const row = this.db.prepare('SELECT evidence FROM episode_reservations WHERE fingerprint = ?').get(fingerprint);
       if (!row || row.evidence !== evidence) throw new Error('Episode reservation identity conflict');
+      return result.changes === 1;
+    });
+  }
+
+  getCommentReservation(identity: string): { identity: string; evidence: string } | null {
+    if (!identity) throw new Error('Comment reservation identity required');
+    const row = this.db.prepare('SELECT identity, evidence FROM comment_reservations WHERE identity = ?').get(identity);
+    return row ? { identity: String(row.identity), evidence: String(row.evidence) } : null;
+  }
+
+  reserveComment(identity: string, evidence: string): boolean {
+    if (!identity || !evidence) throw new Error('Comment identity and evidence required');
+    return this.mailTransaction(() => {
+      const result = this.db.prepare('INSERT OR IGNORE INTO comment_reservations (identity, evidence, created_at) VALUES (?, ?, ?)')
+        .run(identity, evidence, new Date().toISOString());
+      const row = this.getCommentReservation(identity);
+      if (!row || row.evidence !== evidence) throw new Error('Comment reservation identity conflict');
       return result.changes === 1;
     });
   }

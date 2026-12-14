@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { JournalStore } from '../../../n8n-nodes-bloodbank/src/nodes/DevJournal/JournalStore.ts';
 import { test } from 'node:test';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -12,7 +14,19 @@ function store(names) {
   const data = new Map(names.map((name) => [`dev_journal_${name}`, []]));
   const calls = { http: [] };
   const reservations = new Map();
+  const commentReservations = new Map();
   const helpers = {
+    async journalGetCommentReservation(identity) {
+      return commentReservations.has(identity) ? { identity, evidence: commentReservations.get(identity) } : null;
+    },
+    async journalReserveComment(identity, evidence) {
+      if (commentReservations.has(identity)) {
+        if (commentReservations.get(identity) !== evidence) throw new Error('Comment reservation identity conflict');
+        return false;
+      }
+      commentReservations.set(identity, evidence);
+      return true;
+    },
     async journalGetCreateReservation(key) {
       return reservations.has(key) ? { fingerprint: key, evidence: reservations.get(key) } : null;
     },
@@ -373,11 +387,12 @@ test('POOL evidence survives repeated actual normal and backfill reconciliation'
       assert.equal(record.action, held ? 'hold' : 'unresolved');
       assert.equal(record.ticket_key, key);
       assert.equal(record.ticket_url, `https://plane.delo.sh/33god/browse/${key}/`);
-      assert.deepEqual(record.original_tickets, fixture.claims);
+      assert.equal(record.original_tickets, null);
+      assert.deepEqual(record.disposition_references, fixture.claims);
       assert.deepEqual(record.claimed_original_tickets, fixture.claims);
       assert.equal(record.evidence[0].actor_id, 'native-pm-id');
       if (fixture.claims) {
-        assert.equal(record.evidence[0].classification, 'pm_disposition');
+        assert.equal(record.evidence[0].classification, 'asserted_pm_disposition');
         assert.deepEqual(record.evidence[0].original_references, fixture.claims);
         assert.match(record.evidence[0].disposition_clause, /Cancelled as/);
       }
@@ -390,12 +405,12 @@ test('POOL evidence survives repeated actual normal and backfill reconciliation'
 });
 
 test('disposition originals need an attributed explicit clause and complete unique native identities', () => {
-  const { dispositionEvidence, validatedOriginals } = new Function(`${read('src/common.js')}\nreturn { dispositionEvidence, validatedOriginals };`)();
+  const { dispositionEvidence, dispositionReferences } = new Function(`${read('src/common.js')}\nreturn { dispositionEvidence, dispositionReferences };`)();
   const clause = (text, actor = 'native') => dispositionEvidence({ id: 'comment', actor, comment_html: `<p>${text}</p>` });
   const comments = [clause('[pm] Cancelled as a duplicate tracker of POOL-329 and POOL-330; keep their evidence. Related PX-41.')];
   const decision = { key: 'POOL-344', evidence: comments, claimed_original_tickets: ['POOL-329', 'POOL-330', 'PX-41'] };
   const items = [{ id: 'one', identifier: 'POOL-329', project: 'pool' }, { id: 'two', identifier: 'POOL-330', project: 'pool' }];
-  const verify = (d, issues) => validatedOriginals(d, issues, 'POOL', 'pool');
+  const verify = (d, issues) => dispositionReferences(d, issues, 'POOL', 'pool');
   assert.deepEqual(verify(decision, items), ['POOL-329', 'POOL-330']);
   assert.equal(verify(decision, items.slice(0, 1)), null);
   assert.equal(verify(decision, [...items, { ...items[0] }]), null);
@@ -464,8 +479,8 @@ test('later episode remains pending until per-occurrence replay is safe', async 
   for (const backfill of [false, true]) for (const scenario of ['later', 'before', 'missing', 'held', 'ambiguous']) {
     const env = store(['reports', 'findings', 'occurrences']);
     const date = '2026-12-05', fp = 'infra:storage:checksum-verification-failure';
-    const report = { report_key: `${date}:g`, report_date: date, backfill,
-      status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    const report = { report_key: `${date}:g`, source_event_id: 'multi-source', report_date: date, backfill,
+      status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal', report: { generated_at: '2026-12-07T12:00:00Z' } }), errors: '[]' };
     env.data.get('dev_journal_reports').push(report);
     const old = { fingerprint: fp, project_id: 'infra', area: 'storage', failure_mode: 'checksum verification failure',
       summary: 'checksum verification failure', status: 'open', severity: 'high', board_id: 'infra-board',
@@ -540,8 +555,9 @@ test('backfill processes distinct native episodes and repeated reports idempoten
     for (const [i, date] of ['2026-12-07', '2026-12-08'].entries()) {
       const n = repeated ? 1 : i + 1;
       const text = `checksum verification failure event_id=evt-00${n} occurred at 2026-12-0${n + 6}T10:00:00Z`;
-      env.data.get('dev_journal_reports').push({ report_key: `${date}:gen`, report_date: date, backfill: true, status: 'complete' });
-      env.data.get('dev_journal_occurrences').push({ occurrence_id: date, fingerprint: fp, report_date: date,
+      env.data.get('dev_journal_reports').push({ report_key: `${date}:gen`, source_event_id: `source-${date}`, report_date: date, backfill: true, status: 'complete',
+        payload: JSON.stringify({ report: { generated_at: `${date}T12:00:00Z` } }) });
+      env.data.get('dev_journal_occurrences').push({ occurrence_id: date, fingerprint: fp, report_date: date, source_event_id: `source-${date}`,
         evidence: JSON.stringify([text, `[reconciliation-source] ${JSON.stringify({ source_observations: [{ id: 'collector:storage:caveat:1', text }] })}`]) });
     }
     await execute('backfill-finalize', env, [{}]);
@@ -626,11 +642,11 @@ test('untrusted and conflicting create markers never reserve or attach on repeat
     const finding = { fingerprint: fp, project_id: 'infra', area: episode ? 'storage' : 'worker',
       failure_mode: episode ? 'checksum verification failure' : text, summary: episode ? 'checksum verification failure' : text,
       status: 'open', severity: 'high', last_occurrence_id: 'prior', last_seen: date };
-    const report = { report_key: `${date}:g`, report_date: date, backfill, status: backfill ? 'complete' : 'processing',
-      payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    const report = { report_key: `${date}:g`, source_event_id: 'source-g', report_date: date, backfill, status: backfill ? 'complete' : 'processing',
+      payload: JSON.stringify({ markdown: '# Journal', report: { generated_at: '2026-12-07T12:00:00Z' } }), errors: '[]' };
     env.data.get('dev_journal_reports').push(report);
     if (backfill || episode) env.data.get('dev_journal_findings').push(finding);
-    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint: fp, report_date: date,
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint: fp, report_date: date, source_event_id: 'source-g',
       evidence: JSON.stringify([text, `[reconciliation-source] ${JSON.stringify({ source_observations: [source] })}`]) });
     const epFp = `${fp}:episode:evt-123:2026-12-07T10:00:00.000Z`;
     const key = episode ? `episode:infra-board:${epFp}` : `initial:infra-board:${fp}`;
@@ -667,7 +683,9 @@ test('episode excerpt and chronology fail closed on ambiguous or historical evid
   const candidate = { id: 'collector:storage:caveat:1', text };
   const issue = { key: 'INFR-1', state: { group: 'completed' }, issue: { completed_at: '2026-12-06T00:00:00Z' } };
   const finding = { fingerprint: 'infra:storage:checksum', status: 'open', failure_mode: 'storage checksum failure', evidence: [text] };
-  assert.ok(laterEpisode(finding, issue, [candidate], []));
+  const upper = Date.parse('2026-12-07T12:00:00Z');
+  const checkedEpisode = (...args) => laterEpisode(...args, upper);
+  assert.ok(checkedEpisode(finding, issue, [candidate], []));
   for (const bad of [
     text.replace('event_id=evt-123 ', ''), text.replace('2026-12-07T10:00:00Z', ''),
     'checksum verification failure still ongoing; database vacuum event_id=vacuum-123 completed at 2026-12-07T10:00:00Z',
@@ -675,11 +693,17 @@ test('episode excerpt and chronology fail closed on ambiguous or historical evid
     `Historical ${text}`, `"${text}"`, `no ${text}`, `coverage ${text}`,
   ]) assert.equal(sourceObservation({ ...candidate, text: bad }), null, bad);
   assert.equal(sourceObservation({ ...candidate, id: 'needs-you:1' }), null);
-  assert.equal(laterEpisode({ ...finding, evidence: ['model paraphrase'] }, issue, [candidate], []), null);
-  assert.equal(laterEpisode(finding, { ...issue, issue: { updated_at: '2026-12-06T00:00:00Z' } }, [candidate], []), null);
-  assert.equal(laterEpisode(finding, { ...issue, issue: { completed_at: '2026-12-08T00:00:00Z' } }, [candidate], []), null);
-  assert.equal(laterEpisode(finding, issue, [candidate, candidate], []), null);
-  assert.deepEqual(laterEpisode(finding, issue, [candidate], [sourceObservation(candidate)]), laterEpisode(finding, issue, [candidate], []));
+  assert.equal(checkedEpisode({ ...finding, evidence: ['model paraphrase'] }, issue, [candidate], []), null);
+  assert.equal(checkedEpisode(finding, { ...issue, issue: { updated_at: '2026-12-06T00:00:00Z' } }, [candidate], []), null);
+  assert.equal(checkedEpisode(finding, { ...issue, issue: { completed_at: '2026-12-08T00:00:00Z' } }, [candidate], []), null);
+  assert.equal(checkedEpisode(finding, issue, [candidate, candidate], []), null);
+  assert.deepEqual(checkedEpisode(finding, issue, [candidate], [sourceObservation(candidate)]), checkedEpisode(finding, issue, [candidate], []));
+  assert.equal(laterEpisode(finding, issue, [candidate], [], null), null);
+  assert.equal(laterEpisode(finding, issue, [candidate], [], Date.parse('2026-12-07T09:59:59Z')), null);
+  assert.ok(laterEpisode(finding, issue, [candidate], [], Date.parse('2026-12-07T10:00:00Z')));
+  for (const bad of ['2026-02-30T10:00:00Z', '2026-12-07T10:00:00', '2026-12-07T10:00:00+99:00']) {
+    assert.equal(sourceObservation({ ...candidate, text: text.replace('2026-12-07T10:00:00Z', bad) }), null);
+  }
 });
 
 test('native collector excerpt creates a later episode once, including uncertain create', async () => {
@@ -687,8 +711,8 @@ test('native collector excerpt creates a later episode once, including uncertain
     const env = store(['reports', 'findings', 'occurrences']);
     const fp = 'infra:storage:checksum-verification-failure', date = '2026-12-07';
     const text = 'checksum verification failure event_id=evt-123 occurred at 2026-12-07T10:00:00Z';
-    const report = { report_key: `${date}:gen`, report_date: date, backfill, generation_id: 'gen', status: 'pending',
-      payload: JSON.stringify({ markdown: '# Journal', report: { sections: [] }, collector_facts: [
+    const report = { report_key: `${date}:gen`, source_event_id: 'report-source', report_date: date, backfill, generation_id: 'gen', status: 'pending',
+      payload: JSON.stringify({ markdown: '# Journal', report: { sections: [], generated_at: '2026-12-07T12:00:00Z' }, collector_facts: [
         { id: 'storage', status: sourceKind === 'summary' ? 'partial' : 'complete', summary: sourceKind === 'summary' ? text : 'status', metrics: {}, caveats: sourceKind === 'caveat' ? [text] : [] }] }), errors: '[]' };
     env.data.get('dev_journal_reports').push(report);
     env.data.get('dev_journal_findings').push({ fingerprint: fp, project_id: 'infra', area: 'storage',
@@ -767,8 +791,8 @@ test('INFR archive validity reference reconciles existing ticket in both writer 
   for (const backfill of [false, true]) {
     const env = store(['reports', 'findings', 'occurrences']);
     const date = '2026-12-10', fp = 'infra:report-delivery:completioneventsclaimdeliverywithoutvalidarchive';
-    const report = { report_key: `${date}:g`, report_date: date, backfill, status: backfill ? 'complete' : 'processing',
-      payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    const report = { report_key: `${date}:g`, source_event_id: 'source-g', report_date: date, backfill, status: backfill ? 'complete' : 'processing',
+      payload: JSON.stringify({ markdown: '# Journal', report: { generated_at: '2026-12-07T12:00:00Z' } }), errors: '[]' };
     env.data.get('dev_journal_reports').push(report);
     const prior = { fingerprint: fp, project_id: 'infra', area: 'report delivery',
       failure_mode: 'Completion claims delivery without a valid archived report',
@@ -806,12 +830,12 @@ test('INFR archive validity reference reconciles existing ticket in both writer 
 });
 
 test('incidental ticket references are not promoted to originals', () => {
-  const { validatedOriginals } = new Function(`${read('src/common.js')}\nreturn { validatedOriginals };`)();
+  const { dispositionReferences } = new Function(`${read('src/common.js')}\nreturn { dispositionReferences };`)();
   const issues = [{ id: 'id334', identifier: 'POOL-334' }, { id: 'id329', identifier: 'POOL-329' },
     { id: 'id330', identifier: 'POOL-330' }];
   // Related journal rows and incidental comment mentions are not original clauses.
-  assert.equal(validatedOriginals({ claimed_original_tickets: ['POOL-334'] }, issues, 'POOL', 'pool-board'), null);
-  assert.equal(validatedOriginals({ claimed_original_tickets: ['POOL-329', 'POOL-330'] }, issues, 'POOL', 'pool-board'), null);
+  assert.equal(dispositionReferences({ claimed_original_tickets: ['POOL-334'] }, issues, 'POOL', 'pool-board'), null);
+  assert.equal(dispositionReferences({ claimed_original_tickets: ['POOL-329', 'POOL-330'] }, issues, 'POOL', 'pool-board'), null);
 });
 
 test('claimed ticket existence requires one native identity without promoting the claim', () => {
@@ -1300,8 +1324,8 @@ test('one report can create separate stable episodes from two distinct source ob
   for (const backfill of [false, true]) {
     const env = store(['reports', 'findings', 'occurrences']);
     const date = '2026-12-07', fp = 'infra:storage:checksum-verification-failure';
-    const report = { report_key: `${date}:g`, report_date: date, backfill,
-      status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+    const report = { report_key: `${date}:g`, source_event_id: 'multi-source', report_date: date, backfill,
+      status: backfill ? 'complete' : 'processing', payload: JSON.stringify({ markdown: '# Journal', report: { generated_at: '2026-12-07T12:00:00Z' } }), errors: '[]' };
     env.data.get('dev_journal_reports').push(report);
     const old = { fingerprint: fp, project_id: 'infra', area: 'storage', failure_mode: 'checksum verification failure',
       summary: 'checksum verification failure', status: 'open', severity: 'high', board_id: 'infra-board',
@@ -1309,7 +1333,7 @@ test('one report can create separate stable episodes from two distinct source ob
     env.data.get('dev_journal_findings').push(old);
     const candidates = ['111', '222'].map((id, i) => ({ id: `collector:storage:caveat:${i}`,
       text: `checksum verification failure event_id=evt-${id} occurred at 2026-12-07T10:0${i}:00Z` }));
-    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint: fp, report_date: date,
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'prior', fingerprint: fp, report_date: date, source_event_id: 'multi-source',
       evidence: JSON.stringify([...candidates.map((c) => c.text), `[reconciliation-source] ${JSON.stringify({ source_observations: candidates })}`]) });
     const issues = [{ id: 'old', identifier: 'INFR-1', state: 'done', completed_at: '2026-12-06T00:00:00Z',
       labels: [], description_html: `[dev-journal:${fp}]` }];
@@ -1338,6 +1362,119 @@ test('one report can create separate stable episodes from two distinct source ob
     assert.ok(posts.some((body) => body.description_html.includes('evt-111')));
     assert.ok(posts.some((body) => body.description_html.includes('evt-222')));
     assert.equal(env.data.get('dev_journal_findings').filter((row) => row.fingerprint.includes(':episode:')).length, 2);
+  }
+});
+
+test('both actual writers enforce immutable report time and retain untrusted disposition as a claim', async () => {
+  for (const backfill of [false, true]) for (const scenario of ['good', 'future', 'after-snapshot', 'bad-date', 'no-bound', 'future-bound', 'equal-terminal', 'forged']) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const date = '2026-12-07', fp = 'infra:storage:checksum-verification-failure';
+    const stamp = ({ future: '2099-12-07T10:00:00Z', 'after-snapshot': '2026-12-07T13:00:00Z',
+      'bad-date': '2026-02-30T10:00:00Z', 'equal-terminal': '2026-12-06T00:00:00Z', forged: '2026-12-06T00:00:00Z' })[scenario] || '2026-12-07T10:00:00Z';
+    const text = `checksum verification failure event_id=evt-123 occurred at ${stamp}`;
+    const generated_at = scenario === 'no-bound' ? undefined : scenario === 'future-bound' ? '2099-12-07T12:00:00Z' : '2026-12-07T12:00:00Z';
+    const report = { report_key: `${date}:g`, source_event_id: 'source-g', report_date: date, backfill, status: 'pending',
+      payload: JSON.stringify({ markdown: '# Journal', report: { generated_at, sections: [] }, collector_facts: [
+        { id: 'storage', status: 'complete', summary: 'status', metrics: {}, caveats: [text] }] }), errors: '[]' };
+    env.data.get('dev_journal_reports').push(report);
+    env.data.get('dev_journal_findings').push({ fingerprint: fp, project_id: 'infra', area: 'storage',
+      failure_mode: 'checksum verification failure', summary: 'checksum verification failure', status: 'open', severity: 'high',
+      board_id: 'infra-board', ticket_id: 'old', ticket_key: 'INFR-1', last_seen: '2026-12-05', first_seen: '2026-12-05', last_occurrence_id: 'old-occ' });
+    env.data.get('dev_journal_occurrences').push({ occurrence_id: 'old-occ', fingerprint: fp, report_date: '2026-12-05', evidence: '["old"]' });
+    const issues = [{ id: 'old', identifier: 'INFR-1', state: 'done', completed_at: '2026-12-06T00:00:00Z', labels: [], description_html: `[dev-journal:${fp}]` },
+      { id: 'other', identifier: 'INFR-3', state: 'done', labels: [], description_html: '' }];
+    const comments = new Map(); let posts = 0;
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.url.endsWith('/states/')) return [{ id: 'done', group: 'completed' }, { id: 'backlog', group: 'backlog' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'h', name: 'lifecycle:human' }, { id: 'a', name: 'agent-filed' }];
+      if (req.url.endsWith('/issues/') && req.method === 'GET') return issues;
+      if (req.url.endsWith('/issues/') && req.method === 'POST') { posts++; const issue = { id: 'new', identifier: 'INFR-9', state: 'backlog', labels: ['a'], description_html: req.body.description_html }; issues.push(issue); return issue; }
+      if (req.url.endsWith('/comments/') && req.method === 'GET') return req.url.includes('/old/') && scenario === 'forged' ? [{ id: 'c', actor: 'unrelated-user', comment_html: '<p>[pm] Cancelled as superseded by INFR-3: context.</p>' }] : comments.get(req.url) || [];
+      if (req.url.endsWith('/comments/') && req.method === 'POST') { comments.set(req.url, [{ comment_html: req.body.comment_html }]); return {}; }
+      throw new Error('unexpected fake request');
+    };
+    const selected = (await execute('select-report', env, [{}]))[0].json;
+    const raw = { project_id: 'infra', area: 'storage', failure_mode: 'checksum verification failure', summary: 'checksum verification failure',
+      status: 'open', severity: 'high', evidence: [text], source_ids: [selected.source_candidates[0].id], existing_fingerprint: fp };
+    const result = await execute('process-report', env, [{ choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] }], { selected });
+    const final = backfill ? await execute('backfill-finalize', env, [{}]) : result;
+    assert.equal(posts, scenario === 'good' ? 1 : 0, `${scenario} backfill=${backfill}`);
+    if (scenario === 'forged') {
+      const record = backfill ? final[0].json.pending[0] : JSON.parse(JSON.parse(report.errors)[0].split('reconciliation pending ')[1]);
+      assert.equal(record.original_tickets, null);
+      assert.deepEqual(record.disposition_references, ['INFR-3']);
+      assert.equal(record.evidence[0].actor_id, 'unrelated-user');
+    }
+    if (scenario !== 'good') assert.ok(backfill ? final[0].json.pending.length : JSON.parse(report.errors).length);
+  }
+});
+
+test('comments are single flight with independent SQLite handles, delayed visibility and timeout', async () => {
+  for (const isNew of [false, true]) for (const timeout of [false, true]) {
+    const dir = mkdtempSync(join(process.env.TMPDIR, 'bb80-comments-'));
+    const stores = [new JournalStore(join(dir, 'db.sqlite')), new JournalStore(join(dir, 'db.sqlite'))];
+    try {
+      const env = store(['reports', 'findings', 'occurrences']);
+      const date = '2026-12-07', fp = 'infra:storage:checksum-verification-failure', text = 'checksum verification failure';
+      const report = { report_key: `${date}:g`, report_date: date, backfill: false, status: 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' };
+      env.data.get('dev_journal_reports').push(report);
+      const issues = isNew ? [] : [{ id: 'old', identifier: 'INFR-1', state: 'backlog', labels: ['a'], description_html: `[dev-journal:${fp}]` }];
+      if (!isNew) env.data.get('dev_journal_findings').push({ fingerprint: fp, project_id: 'infra', area: 'storage', failure_mode: text, summary: text, status: 'open', board_id: 'infra-board', ticket_id: 'old', ticket_key: 'INFR-1', last_seen: '2026-12-05' });
+      let commentPosts = 0, issuePosts = 0, visible = false, saved, firstReads = 0, release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+        if (req.url.endsWith('/states/')) return [{ id: 'backlog', group: 'backlog' }];
+        if (req.url.endsWith('/labels/')) return [{ id: 'h', name: 'lifecycle:human' }, { id: 'a', name: 'agent-filed' }];
+        if (req.url.endsWith('/issues/') && req.method === 'GET') return issues;
+        if (req.url.endsWith('/issues/') && req.method === 'POST') { issuePosts++; const item = { id: 'new', identifier: 'INFR-9', state: 'backlog', labels: ['a'], description_html: req.body.description_html }; issues.push(item); return item; }
+        if (req.url.endsWith('/comments/') && req.method === 'GET') {
+          if (!isNew && firstReads < 2) { firstReads++; if (firstReads === 2) release(); await gate; }
+          return visible && saved ? [saved] : [];
+        }
+        if (req.url.endsWith('/comments/') && req.method === 'POST') { commentPosts++; saved = { comment_html: req.body.comment_html }; if (timeout) throw new Error('accepted then timeout'); return {}; }
+        throw new Error('unexpected fake request');
+      };
+      const raw = { project_id: 'infra', area: 'storage', failure_mode: text, summary: text, status: 'open', severity: 'high', evidence: [text], source_ids: ['s'], ...(isNew ? {} : { existing_fingerprint: fp }) };
+      const input = [{ choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] }];
+      const ctx = { selected: { report_key: report.report_key, source_candidates: [{ id: 's', text }] } };
+      const writers = stores.map((s) => ({ ...env, helpers: { ...env.helpers, journalGetCommentReservation: (id) => s.getCommentReservation(id), journalReserveComment: (id, e) => s.reserveComment(id, e) } }));
+      await Promise.all(writers.map((writer) => execute('process-report', writer, input, ctx)));
+      await execute('process-report', writers[0], input, ctx);
+      assert.equal(commentPosts, 1); assert.equal(issuePosts, isNew ? 1 : 0);
+      visible = true;
+      await execute('process-report', writers[1], input, ctx);
+      assert.equal(commentPosts, 1);
+      const occurrence = `${date}:${fp}`;
+      const identity = JSON.stringify(['infra-board', isNew ? 'new' : 'old', occurrence]);
+      assert.ok(stores[1].getCommentReservation(identity));
+      assert.throws(() => stores[1].reserveComment(identity, 'conflict'), /identity conflict/);
+    } finally { stores.forEach((s) => s.close()); rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('comment identity conflicts and newly human-held tickets never POST', async () => {
+  for (const scenario of ['marker', 'reservation', 'held']) {
+    const env = store(['reports', 'findings', 'occurrences']);
+    const date = '2026-12-07', text = 'checksum verification failure', fp = 'infra:storage:checksum-verification-failure';
+    env.data.get('dev_journal_reports').push({ report_key: `${date}:g`, report_date: date, backfill: false, status: 'processing', payload: JSON.stringify({ markdown: '# Journal' }), errors: '[]' });
+    env.data.get('dev_journal_findings').push({ fingerprint: fp, project_id: 'infra', area: 'storage', failure_mode: text, summary: text, status: 'open', board_id: 'infra-board', ticket_id: 'old', ticket_key: 'INFR-1', last_seen: date });
+    const issue = { id: 'old', identifier: 'INFR-1', state: 'backlog', labels: ['a'], description_html: `[dev-journal:${fp}]` };
+    const identity = JSON.stringify(['infra-board', 'old', `${date}:${fp}`]);
+    if (scenario === 'reservation') await env.helpers.journalReserveComment(identity, 'conflicting evidence');
+    let reads = 0, posts = 0;
+    env.helpers.httpRequestWithAuthentication = async (_auth, req) => {
+      if (req.url.endsWith('/states/')) return [{ id: 'backlog', group: 'backlog' }];
+      if (req.url.endsWith('/labels/')) return [{ id: 'h', name: 'lifecycle:human' }, { id: 'a', name: 'agent-filed' }];
+      if (req.url.endsWith('/issues/') && req.method === 'GET') { reads++; return [{ ...issue, labels: scenario === 'held' && reads >= 3 ? ['h'] : ['a'] }]; }
+      if (req.url.endsWith('/comments/') && req.method === 'GET') return scenario === 'marker' ? [{ comment_html: `<p>wrong</p><p>[dev-journal-occurrence:${date}:${fp}]</p>` }] : [];
+      if (req.method === 'POST') { posts++; return {}; }
+      throw new Error('unexpected fake request');
+    };
+    const raw = { project_id: 'infra', area: 'storage', failure_mode: text, summary: text, status: 'open', evidence: [text], source_ids: ['s'], existing_fingerprint: fp };
+    const result = await execute('process-report', env, [{ choices: [{ message: { content: JSON.stringify({ findings: [raw], non_issues: [] }) } }] }], { selected: { report_key: `${date}:g`, source_candidates: [{ id: 's', text }] } });
+    assert.equal(posts, 0, scenario);
+    assert.equal(result[0].json.status, 'partial');
+    assert.match(result[0].json.errors.join(' '), scenario === 'marker' ? /marker conflict/ : scenario === 'reservation' ? /identity conflict/ : /held/);
   }
 });
 

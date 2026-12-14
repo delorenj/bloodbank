@@ -106,13 +106,34 @@ function validRecurrenceReference(issue, known) {
   }
   return substantive.length >= 2;
 }
+function strictTimestamp(value) {
+  if (typeof value !== 'string') return null;
+  const m = value.match(/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)$/);
+  if (!m) return null;
+  const [, y, mo, d, h, mi, s, zone] = m;
+  const date = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+  if (zone === '-00:00' || Number(mo) < 1 || Number(mo) > 12 || Number(d) < 1 ||
+      date.getUTCFullYear() !== Number(y) || date.getUTCMonth() + 1 !== Number(mo) ||
+      date.getUTCDate() !== Number(d) || Number(h) > 23 || Number(mi) > 59 || Number(s) > 59 ||
+      (zone !== 'Z' && (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4, 6)) > 59))) return null;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : null;
+}
+function snapshotUpperBound(report) {
+  if (!report?.payload) return null;
+  let content;
+  try { content = JSON.parse(report.payload); } catch { return null; }
+  const generated = strictTimestamp(content?.report?.generated_at);
+  if (generated === null || generated > Date.now()) return null;
+  return generated;
+}
 // A new observation must carry source-owned identity and time, never report time or model timing.
 function sourceObservation(candidate) {
   if (!/^collector:[^:]+:(?:status|caveat:\d+)$/.test(String(candidate?.id || ''))) return null;
   const text = String(candidate?.text || '');
   if (!text || /[;!?"'“”‘’`\n]|\b(?:historical|history|previous|previously|earlier|prior|quoted|example|archive|archived|report generated|coverage|resolved|fixed|not|no|never)\b/i.test(text)) return null;
   const match = text.match(/^([a-z][a-z0-9 -]{2,160}\b(?:failed|failure|failing|error|broken|unhealthy|unavailable))\s+(?:event|execution|incident)[ _-]?id\s*[:=]\s*([a-zA-Z0-9][a-zA-Z0-9_.-]{2,100})\s+occurred at\s+(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))\.?$/i);
-  if (!match || !Number.isFinite(Date.parse(match[3])) || /\b(?:and|or|but|while|whereas|then|after|before)\b/i.test(match[1])) return null;
+  if (!match || strictTimestamp(match[3]) === null || /\b(?:and|or|but|while|whereas|then|after|before)\b/i.test(match[1])) return null;
   return { id: match[2], timestamp: new Date(match[3]).toISOString(), text, failure: match[1] };
 }
 // Split one collector batch only when every selected source is a distinct,
@@ -130,14 +151,16 @@ function splitObservations(finding, observations) {
   }
   return [...byId.values()].map(({ source }) => source);
 }
-function laterEpisode(finding, candidate, observations, priorObservations) {
-  if (finding.status !== 'open' || !candidate?.issue || !Array.isArray(observations)) return null;
+function laterEpisode(finding, candidate, observations, priorObservations, upperBound) {
+  if (finding.status !== 'open' || !candidate?.issue || !Array.isArray(observations) ||
+      !Number.isFinite(upperBound) || upperBound > Date.now()) return null;
   const boundary = candidate.state?.group === 'completed' ? candidate.issue.completed_at :
     candidate.state?.group === 'cancelled' ? candidate.issue.cancelled_at : null;
-  if (typeof boundary !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(boundary) || !Number.isFinite(Date.parse(boundary))) return null;
+  const boundaryTime = strictTimestamp(boundary);
+  if (boundaryTime === null) return null;
   const parsed = observations.map(sourceObservation).filter(Boolean).filter((item) =>
     (finding.evidence || []).includes(item.text) && slug(item.failure) === slug(finding.failure_mode) &&
-    Date.parse(item.timestamp) > Date.parse(boundary));
+    Date.parse(item.timestamp) > boundaryTime && Date.parse(item.timestamp) <= upperBound && Date.parse(item.timestamp) <= Date.now());
   if (parsed.length !== 1 || priorObservations.some((item) => item.id === parsed[0].id &&
     item.timestamp !== parsed[0].timestamp)) return null;
   const fingerprint = `${finding.fingerprint}:episode:${encodeURIComponent(parsed[0].id)}:${parsed[0].timestamp}`;
@@ -178,13 +201,13 @@ function dispositionEvidence(comment) {
   const refs = match ? [...new Set(match[2].match(/\b[A-Z][A-Z0-9]+-\d+\b/g) || [])] : [];
   return { id: comment.id || null, created_at: comment.created_at || null,
     actor_id: typeof actor === 'string' ? actor : null, actor_kind: comment.actor_kind || null,
-    classification: match ? 'pm_disposition' : null, disposition_clause: match ? match[1] : null,
+    classification: match ? 'asserted_pm_disposition' : null, disposition_clause: match ? match[1] : null,
     original_references: refs,
     links: [...new Set(String(comment.comment_html || '').match(/https?:\/\/[^\s<>"']+/g) || [])],
     referenced_tickets: [...new Set(String(comment.comment_html || '').match(/\b[A-Z][A-Z0-9]+-\d+\b/g) || [])] };
 }
-function validatedOriginals(decision, issues, boardKey, boardId) {
-  const dispositions = (decision.evidence || []).filter((e) => e.classification === 'pm_disposition');
+function dispositionReferences(decision, issues, boardKey, boardId) {
+  const dispositions = (decision.evidence || []).filter((e) => e.classification === 'asserted_pm_disposition');
   const clauses = dispositions.filter((e) => e.id && e.actor_id && e.original_references?.length);
   const sets = [...new Set(clauses.map((e) => [...e.original_references].sort().join('|')))];
   if (clauses.length !== dispositions.length || sets.length > 1) return null;

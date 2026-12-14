@@ -152,10 +152,32 @@ async function matchTicket(board, marker, referencedKey, previousKey, previousId
 async function commentOnce(board, issue, occurrenceId, html) {
   const url = `https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/${issue.id}/comments/`;
   const marker = `[dev-journal-occurrence:${occurrenceId}]`;
+  const body = `${html}<p>${escapeHtml(marker)}</p>`;
+  const identity = JSON.stringify([board.board_id, issue.id, occurrenceId]);
+  const evidence = JSON.stringify({ board_id: board.board_id, issue_id: issue.id, occurrence_id: occurrenceId, body });
   const comments = await pages(url);
-  if (!comments.some((c) => String(c.comment_html || '').includes(marker))) {
-    await plane('POST', url, { comment_html: `${html}<p>${escapeHtml(marker)}</p>` });
+  const matching = comments.filter((c) => String(c.comment_html || '').includes(marker));
+  const reserved = await helpers.journalGetCommentReservation(identity);
+  if (reserved && reserved.evidence !== evidence) throw new Error('Comment reservation identity conflict');
+  if (matching.length) {
+    if (matching.length !== 1 || String(matching[0].comment_html || '') !== body) {
+      throw new Error('Comment marker conflict; owner review required');
+    }
+    return;
   }
+  async function assertWritable() {
+    const current = await matchTicket(board, `[dev-journal:${issue.description_html?.match(/\[dev-journal:([^\]]+)\]/)?.[1] || ''}]`, '', keyOf(issue, board.key), issue.id);
+    const labels = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/labels/`);
+    const decision = reconciliationDecision({ status: 'open' }, current, labels,
+      { ticket_id: issue.id, ticket_key: keyOf(issue, board.key) });
+    if (decision.action !== 'attach') throw new Error('Ticket changed or held before comment; owner review required');
+  }
+  await assertWritable();
+  if (!await helpers.journalReserveComment(identity, evidence)) {
+    throw new Error('Comment reserved; awaiting marker or owner review');
+  }
+  await assertWritable();
+  await plane('POST', url, { comment_html: body });
 }
 const known = await rows('findings');
 const knownByFingerprint = new Map(known.map((row) => [row.fingerprint, row]));
@@ -249,7 +271,7 @@ for (const finding of pendingFindings) {
             evidence: [source.text], source_ids: [source.id], source_observations: [source] });
           continue;
         }
-        const episode = laterEpisode(finding, candidates[0], finding.source_observations, priorObservations);
+        const episode = laterEpisode(finding, candidates[0], finding.source_observations, priorObservations, snapshotUpperBound(reportRow));
         if (episode) {
           newEpisode = episode;
           finding.fingerprint = episode.fingerprint;
@@ -269,9 +291,10 @@ for (const finding of pendingFindings) {
       }
       if (decision.action === 'unresolved' || decision.action === 'hold') {
         const boardIssues = await pages(`https://plane.delo.sh/api/v1/workspaces/33god/projects/${board.board_id}/issues/`);
-        const originals = validatedOriginals(decision, boardIssues, board.key, board.board_id);
+        const references = dispositionReferences(decision, boardIssues, board.key, board.board_id);
         const audit = JSON.stringify({ reason: decision.reason, action: decision.action, ticket_key: decision.key || null,
-          ticket_url: decision.ticket_url || null, evidence: decision.evidence || [], original_tickets: originals,
+          ticket_url: decision.ticket_url || null, evidence: decision.evidence || [], original_tickets: null,
+          disposition_references: references,
           claimed_original_tickets: decision.claimed_original_tickets || null,
           existing_claimed_tickets: existingClaimedTickets(decision, boardIssues, board.key) });
         errors.push(`Plane ${finding.fingerprint}: reconciliation pending ${audit}`);

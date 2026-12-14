@@ -144,7 +144,11 @@ for (const { finding, occurrence: selectedOccurrence, sourceOverride } of work) 
       for (const source of split) work.push({ finding: { ...finding }, occurrence: metadataOccurrence, sourceOverride: source });
       continue;
     }
-    episode = laterEpisode(episodeFinding, candidates[0], sourceOverride ? [sourceOverride] : sourceMeta.source_observations || [], priorObservations);
+    const sourceReports = reports.filter((report) => report.backfill === true &&
+      report.report_date === metadataOccurrence?.report_date && report.source_event_id &&
+      report.source_event_id === metadataOccurrence?.source_event_id);
+    const upperBound = sourceReports.length === 1 ? snapshotUpperBound(sourceReports[0]) : null;
+    episode = laterEpisode(episodeFinding, candidates[0], sourceOverride ? [sourceOverride] : sourceMeta.source_observations || [], priorObservations, upperBound);
     if (episode) {
       marker = `[dev-journal:${episode.fingerprint}]`;
       const episodeCandidates = [];
@@ -168,7 +172,7 @@ for (const { finding, occurrence: selectedOccurrence, sourceOverride } of work) 
       ticket_key: decision.key || null, ticket_url: decision.ticket_url || null,
       evidence: decision.evidence || [], claimed_original_tickets: decision.claimed_original_tickets || null,
       existing_claimed_tickets: existingClaimedTickets(decision, info.issues, boardKey),
-      original_tickets: validatedOriginals(decision, info.issues, boardKey, boardId) });
+      original_tickets: null, disposition_references: dispositionReferences(decision, info.issues, boardKey, boardId) });
     continue;
   }
   let issue = decision.issue;
