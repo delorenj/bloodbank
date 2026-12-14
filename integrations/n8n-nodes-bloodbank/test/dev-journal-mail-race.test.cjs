@@ -119,6 +119,9 @@ test('ambiguous provider retry survives close/reopen with exact frozen bytes and
   assert.equal(stores[0].one('reports', 'report_key', key).status, 'complete');
   stores[1].close();
   stores[1] = new JournalStore(path);
+  assert.equal(stores[1].reserveMail(key, candidate('complete', 'changed bytes')), null, 'retry is not due');
+  assert.equal(stores[1].one('reports', 'report_key', key).pending_email, JSON.stringify(mail));
+  stores[1].upsert('reports', 'report_key', key, { next_attempt_at: '2000-01-01T00:00:00.000Z' });
   assert.deepEqual(stores[1].reserveMail(key, candidate('complete', 'changed bytes')), mail);
   assert.equal(stores[1].settleMail({ ...mail, email_phase: 'complete' }, 'wrong'), false);
   assert.equal(stores[1].settleMail(mail, 'original-provider-id'), true);

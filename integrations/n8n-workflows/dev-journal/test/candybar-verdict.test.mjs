@@ -27,8 +27,14 @@ const node = (wf, name) => wf.nodes.find((item) => item.name === name);
 async function terminal(wf, start, items) {
   const route = node(wf, start);
   assert.equal(route.alwaysOutputData, true);
-  const gateName = next(wf, start)[0];
-  const gate = node(wf, gateName);
+  let gateName = next(wf, start)[0];
+  let gate = node(wf, gateName);
+  if (gateName === 'Frozen mail retry?') {
+    const retry = items[0]?.json.mail_retry;
+    if (retry) return { branch: 0, targetName: next(wf, gateName, 0)[0] };
+    gateName = next(wf, gateName, 1)[0];
+    gate = node(wf, gateName);
+  }
   assert.equal(gate.type, 'n8n-nodes-base.if');
   assert.equal(gate.parameters.conditions.conditions[0].operator.type, 'boolean');
   assert.equal(gate.parameters.conditions.conditions[0].operator.operation, 'true');

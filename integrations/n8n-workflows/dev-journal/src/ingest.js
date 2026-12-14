@@ -13,7 +13,7 @@ for (const item of $input.all()) {
       !content || typeof content.markdown !== 'string' || !Array.isArray(content.collector_facts) ||
       !content.report || content.report.report_date !== date || content.report.run_id !== runId ||
       !/^[a-f0-9]{64}$/.test(content.content_sha256 || '') ||
-      !content.generation_id || (backfill && data.content_sha256 !== content.content_sha256)) {
+      !content.generation_id || content.generation_id === 'missing' || (backfill && data.content_sha256 !== content.content_sha256)) {
     throw new Error(`Invalid portable Dev Journal snapshot for ${date || 'unknown date'}`);
   }
   const reportKey = `${date}:${content.generation_id}`;
@@ -21,12 +21,6 @@ for (const item of $input.all()) {
   if (existing && (existing.content_sha256 !== content.content_sha256 ||
       existing.source_event_id !== eventId)) {
     throw new Error(`Immutable report generation changed: ${reportKey}`);
-  }
-  if (existing && !backfill && existing.backfill &&
-      date === nyDate(new Date(Date.now() - 24 * 60 * 60 * 1000))) {
-    await upsert('reports', 'report_key', reportKey, {
-      report_key: reportKey, backfill: false, status: 'pending', next_attempt_at: '',
-    });
   }
   if (!existing) await upsert('reports', 'report_key', reportKey, {
     report_key: reportKey,

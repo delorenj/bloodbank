@@ -1,10 +1,17 @@
 const now = Date.now();
-const candidates = (await rows('reports')).filter((r) => {
+const reports = await rows('reports');
+// Mail retries use the existing processor tick, independently of extraction. The
+// store rechecks due time and returns only the already-frozen reservation.
+for (const report of reports.filter((r) => !r.backfill && r.pending_email)) {
+  const pending = await pendingMail(report);
+  if (pending) return [{ json: { mail_retry: pending[0].json } }];
+}
+const candidates = reports.filter((r) => {
   const retry = r.next_attempt_at && Date.parse(r.next_attempt_at) > now;
   const lease = r.processing_lease_until && Date.parse(r.processing_lease_until) > now;
   const done = r.status === 'complete' && !r.pending_email &&
     (r.backfill || (r.email_id && r.email_phase === 'complete'));
-  return r.generation_id !== 'missing' && !retry && !lease && !done;
+  return r.generation_id !== 'missing' && !r.pending_email && !retry && !lease && !done;
 });
 candidates.sort((a, b) => {
   if (a.backfill !== b.backfill) return a.backfill ? 1 : -1;

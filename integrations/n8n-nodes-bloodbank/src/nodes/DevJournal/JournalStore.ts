@@ -145,7 +145,11 @@ export class JournalStore {
     return this.mailTransaction(() => {
       const row = this.one('reports', 'report_key', reportKey);
       if (!row) throw new Error(`Missing mail report ${reportKey}`);
-      if (row.pending_email) return JSON.parse(String(row.pending_email)) as JournalRow;
+      if (row.pending_email) {
+        const due = row.next_attempt_at ? Date.parse(String(row.next_attempt_at)) : 0;
+        if (!Number.isFinite(due) || due > Date.now()) return null;
+        return JSON.parse(String(row.pending_email)) as JournalRow;
+      }
       if (!candidate) return null;
       const phase = candidate.email_phase;
       const identity = `dev-journal-v2:${reportKey}:${row.content_sha256 || ''}:${phase}`;

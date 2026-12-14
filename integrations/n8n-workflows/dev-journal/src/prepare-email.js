@@ -4,6 +4,7 @@ const row = await one('reports', 'report_key', processed.report_key);
 if (!row) throw new Error(`Missing report for email ${processed.report_key}`);
 const pending = await pendingMail(row);
 if (pending) return pending;
+if (row.pending_email) return [];
 const phase = processed.status === 'complete' ? 'complete' : 'partial';
 // Any historical receipt consumes the partial slot, including pre-v2 hashes.
 if (row.email_id && (phase === 'partial' || row.email_phase === 'complete' ||
