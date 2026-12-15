@@ -32,7 +32,7 @@ class ResolverTests(unittest.TestCase):
         (self.vault / "Projects").mkdir(parents=True)
         self.code = self.tmp / "code"
         self.registry = {
-            "tolt": {"slug": "tolt", "name": "TOLT", "repo_path": str(self.code / "tolt"), "status": "active"},
+            "tolt": {"slug": "tolt", "name": "TOLT", "repo_path": str(self.code / "tolt")},
             "tower-of-lost-things": {"slug": "tower-of-lost-things", "name": "Tower of Lost Things",
                                      "repo_path": str(self.code / "tolt" / "tower-of-lost-things")},
             "lost-things-forge": {"slug": "lost-things-forge", "name": "Lost Things Forge",

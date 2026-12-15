@@ -517,7 +517,7 @@ class ProjectRef:
 class ProjectRegistry:
     """Read-only view of the canonical pjangler project registry.
 
-    The registry maps project_id -> entry (name, slug, repo_path, status).
+    The registry maps project_id -> entry (name, slug, repo_path).
     The live endpoint is http://127.0.0.1:8764/v1/registry. An explicit file
     path (a checked-out registry snapshot) is also supported so tests and
     offline runs never need the live service.
@@ -595,8 +595,6 @@ class ProjectRegistry:
         Returns None when no indexed-ok registry entry's repo_path contains
         the directory. A project with a failing index status is skipped: its
         manifest is stale, and stale metadata must not decide attribution.
-        (A 'planned' status is fine — planning IS project work; the index
-        status, not the lifecycle status, is what gates trust.)
         """
         try:
             real = Path(cwd).resolve(strict=False)

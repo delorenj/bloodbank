@@ -613,7 +613,7 @@ class BrokerTests(unittest.TestCase):
                 payload["projects"]["james-brennan"] = {
                     "name": "James Brennan", "slug": "james-brennan",
                     "project_id": "james-brennan",
-                    "repo_path": str(tmp / "repos" / "james-brennan"), "status": "planned",
+                    "repo_path": str(tmp / "repos" / "james-brennan"),
                 }
                 payload["__registry_status"]["james-brennan"] = {"status": "ok"}
                 state = SidecarState(tmp / "s.db")

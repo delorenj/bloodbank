@@ -95,21 +95,18 @@ def registry_payload(tmp: Path, *, index_ok: bool = True) -> dict:
                 "slug": "bb",
                 "project_id": "bb",
                 "repo_path": str(tmp / "repos" / "bb"),
-                "status": "planned",
             },
             "other": {
                 "name": "Other Project",
                 "slug": "other",
                 "project_id": "other",
                 "repo_path": str(tmp / "repos" / "other"),
-                "status": "active",
             },
             "broken": {
                 "name": "Broken Index",
                 "slug": "broken",
                 "project_id": "broken",
                 "repo_path": str(tmp / "repos" / "broken"),
-                "status": "active",
             },
         },
         "__registry_status": {
@@ -2057,7 +2054,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(event["data"]["project"]["slug"], "bb")
         validate_envelope(event)
 
-    def test_planned_project_with_ok_index_is_attributed(self):
+    def test_status_free_project_with_ok_index_is_attributed(self):
         h = self._harness()
         env = tool_completed_envelope(
             path=str(h.tmp / "repos" / "bb" / "docs" / "p.md"),
@@ -2065,7 +2062,7 @@ class PipelineTests(unittest.TestCase):
             working_directory=str(h.tmp / "repos" / "bb"),
         )
         [d] = h.sidecar.process(env)
-        self.assertEqual(d.kind, "enqueued")  # bb status is 'planned'
+        self.assertEqual(d.kind, "enqueued")
 
     def test_failing_index_status_excluded(self):
         h = self._harness()
@@ -3486,7 +3483,6 @@ def _activity_world(test: unittest.TestCase, *, enroll_real_slug: bool = True) -
             "slug": "james-brennan",
             "project_id": "james-brennan",
             "repo_path": str(h.tmp / "repos" / "james-brennan"),
-            "status": "planned",
         }
         payload["__registry_status"]["james-brennan"] = {"status": "ok"}
         (h.tmp / "repos" / "james-brennan").mkdir(parents=True)
@@ -3692,7 +3688,7 @@ class ActivityRuntimeTests(unittest.TestCase):
         payload["projects"]["james-brennan"] = {
             "name": "James Brennan", "slug": "james-brennan",
             "project_id": "james-brennan",
-            "repo_path": str(h.tmp / "repos" / "james-brennan"), "status": "planned",
+            "repo_path": str(h.tmp / "repos" / "james-brennan"),
         }
         payload["__registry_status"]["james-brennan"] = {"status": "ok"}
         (h.tmp / "repos" / "james-brennan").mkdir(parents=True)

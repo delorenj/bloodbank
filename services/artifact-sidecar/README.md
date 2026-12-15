@@ -62,7 +62,7 @@ Project comes only from the canonical pjangler registry
 period with last-good kept on failure): the source event's
 `working_directory` is resolved against registry `repo_path`s, deepest match
 wins, `__registry_status[project].status != ok` entries are skipped.
-`status: planned` is NOT an exclusion. **Git-identity disambiguation** then
+All registered projects are eligible subject to index health. **Git-identity disambiguation** then
 runs: a linked worktree (e.g. `…/33GOD/bloodbank-artifact-sidecar`)
 attributes to the repo its git common-dir belongs to (bloodbank), never the
 33god umbrella it sits inside; a foreign nested repo is held. Ambiguous or
