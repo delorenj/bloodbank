@@ -541,12 +541,13 @@ the one check, and every path that would send words out honors it:
 | session capture (ask, edit, turn, end) | skipped when the session cwd is covered; nothing is buffered |
 | an edit to a covered file from an uncovered session | the session's buffer is deleted unsent and a `<cli>-<session>.opted-out` tombstone makes every later hook of that session skip |
 | jot flush (hub and sweep) | the jotfile is left on disk; no normalizer call, no retain; `jot-flush.jsonl` logs `operator_memory_opt_out` |
+| bus events (`agent-hooks/core/opt_out.py`, at the publisher seam) | events still publish, but prompts, replies, tool arguments and output are emptied and `content_redacted` is set, so turn-enricher, the rollups and the Dev Journal never see the words |
 
 The briefing still runs: it reads standing models of the cwd's bank and sends
 no prompt text. Batches confirmed before a marker existed, or before a session
 touched a covered file, are not recalled; delete them with
 `hindsight document delete <bank> <document-id>`. Other writers of session
-content (Codex/Hermes memory, rollups, the dev journal) do not read this marker.
+content that bypass both (the Hermes memory plugin, which serves Hermes profiles, not Claude or Codex sessions) do not read this marker.
 
 ## Hindsight session write-back
 

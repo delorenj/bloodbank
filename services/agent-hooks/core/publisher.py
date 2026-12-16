@@ -32,6 +32,7 @@ from core.ephemeral import ephemeral_context
 from core.event_map import (resolve_alert_kind_map, resolve_alert_map,
                             resolve_map)
 from core.nats_publish import publish as nats_publish
+from core.opt_out import redact
 from core.session import SessionState
 
 from clients.base import MAX_DIAGNOSTIC_BYTES, ClientAdapter, bounded_scalar
@@ -283,6 +284,9 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
 
     try:
         data = adapter.shape_data(session, ce_type, hook_name, payload, argv)
+        # Protected client work (`.no-operator-memory`): keep the lifecycle, drop the words.
+        data = redact(data, session.working_directory,
+                      payload.get("cwd") if isinstance(payload, dict) else None, os.getcwd())
         # Stamp the originating pane so consumers can attribute per TAB, not
         # merely per working directory. Never overwrites what an adapter set.
         if isinstance(data, dict):
