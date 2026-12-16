@@ -77,6 +77,32 @@ def _where(cwd: str | Path | None) -> Path | None:
         return None
 
 
+# Protected client work: a `.no-operator-memory` file in a directory (or any
+# ancestor) keeps every session there out of shared memory. Capture, jot flush
+# and recall all skip it, so the client's words never reach a bank, the jot
+# normalizer, or the recall query path. Created for the Curi pilot (Schedule A,
+# "Operator memory"); it applies to any client directory that carries one.
+OPT_OUT_MARKER = ".no-operator-memory"
+
+
+def memory_opted_out(*paths: str | Path | None) -> str:
+    """The opt-out marker covering any of `paths`, or "" when none does."""
+    for raw in paths:
+        if not raw:
+            continue
+        try:
+            path = Path(raw).expanduser().resolve()
+        except (OSError, ValueError, RuntimeError):
+            continue
+        for folder in (path, *path.parents):
+            try:
+                if (folder / OPT_OUT_MARKER).is_file():
+                    return str(folder / OPT_OUT_MARKER)
+            except OSError:
+                continue
+    return ""
+
+
 def main_checkout(cwd: str | Path | None = None) -> Path | None:
     """The primary checkout of the repository at `cwd` (default: the process cwd).
 
@@ -862,6 +888,9 @@ _WORD = re.compile(r"\w")
 
 def recall(payload: dict, cli: str, native: str) -> dict:
     prompt = payload.get("prompt", "") or ""
+    if memory_opted_out(payload.get("cwd")):
+        # The query is the client's own words; it must not leave for the bank.
+        return result("skipped", "operator_memory_opt_out")
     query = clean_query(prompt)
     sizes = {"query_len_raw": len(prompt), "query_len_clean": len(query)}
     reason = ""

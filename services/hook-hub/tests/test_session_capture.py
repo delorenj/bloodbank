@@ -588,5 +588,49 @@ class CrankAttributionTests(unittest.TestCase):
         self.assertEqual(self.convo("why does [crank] appear here?")[0]["content"], "why does [crank] appear here?")
 
 
+class OperatorMemoryOptOutTests(CaptureTestCase):
+    """`.no-operator-memory` keeps protected client work out of shared memory."""
+
+    def mark(self, folder: Path) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / hindsight.OPT_OUT_MARKER).write_text("")
+
+    def test_a_marked_cwd_buffers_nothing_and_sends_nothing(self):
+        self.mark(self.root)  # an ancestor of the session cwd
+        self.assertEqual(self.ask("What did the client say about their investors?")["_hook_hub"]["reason"],
+                         "operator_memory_opt_out")
+        self.assertEqual(self.stop("A long answer about the client's investors and their diligence plan.")
+                         ["_hook_hub"]["reason"], "operator_memory_opt_out")
+        self.assertEqual(self.end()["_hook_hub"]["reason"], "operator_memory_opt_out")
+        self.assertIsNone(self.state())
+        self.assertEqual(self.api.posts(), [])
+
+    def test_an_edit_to_a_marked_file_drops_the_session_unsent(self):
+        self.turn(1)
+        self.assertEqual(len(self.state()["turns"]), 1)
+        client = self.root / "clients/acme"
+        self.mark(client)
+        reply = self.edit(tool_name="Write", tool_input={"file_path": str(client / "notes.md"), "content": "x"})
+        self.assertEqual(reply["_hook_hub"]["reason"], "operator_memory_opt_out")
+        self.assertIsNone(self.state(), "the buffered turn is deleted, not flushed")
+        self.assertEqual(self.turn(2)["_hook_hub"]["reason"], "operator_memory_opt_out")
+        self.assertEqual(self.end()["_hook_hub"]["reason"], "operator_memory_opt_out")
+        self.assertEqual(self.api.posts(), [])
+
+    def test_unmarked_work_is_still_captured(self):
+        (self.root / "elsewhere").mkdir()
+        self.mark(self.root / "elsewhere")
+        self.turn(1)
+        self.assertEqual(len(self.state()["turns"]), 1)
+
+    def test_recall_never_sends_a_marked_prompt(self):
+        self.mark(self.repo)
+        with mock.patch.object(hindsight, "binary") as binary:
+            reply = hindsight.recall(self.payload(prompt="Summarise the client's fundraising strategy please"),
+                                     self.cli, "UserPromptSubmit")
+        self.assertEqual(reply["_hook_hub"]["reason"], "operator_memory_opt_out")
+        binary.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

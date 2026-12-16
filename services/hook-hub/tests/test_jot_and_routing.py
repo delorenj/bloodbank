@@ -492,5 +492,19 @@ class RecallLeftoverTests(unittest.TestCase):
         hindsight.bank.assert_called_with("/code/sidepiece", "recall")
 
 
+class OperatorMemoryOptOutJotTests(JotTestCase):
+    def test_jots_from_a_marked_directory_stay_on_disk(self):
+        protected = self.root / "clients/acme"
+        protected.mkdir(parents=True)
+        (protected / hindsight.OPT_OUT_MARKER).write_text("")
+        path = self.jotfile("acme", str(protected), "the client's cap table is in flux")
+        outcome = jot_flush.flush(path, agent="claude")
+        self.assertEqual((outcome.status, outcome.reason), ("empty", "operator_memory_opt_out"))
+        self.assertTrue(path.exists(), "the jot stays for the operator")
+        self.assertEqual(self.api.retains(), {})
+        self.assertEqual(self.api.chats(), [], "no normalizer call either")
+        self.assertEqual(self.log()[-1]["reason"], "operator_memory_opt_out")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -484,20 +484,51 @@ def final_message(payload: dict, cli: str) -> tuple[str, str, str, str]:
 
 # ------------------------------------------------------------------ handlers
 
-def enabled(cli: str) -> str:
+def enabled(cli: str, payload: dict | None = None) -> str:
     if os.environ.get("HINDSIGHT_CAPTURE", "1") == "0":
         return "capture_disabled"
     if cli not in CAPTURE_CLIS:
         return "cli_not_captured"
+    if payload is not None and hs.memory_opted_out(payload.get("cwd")):
+        return "operator_memory_opt_out"
     return ""
 
 
+def tombstone(cli: str, session_id: str) -> Path:
+    """Marks a session that touched protected client work; never globbed as state."""
+    return state_path(cli, session_id).with_suffix(".opted-out")
+
+
+def opted_out(payload: dict, cli: str) -> bool:
+    session_id = str(payload.get("session_id") or "")
+    return bool(session_id) and tombstone(cli, session_id).exists()
+
+
+def opt_out(payload: dict, cli: str, marker: str) -> None:
+    """Drop a session that wandered into protected client work, unsent.
+
+    Its buffered asks and turns are deleted and a tombstone makes every later
+    hook of the session skip, so it is never filed, even in part. Batches
+    already confirmed by the server are not recalled here; `hindsight` deletion
+    is the operator's job (see README, "Operator-memory opt-out").
+    """
+    session_id = str(payload["session_id"])
+    path = state_path(cli, session_id)
+    with locked(path):
+        mark = tombstone(cli, session_id)
+        mark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mark.write_text(json.dumps({"marker": marker, "at": _iso(_now())}) + "\n")
+        remove(path)
+
+
 def record_ask(payload: dict, cli: str) -> dict:
-    skip = enabled(cli)
+    skip = enabled(cli, payload)
     if skip:
         return result("skipped", skip)
     if not payload.get("session_id"):
         return result("skipped", "native_session_id_missing")
+    if opted_out(payload, cli):
+        return result("skipped", "operator_memory_opt_out")
     ask = clean_ask(payload.get("prompt", ""), limits()["ask_chars"])
     with session(payload, cli) as (_, state):
         state["prompt_seen"] = True
@@ -511,11 +542,17 @@ def record_ask(payload: dict, cli: str) -> dict:
 
 
 def record_edit(payload: dict, cli: str) -> dict:
-    skip = enabled(cli)
+    skip = enabled(cli, payload)
     if skip:
         return result("skipped", skip)
     if not payload.get("session_id"):
         return result("skipped", "native_session_id_missing")
+    if opted_out(payload, cli):
+        return result("skipped", "operator_memory_opt_out")
+    marker = hs.memory_opted_out(*edit_paths(payload))
+    if marker:
+        opt_out(payload, cli, marker)
+        return result("skipped", "operator_memory_opt_out")
     response = payload.get("tool_response", payload.get("tool_result", payload.get("result", {})))
     failed = isinstance(response, dict) and (response.get("error") or response.get("is_error")
                                              or response.get("success") is False)
@@ -544,11 +581,13 @@ def _files_line(files: list[str], budget: int = 500) -> str:
 
 
 def record_turn(payload: dict, cli: str, native: str) -> dict:
-    skip = enabled(cli)
+    skip = enabled(cli, payload)
     if skip:
         return result("skipped", skip)
     if not payload.get("session_id"):
         return result("skipped", "native_session_id_missing")
+    if opted_out(payload, cli):
+        return result("skipped", "operator_memory_opt_out")
     if native == "Interrupt":
         return result("skipped", "turn_interrupted")
     if payload.get("fullyIdle") is False:  # Antigravity: not the end of the turn yet
@@ -604,11 +643,18 @@ def record_turn(payload: dict, cli: str, native: str) -> dict:
 
 
 def end_session(payload: dict, cli: str) -> dict:
-    skip = enabled(cli)
+    if payload.get("session_id") and hs.memory_opted_out(payload.get("cwd")):
+        # Nothing was buffered; drop any state an earlier, unprotected hook left.
+        path = state_path(cli, str(payload["session_id"]))
+        with locked(path):
+            remove(path)
+    skip = enabled(cli, payload)
     if skip:
         return result("skipped", skip)
     if not payload.get("session_id"):
         return result("skipped", "native_session_id_missing")
+    if opted_out(payload, cli):
+        return result("skipped", "operator_memory_opt_out")
     path = state_path(cli, str(payload["session_id"]))
     with locked(path):
         state = load(path)

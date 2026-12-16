@@ -527,6 +527,27 @@ manifest names the hub as owner, which it does for all eight CLIs, and no native
 CLI config calls it. `~/.claude/hooks` is a symlink to `~/.agents/hooks`, so
 there is no second copy. Its last journal write was 2026-09-13.
 
+## Operator-memory opt-out (`.no-operator-memory`)
+
+A file named `.no-operator-memory` in a directory, or in any of its ancestors,
+marks protected client work. Added 2026-12-15 for the Curi pilot, whose
+agreement promises that operator memory stays free of Curi content; it works
+for any client directory that carries one. `hindsight.memory_opted_out()` is
+the one check, and every path that would send words out honors it:
+
+| path | under a marker |
+| --- | --- |
+| recall (`hindsight.recall`) | skipped before the query is built: the prompt never reaches the Hindsight API |
+| session capture (ask, edit, turn, end) | skipped when the session cwd is covered; nothing is buffered |
+| an edit to a covered file from an uncovered session | the session's buffer is deleted unsent and a `<cli>-<session>.opted-out` tombstone makes every later hook of that session skip |
+| jot flush (hub and sweep) | the jotfile is left on disk; no normalizer call, no retain; `jot-flush.jsonl` logs `operator_memory_opt_out` |
+
+The briefing still runs: it reads standing models of the cwd's bank and sends
+no prompt text. Batches confirmed before a marker existed, or before a session
+touched a covered file, are not recalled; delete them with
+`hindsight document delete <bank> <document-id>`. Other writers of session
+content (Codex/Hermes memory, rollups, the dev journal) do not read this marker.
+
 ## Hindsight session write-back
 
 Since 2026-09-26 (audit plan item 2a), every substantive turn leaves its

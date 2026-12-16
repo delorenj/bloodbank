@@ -423,6 +423,13 @@ def _flush_locked(jotfile: Path, *, bank: str, already: str, agent: str, dry_run
     jf = parse(jotfile)
     if not jf.jots:
         return Outcome("empty", "jotfile_has_no_jots")
+    if hs.memory_opted_out(jf.origin or fallback_cwd):
+        # Jots written in protected client work stay on this disk: no
+        # normalizer call, no retain. The jotfile is left for the operator.
+        report = {"jotfile": jotfile.name, "origin": jf.origin, "trigger": trigger,
+                  "jots": len(jf.jots), "status": "skipped", "reason": "operator_memory_opt_out"}
+        log(report)
+        return Outcome("empty", "operator_memory_opt_out", report=report)
     home = bank or origin_bank(jf.origin, fallback_cwd)
     for jot in jf.jots:
         if not jot.routed:
