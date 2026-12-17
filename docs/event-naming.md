@@ -343,7 +343,7 @@ Segment 3 of `type` MUST be one of:
 | `genesis`      | The hosted client-agent liaison (Genesis): a client's desk asked the client to approve an action (`approval.requested`) and how that ended (`approval.granted`, `approval.denied`, `approval.expired`), and things that need the operator's attention (`alert.raised`). Client and desk identity is data, never part of the type. | active   |
 | `cron`         | Time-driven scheduling facts from the Candybar cron framework: the UTC minute heartbeat every schedule keys off (`tick.fired`) and the registered-unit lifecycle (`candybar.*`), plus the `candybar.invoke` dispatch command; and the Candybar steward's task lifecycle (`steward_task.*`) with its `candybar.steward` command. | active   |
 | `watch`        | Target-focused alerts: an inbound message on any provider (email, chat, carrier text, call, voicemail) matched to a watched target (`target.detected`), and what the sink did about it (`target.routed`). Provider-agnostic: the fact names the target, not the channel; provider identity is data (see §10.1). | active   |
-| `game`         | Provider-neutral game production and delivery observations. BB-34 candidate source registration only; scout/producer adoption and production activation are NOT established (§11.5). | candidate |
+| `game`         | Provider-neutral game production and delivery observations. BB-34 contracts are accepted and landed; producer activation and delivery remain separate (§11.5). | registered |
 | `approval`     | Human-in-the-loop gates: a service is waiting on the operator (`approval_request.created`) and how it ended (`approval_request.resolved`). First producer: Voxxy's consent review queue. | active   |
 | `workspace`    | Working directory / git state mutations.                           | reserved |
 | `workflow`     | Multi-step workflow orchestration: scheduled agent workflows such as the gateway's daily free-provider scout (`account.expired`, `task.completed`, `task.failed`), and the n8n ticket lifecycle lanes — Ticket Grooming (`ticket-grooming`), Ticket Delegation (`ticket-delegation`), Ticket Delegation — Groomed in Todo (`ticket-delegation-groomed`) and the Pickup Chip (`ticket-pickup-chip`) — which report a run that died as `task.failed` (typed lane, ticket, owner, error class and recovery in `data`; the lane's slug is `data.workflow`). | active   |
@@ -680,7 +680,7 @@ workflow:<workflow_id>:<execution_id> # workflow.task.failed with no ticket know
 ledger:<client>                  # billing: every other ledger fact of one client announced by Milkshake (billing.rule.*, billing.cost.recorded, billing.snapshot.sent, billing.line_item.updated) and the outcome of each palette command (billing.farm_command.*), so an outcome orders with the ledger facts it caused; `ledger:global` for a fact of no client (`billing.transaction.*` use `ledger:global`: AAI's bank is no client's), including a `farm_command` event refused before its client was proven (the claimed client is unverified, so it must not name a bucket; `invoice:unverified` stays for the `billing.invoice.*` family). Invoice issued/delivered use `invoice:<client>` so one client's invoice facts stay in order.
 ```
 
-BB-34 candidates add `game:<project_slug>:<aggregate>:<id>` for the
+BB-34 contracts add `game:<project_slug>:<aggregate>:<id>` for the
 implementation, concept_pool, item or pack aggregate; project app launch uses
 `project:<slug>:installation:<uuid>` (§11.5).
 
@@ -1226,12 +1226,12 @@ the fact. No client deletes storage itself.
 
 ---
 
-### 11.5 BB-34 five-fact candidate lifecycle contract
+### 11.5 BB-34 five-fact lifecycle contract
 
-**Source candidate, not producer adoption or production activation.** The existing
-scout `wf_0f5bd884-cdb` is completed (`2026-11-08T01:08:00.668Z`, all four
-agents done); its findings are source discovery, not naming approval. Bloodbank
-PM selected these five distinct facts for candidate registration, retaining the
+**Accepted and landed Bloodbank source, not proof of production activation.** The
+existing scout `wf_0f5bd884-cdb` is completed (`2026-11-08T01:08:00.668Z`, all
+four agents done); its findings were source discovery, not naming approval.
+Bloodbank PM selected and accepted these five distinct facts, retaining the
 local `concept_pool` name over the scout's proposed `concept_inventory`:
 
 | Type | Subject |
@@ -1255,10 +1255,10 @@ legacy pairings. `app_launch` pairs only with project and action `recorded`.
 `bb contract --json` remains flat vocabulary, not a pairing list.
 
 Exact payloads, stable UUID5 arrays/vectors, source boundaries, channel truth,
-outbox/retry requirements and selected-but-not-live ntfy topic are specified in
+outbox/retry requirements and selected ntfy topic are specified in
 [BB-34 producer contract](contracts/bb-34-tolt-producers.md). The namespace remains
 `uuid5(NAMESPACE_URL, "https://33god.dev/bloodbank/game")`, including app launch
-for continuity of this unpublished candidate. Schema revision is not an address
+for continuity of this contract. Schema revision is not an address
 or event-identity input. IDs are also `Nats-Msg-Id` and durable idempotency keys.
 
 Original `data.observed_at` and immutable envelope `time` remain distinct from
@@ -1271,8 +1271,12 @@ The existing Forge `ltf.concept-low-water/1` UUID4 episode is authoritative:
 complete <=5 (zero included) opens an episode; >5 rearms; unknown neither means
 zero nor rearms. Bloodbank projects that fact, never adds a second detector.
 The direct infra ntfy cutover prohibits dual pushes and retroactive notifications
-for delivered/uncertain episodes. The topic `tolt` is PM-selected, but monitoring
-acceptance/configuration/wake are pending. No publication is authorized here.
+for historical episodes. Monitoring's MONI-1 handoff reported topic `tolt`
+accepted and configured with a labeled HTTP wiring check; it did not establish
+phone subscription, wake or presentation. Ordinary family routing was installed
+and enabled. The Forge-owned permanent fence, coordinated read-only ownership
+mount and genuine low-water seam proof remain separate; BB-91 tracks the latter.
+Direct infra remains authoritative until the replacement is proved.
 
 ---
 
@@ -1317,8 +1321,8 @@ There is no provider-named subdirectory (for example,
 `bloodbank/schemas/bloodbank/copilot/`) — provider identity does not shape
 the schema tree.
 
-BB-34 adds a candidate `game/` directory alongside the live domains above.
-It is a source contract proposal, not evidence of a deployed producer.
+BB-34 registered the `game/` schema directory. A landed contract alone is not
+evidence of a deployed or active producer.
 
 Runtime validator lookup (`services/agent-hooks/core/validate.py`) resolves
 the schema root in this order:

@@ -593,12 +593,13 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(status["delivery"]["state"], "accepted")
         self.assertEqual(len(self.post.raw), 1)
 
-    def _offline_ownership_cli(self, fixture, args, limit=None):
+    def _offline_ownership_cli(self, fixture, args, limit=None, cwd=None):
         env = {**os.environ, "NTFY_TOLT_ENABLED": "true", "NTFY_TOLT_CUTOVER_ACCEPTED": "true",
                "NTFY_TOLT_OWNERSHIP_DIR": str(fixture.control), "NTFY_TOLT_OWNERSHIP_UID": str(os.getuid()),
                "NTFY_TOLT_STATE": str(fixture.cfg.state_path), "NTFY_FAMILY_VALIDATOR_ROOT": str(ROOT),
                "BLOODBANK_SCHEMAS_DIR": str(ROOT / "schemas")}
         entry = ("import runpy,socket,sys; "
+                 f"sys.path.insert(0, {str(Path(owner.__file__).resolve().parent)!r}); "
                  "socket.socket.connect=lambda *a,**k: (_ for _ in ()).throw(AssertionError('offline only')); ")
         if limit is not None:
             # Exercise the real CLI in a child process with a smaller test-only Config.
@@ -608,10 +609,20 @@ class OwnershipTests(unittest.TestCase):
                       f"f.Config.from_env=classmethod(lambda cls: replace(load(),drain_limit={limit})); ")
         entry += (f"sys.argv=[{owner.__file__!r},*sys.argv[1:]]; "
                   f"runpy.run_path({owner.__file__!r},run_name='__main__')")
-        result = subprocess.run([sys.executable, "-B", "-c", entry, *args], env=env,
+        result = subprocess.run([sys.executable, "-B", "-c", entry, *args], env=env, cwd=cwd,
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_offline_cli_imports_from_arbitrary_cwd_with_inherited_pythonpath(self):
+        self.export()
+        inherited = str(self.root / "unrelated")
+        with patch.dict(os.environ, {"PYTHONPATH": inherited}, clear=False):
+            with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                acks = self._offline_ownership_cli(self, ["--import-pending"], cwd=self.root)
+        self.assertEqual(run.call_args.kwargs["env"]["PYTHONPATH"], inherited)
+        self.assertEqual(acks[0]["status"], "accepted")
+        self.assertEqual(self.post.raw, [])
 
     def test_actual_fresh_cli_advances_past_retained_page1_and_default10(self):
         for limit in (1, self.cfg.drain_limit):

@@ -1,10 +1,12 @@
-# BB-34: five-fact producer contract candidate
+# BB-34: five-fact producer contract
 
-Status: **candidate for independent SPEC then QUALITY; not adopted or installed**.
-Native owner `01a1b8ba-60c4-7a61-bccb-f1bd982d5e51`; branch
-`feat/bb-34-tolt-contract-first`, base `db9fd9f26baeaee512073bf4054d5598c058cee3`.
-November 7, 2026 America/New_York. No producer, board, router, mobile or release
-changes are authorized by this document.
+Status: **accepted and landed Bloodbank source** in `594668f`; the launch
+provenance clarification landed with `d264c72`. The original November 7
+candidate was independently reviewed. Source acceptance is not proof of live
+producer adoption, current installed validator parity, or end-to-end delivery.
+BB-91 retains the coordinated low-water mount, installed validator identity,
+and genuine event/Candystore/HTTP proof after TOLT-100 adoption. No producer,
+board, router, mobile or release changes are authorized by this document.
 
 ## Reconciled decision and sources
 
@@ -14,7 +16,7 @@ Read `result.findings` and `result.contract`: status **completed**, timestamp
 **2026-11-08T01:08:00.668Z** (November 7 20:08 EST), four agents **done**.
 The accompanying `agents/hermes/pm/runtime/workers/BB-34/scout-reconciliation.md`
 resolves the prior unavailable-scout blocker. Scout names were proposals, not
-existing schemas or approvals. Bloodbank PM now selected five candidate facts:
+existing schemas or approvals. Bloodbank PM selected and accepted five facts:
 
 | Type | Subject | Schema |
 | --- | --- | --- |
@@ -30,7 +32,8 @@ source transitions rather than building a new orchestration platform. The
 previous delivery-observation schema/union is abandoned. Local `concept_pool`
 naming is retained; no established bus schema duplicates the existing local
 Forge low-water fact. Deployment completion remains artifact installation or
-publication, not app launch. No existing producer adoption is claimed.
+publication, not app launch. Producer adoption and live delivery must be
+established separately for each owner.
 
 Source paths below are relative to Forge
 `/home/delorenj/code/tolt/lost-things-forge` or TOLT
@@ -44,7 +47,7 @@ reads, not another discovery/worker dispatch.
 | Forge / TOLT-100 implementation | `skills/ltf-make-game/scripts/job.py` `cmd_phase`: first durable build phase `running` after preparation/live-tree/upstream certification. Existing `claim.id` from `_reserve_from_pool` is canonical across retries. Reservation/init/PM dispatch/revision is not commencement. A persisted transition does not prove code was written before a crash. |
 | Forge / TOLT-100 low stock | `skills/ltf-make-game/scripts/concept_alerts.py` `record` and `observe`, called by `job.py` intake. Extend the existing `ltf.concept-low-water/1` episode/outbox; no second count trigger. `concepts.py` pool is the complete production-authorized, unclaimed novel collection; held/incomplete results are excluded or unknown. |
 | TOLT / TOLT-98 pack | `tools/register.mjs` publish; `tools/catalog.mjs` immutable PCK/catalog swap; `tools/content.mjs` version-list refresh; `tools/player.mjs` player publication; `ops/site/hub/play.js` exact-version loading. Add post-publication readback only after all required artifacts are actually playable. Forge `job.py` publication-check is corroboration, not upload/registry-only readiness. |
-| Forge/TOLT / TOLT-101 item | TOLT `tools/register.mjs` ready-vs-draft batch and verified content-main push; Forge `foundry/cron/items-daily.sh`; TOLT `tools/items.mjs`/`tools/forge/item.mjs` candidate registration. Emit only ready item + required art landed on remote content main. `plan.made`, draft/art attempt, candidate registration, vetting and live publication are distinct. |
+| TOLT / TOLT-101 item | TOLT `tools/register.mjs` ready-vs-draft batch and verified content-main push; Forge `foundry/cron/items-daily.sh`; TOLT `tools/items.mjs`/`tools/forge/item.mjs` candidate registration. TOLT-101 is game-owned. Emit only ready item + required art landed on remote content main. `plan.made`, draft/art attempt, candidate registration, vetting and live publication are distinct. |
 | TOLT / TOLT-99 startup | `game/core/app.gd` actual `_ready()`/APP_START. Native bridge must supply actual iOS bundle values. `game/core/diag.gd` diagnostics are local only; `tools/build-stamp.mjs` Linux Android-derived code is NOT final native iOS identity. `tools/testflight.mjs` Mac build selection and `tools/ios.mjs` final archive can differ. |
 
 ## Payload contract (all schemas revision 1)
@@ -131,9 +134,9 @@ from gameplay saves, and retain it through updates. Uninstall normally resets
 it and can count again; backup/restore or copied app data may preserve/clone it.
 This is per installation/build, not per human or physical device forever.
 
-### TOLT-99 launch provenance clarification proposal (November 8, 2026)
+### TOLT-99 launch provenance clarification (November 8, 2026)
 
-**Unreviewed engineering clarification, not producer adoption or device proof.**
+**Accepted source clarification, not producer activation or device proof.**
 The four required `true` flags name successful checks at their stated source
 boundary; they do not promise independent backend authentication of an earlier
 offline execution. The existing fact is a first native startup **reported by
@@ -328,16 +331,19 @@ acceptance; acknowledge duplicates successfully. No generic envelope endpoint,
 app broker credentials, embedded shared secrets or claimed ingress adoption.
 
 **Topic decision:** Bloodbank PM selected dedicated `https://ntfy.delo.sh/tolt`.
-Monitoring-pm **MONI1 acceptance/configuration/iOS wake are pending**, coordinated
-by durable command `678cf9dc-b9aa-5656-9921-dcf63f409c1f`. This is not supported/live
-yet and no HTTP call was made. Runtime routing remains configurable. Normal
+Monitoring-pm's MONI-1 handoff reported acceptance, configuration and a labeled
+wiring HTTP 200 with message readback; it did not establish iOS subscription,
+wake or phone presentation. Runtime routing remains configurable. Normal
 priority **3**, low-stock **4**. One family disposition/semantic-ID-and-destination
 ledger; suppress domain-entity/domain mirrors. Do not reuse deploys or deployment
 semantics for wake eligibility. HTTP acceptance, Candystore durability and actual
-iOS presentation are three separate proofs. Router/install remains deferred.
+iOS presentation are three separate proofs. Ordinary routing was installed and
+enabled; low-water ownership activation and genuine seam proof remain separate.
 
 ## Reproducible source-only verification and handoff
 
+The following verification notes record the original source-only handoff;
+they are historical and do not describe the current worktree or deployment.
 Use saved complete envelopes, NOT `bb emit` (which generates a new UUID4):
 
 ```sh

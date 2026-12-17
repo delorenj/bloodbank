@@ -1,4 +1,10 @@
-# BB-34 exact-family route — unreviewed source candidate
+# BB-34 exact-family route
+
+The family router and per-episode ownership adapter are accepted, reviewed
+Bloodbank source. Ordinary TOLT routing has been installed and enabled; this
+alone does not establish current validator parity, producer adoption, low-water
+activation or end-to-end delivery. BB-91 retains the coordinated low-water
+mount and genuine seam proof after TOLT-100 adoption.
 
 This seam affects only:
 
@@ -47,24 +53,21 @@ suppressed before any HTTP claim; eligible TestFlight rows retain normal gates,
 retry timing and dedup. There is no new clock or automatic suppression release.
 
 **Without an explicitly configured per-episode ownership adapter, low-water
-delivery remains unavailable regardless of flags.** The source-only continuation
-in [LOWWATER.md](LOWWATER.md) defines a closed local-control protocol and offline
-import adapter; it is not installed or accepted. The default/installed path
-has no shared ownership directory and retains the unconditional hold below.
+delivery remains unavailable regardless of flags.** [LOWWATER.md](LOWWATER.md)
+describes the accepted and landed local-control protocol and import adapter.
+With no ownership directory configured, canonically valid low-water input is
+persistently suppressed with `lowwater-owner-episode-gate-unavailable`, retaining
+its episode ID and immutable envelope. Later replays cannot release an already
+suppressed record. There is no timer/epoch inference, new eligibility payload
+field, operator bypass or second detector.
 
-Every canonically valid low-water input is persistently suppressed with
-`lowwater-owner-episode-gate-unavailable`, retaining its existing episode ID
-and immutable envelope. This includes a late first observation after cutover
-and later replays of an already held event. There is no timer/epoch inference,
-new eligibility payload field, operator bypass or second detector.
-
-The closed contract does not say whether Forge's direct `infra` notification
-was delivered, uncertain or still active before cutover. A future producer-owned
-durable per-episode gate must establish sole notification ownership and prevent
-dual pushes or retroactive alerts for delivered/uncertain/active legacy
-episodes. It must not automatically release this ledger's suppression records.
-Until that separate contract/owner acceptance exists, low water stays closed.
-Its priority-4 formatter can be tested without enabling delivery.
+With the ownership adapter configured, an event can wait for a matching grant;
+only a trusted, imported matching authority and both family gates permit an
+HTTP claim. Forge must implement the permanent direct-send fence and recovery;
+a configured mount alone does not establish sole ownership. Historical episodes,
+including delivered/uncertain/active legacy episodes, must never be retroalerted.
+Existing suppressions are never automatically promoted. Its priority-4 formatter
+can be tested without enabling delivery.
 
 ## Canonical validation and packaging
 
@@ -86,15 +89,14 @@ root-owned canonical files are read-only to the application user.
 
 The named `tolt-delivery-state` volume mounts `/var/lib/ntfy-router`.
 The Dockerfile creates that directory owned by **UID 10001**, mode 0700.
-SQLite database mode is 0600. This has source-level tests, not an image/volume
-installation proof. A previously provisioned volume with wrong ownership must
-be repaired through the approved install procedure; no runtime chown/init
-daemon is introduced.
+SQLite database mode is 0600. A previous installation verified this volume;
+that historical evidence does not prove a later image's validator parity.
+A previously provisioned volume with wrong ownership must be repaired through
+the supported install procedure; no runtime chown/init daemon is introduced.
 
-No build, install or service restart is part of this source candidate.
-An approved install must build from the updated primary tree, inspect the
-installed validator/schema/image identity and prove UID 10001 can write the
-mounted ledger. Merely testing this worktree does not prove installed parity.
+Inspect the installed validator/schema/image identity and prove UID 10001 can
+write the mounted ledger when installing an affected router. Merely testing
+this worktree does not prove installed parity.
 
 ## Durable intent and HTTP outcomes
 
@@ -183,14 +185,16 @@ git diff --check
 
 Use the local schema root when explicitly testing a worktree; do not point the
 installed service at an unreviewed checkout. Tests cover the five formatters,
-four deliverable types plus unconditional low-water hold, both cutover gates,
+four ordinary deliverable types, unconfigured low-water suppression and the
+ownership-gated path, both cutover gates,
 missing/malformed/validator-unavailable input, no mirrors, restart/concurrent
 dedupe/conflict, bounded known-preaccept retries, uncertainty and late callbacks,
 safe links/text, fake HTTP receipts, packaging source and non-family regressions.
 
-No NATS publish/PubAck, producer catchup, Candystore write/read, actual ntfy
-POST, phone wake or exactly-once external delivery is proven. Producer source
-outboxes and actual JetStream acknowledgement/readback remain a separate
-durability boundary. MONI1 acceptance/config/wake, producer-owned low-water
-episode cutover, independent SPEC then QUALITY, approved installation and live
-receipts remain outstanding. No accepted schema/validator/contract doc changed.
+These source tests alone do not prove NATS publish/PubAck, producer catchup,
+Candystore write/read, actual ntfy POST, phone wake or exactly-once external
+delivery. Historical synthetic wiring and MONI-1 HTTP acceptance are separate
+from real milestone and device proof. Producer source outboxes and actual
+JetStream acknowledgement/readback remain a separate durability boundary.
+Forge-owned low-water adoption and the BB-91 mount, installed-validator identity
+and genuine seam receipts remain outstanding.

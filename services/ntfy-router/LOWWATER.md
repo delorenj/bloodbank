@@ -1,10 +1,14 @@
-# BB-34/TOLT-100 per-episode ownership — source candidate
+# BB-34/TOLT-100 per-episode ownership
 
-Not accepted, installed or enabled. Independent SPEC then QUALITY belong to
-the parent. No Forge source adoption is claimed. The two existing family
-gates still default false; the installed router has neither this protocol nor
-its shared path. No canonical event, payload, detector, stream, consumer,
-credential or recurring clock is added.
+The Bloodbank protocol and router adapter were independently reviewed and
+landed in `d264c72`. This establishes source, not end-to-end activation: Forge
+must adopt and review the future-episode admission, permanent direct-send fence,
+and retained export/import-ACK recovery. The router's ordinary family gates can
+be enabled without activating low-water ownership. BB-91 retains the coordinated
+read-only control mount, installed validator identity, and genuine seam proof
+following TOLT-100. Direct infra remains authoritative until the replacement is
+proved; historical episodes must never be retroreplayed. No canonical event,
+payload, detector, stream, consumer, credential or recurring clock is added.
 
 ## 1. Source authority and atomic fence (Forge owner must implement)
 
@@ -15,7 +19,7 @@ Source anchors at accepted dormant Forge prep `7bf9c7671daa7269a23fde67bd3f8f264
 Source state path is Forge's existing
 `.work/foundry/controller/concept-low-water.json`; source publication outbox
 is `.work/foundry/controller/lifecycle-events.sqlite3`.
-This candidate implements only the Bloodbank side. Tests model the required
+This Bloodbank adapter implements only the router side. Tests model the required
 source race; they do not prove the actual Forge implementation enforces it.
 
 Keep `ltf.concept-low-water/1`: a complete count <=5, including zero, starts
@@ -160,8 +164,10 @@ delivery state. Current delivery is exposed only by the separate status fields.
   disposition; `durable_import=false`. Fence still forbids direct fallback.
 - `conflict`: immutable mismatch; retained permanently; `durable_import=false`.
 
-Explicit bounded source/operator readback, **after a separate approved
-installation**, uses the existing container, no HTTP and no new daemon:
+The following readback is an operational action, not an instruction to mutate
+live state during source tests. Once the coordinated control mount and UID are
+configured, bounded source/operator readback uses the existing container, no
+HTTP and no new daemon:
 
 ```sh
 docker exec bloodbank-ntfy-router python /app/lowwater_ownership.py --import-pending
@@ -262,7 +268,12 @@ request; ambiguous/lost HTTP ACK, sending expiry and late responses remain
 HTTP acceptance, not device presentation. Rejected/conflicted ownership never
 restores direct.
 
-## 5. Staged plan — NOT executed
+## 5. Original staged plan — historical, not an activation record
+
+The plan below describes the source-review proposal, not current router gate or
+installation state. Independent source review and landing have since occurred;
+ordinary family gates were enabled. Do not infer low-water activation from that.
+Coordinate the remaining steps under BB-91 after Forge's TOLT-100 adoption.
 
 This is a narrow TOLT unblock: dogfood canonical Bloodbank publication/audit,
 reuse Forge's episode and liftable durable outbox, and put an opt-in
@@ -270,8 +281,8 @@ Adapter/Strategy at the ownership boundary rather than build an orchestration
 platform. Source transaction/fence plus recoverable export is the transactional
 outbox boundary; router SQLite is the HTTP disposition boundary.
 
-1. Parent independently SPEC then QUALITY this exact source candidate.
-   Forge owner separately adopts/reviews source birth admission, source fsync,
+1. The parent independently reviewed the source candidate; Forge separately
+   adopts/reviews source birth admission, source fsync,
    fence/direct claim race, sibling-aware outbox eligibility and retained export/
    ACK recovery. Existing `source_intents` exact historical proof is not rewritten.
 2. Separately authorize router packaging/install and operator-owned read-only
