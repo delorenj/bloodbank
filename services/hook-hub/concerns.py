@@ -355,6 +355,13 @@ def dispatch(concern: str, raw: dict) -> dict:
         if not text:
             return result("skipped", reason)
         return result("succeeded", reason, context_output(text, cli, native))
+    if concern == "seat-voice":
+        # I-17 phase 1: the reply to a prompt Jarad typed is spoken in his project PM's voice at his current seat.
+        # Decides and hands off to a detached worker; never waits (seat_voice.py has the gates and the debounce).
+        if cli != "claude":
+            return result("skipped", "not_claude")
+        from seat_voice import handle as seat_voice
+        return seat_voice(raw, payload)
     if concern.startswith("hindsight-"):
         from hindsight import dispatch as memory_dispatch
         return memory_dispatch(concern, payload, cli, native)

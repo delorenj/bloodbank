@@ -499,3 +499,18 @@ command = ["pj", "crank", "detach", "--hook"]
 timeout_ms = 20000
 order = 60
 enabled = true
+
+[[handler]]
+# I-17 Seats, phase 1: the reply to a prompt Jarad typed in an attended interactive Claude pane is spoken
+# aloud in the project PM's voice (flume identity voice project-pm) at his current seat (earshot say --seat
+# auto --summarize). Returns at once and hands off to a detached worker (20 s latest-wins debounce per PM,
+# flock); seat_voice.py has every gate. Off unless ~/.config/earshot/seat-voice.json enables the project.
+# Log: ~/.local/state/33god/hook-hub/seat-voice/seat-voice.log. Hermes PMs speak through earshot-say.py.
+id = "seat-voice"
+mode = "async"
+on = ["turn_completed"]
+clis = ["claude"]
+command = ["python3", "~/.agents/hooks/hub/concerns.py", "seat-voice"]
+timeout_ms = 5000
+order = 70
+enabled = true
