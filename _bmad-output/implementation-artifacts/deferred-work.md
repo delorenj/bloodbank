@@ -484,3 +484,10 @@ location: n/a
 severity: low
 reason: Probe entry, not real work: it is committed open to prove the post-commit hook files a BB ticket, then marked done to prove the ticket closes.
 status: done 2026-12-07 (probe verified: post-commit hook filed BB-81 from 24a6a97)
+
+### DW-59: The statekit Redis (system redis-server on 127.0.0.1:6379) has no liveness alert; it was down 18 h with nobody told.
+origin: I-17 activeSeat build, 2026-12-18 (found while loading the earshot_seat library)
+location: services/agent-hooks/core/statekit.py consumers (asm, crank, earshot_seat); the monitoring stack's alert rules
+severity: high
+reason: The redis-server unit failed at 2026-12-17 17:55 EST with "Bad file format reading the append only file appendonly.aof.227.incr.aof", meaning a torn AOF tail. systemd gave up restarting it, and ASM, crank and every other statekit consumer ran without state for about 18 h. No alert fired. The fix was `redis-check-aof --fix` on the manifest, which truncated 1,884 bytes; a backup is at /var/lib/redis/appendonlydir.bak-20261218-aof-corrupt. After that came reset-failed and a start, and DBSIZE is 1841. The fix needed here: a Prometheus redis_up (or blackbox TCP 6379) alert routed like other paging alerts, plus a unit `OnFailure=` that runs `redis-check-aof --fix` once with `aof-load-truncated yes`. Check whether that setting is already on and why it didn't apply to an .incr file.
+status: open
