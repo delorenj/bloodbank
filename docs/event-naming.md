@@ -390,6 +390,7 @@ Segment 4 of `type` MUST be one of:
 | `response`         | `llm`                    | A response received from an LLM provider.                   |
 | `usage`            | `llm`                    | One settled gateway request's normalized token and timing fact. |
 | `allowance`        | `llm`                    | A provider-reported account/window utilization snapshot.    |
+| `task`             | `llm`                    | A root task of LLM spend. `llm.task.annotated`: a person or agent states its value (`data.root_ref`, `kind` fib/points/complexity, `value`, `source` human/agent, `by`, `basis`); immutable, the newest human value wins. |
 | `tool`             | `agent`                  | A tool-use action performed by an agent or subagent.        |
 | `hook`             | `agent`, `system`        | Payload-free hook invocation revisions and hook-hub inventory/health observations. |
 | `heartbeat`        | `system`                 | Liveness/health beat.                                       |
@@ -702,6 +703,8 @@ An `llm.usage.recorded` event uses `usage:<usage_id>`, and an
 `llm.allowance.observed` event uses
 `allowance:<provider>:<account_id>:<window>` so retries and observations for
 one account window form a deterministic sequence.
+An `llm.task.annotated` event uses `task:<root_ref>` (a ticket key such as `AAI-123`, or
+`session:<session id>`), one bucket per root task.
 
 `llm.usage.recorded` grows by additive optional objects, never a new schema
 version (`schema_version` stays 1, `dataschema` stays `versions/1`). `data.usage.input_estimated`,

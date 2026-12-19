@@ -22,6 +22,7 @@ from core.validate import EnvelopeInvalid, subject_for, validate_envelope  # noq
 
 USAGE_TYPE = "bloodbank.llm.usage.recorded"
 ALLOWANCE_TYPE = "bloodbank.llm.allowance.observed"
+ANNOTATED_TYPE = "bloodbank.llm.task.annotated"
 
 
 def usage_payload() -> dict:
@@ -160,7 +161,11 @@ def envelope(ce_type: str, data: dict, ordering_key: str) -> dict:
         "source": "urn:33god:service:automaticai-gateway",
         "type": ce_type,
         "subject": subject_for(ce_type, "event"),
-        "time": data["occurred_at"] if ce_type == USAGE_TYPE else data["observed_at"],
+        "time": (
+            data["occurred_at"]
+            if ce_type == USAGE_TYPE
+            else data["observed_at"] if ce_type == ALLOWANCE_TYPE else "2026-10-02T19:00:00Z"
+        ),
         "datacontenttype": "application/json",
         "dataschema": f"apicurio://holyfields/{ce_type}/versions/1",
         "correlationid": str(uuid.uuid4()),
@@ -189,6 +194,32 @@ def usage_envelope(**overrides) -> dict:
         if key.startswith("data."):
             data[key[5:]] = value
         else:
+            env[key] = value
+    return env
+
+
+def annotated_payload(**changes) -> dict:
+    """data of a root task's story point, as `candystore spend value set` emits it."""
+    return {
+        "schema_version": 1,
+        "root_ref": "AAI-123",
+        "kind": "fib",
+        "value": 5,
+        "source": "human",
+        "by": "jarad",
+        "basis": "two services and a migration",
+        **changes,
+    }
+
+
+def annotated_envelope(**overrides) -> dict:
+    data = annotated_payload(**{k[5:]: v for k, v in overrides.items() if k.startswith("data.")})
+    env = envelope(ANNOTATED_TYPE, data, f"task:{data['root_ref']}")
+    env["source"] = "urn:33god:service:candystore"
+    env["producer"] = env["service"] = "candystore"
+    env["actor"] = {"type": "operator", "agent_id": "jarad"}
+    for key, value in overrides.items():
+        if not key.startswith("data."):
             env[key] = value
     return env
 
@@ -507,6 +538,56 @@ class LLMContractTests(unittest.TestCase):
                 env = usage_envelope(**{"data.billing_class": billing, "data.cost": cost})
                 validate_envelope(env)  # valid by schema; the cross-field rule refuses it
                 self.assertTrue(spend_rule_violations(env["data"]))
+
+    def test_task_annotation_validates(self) -> None:
+        validate_envelope(annotated_envelope())
+
+    def test_task_annotation_accepts_session_roots_agents_and_no_basis(self) -> None:
+        validate_envelope(annotated_envelope(**{
+            "data.root_ref": "session:01a0fd53-54bb-79f1-bc8d-ca57627ba8b9",
+            "data.kind": "points",
+            "data.value": 2.5,
+            "data.source": "agent",
+            "data.by": "agent:claude-code:abc123",
+            "data.basis": None,
+            "ordering_key": "task:session:01a0fd53-54bb-79f1-bc8d-ca57627ba8b9",
+        }))
+
+    def test_task_annotation_rejects_invalid_values(self) -> None:
+        for field, value in (
+            ("root_ref", "aai-123"),
+            ("root_ref", "AAI-"),
+            ("root_ref", "a prompt sentence"),
+            ("kind", "hours"),
+            ("value", 0),
+            ("value", -3),
+            ("value", 1001),
+            ("value", "5"),
+            ("source", "model"),
+            ("by", "somebody"),
+            ("by", "agent:"),
+            ("basis", ""),
+            ("basis", "x" * 501),
+        ):
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(annotated_envelope(**{f"data.{field}": value}))
+
+    def test_task_annotation_requires_every_key_and_refuses_extras(self) -> None:
+        for field in annotated_payload():
+            with self.subTest(missing=field):
+                env = annotated_envelope()
+                del env["data"][field]
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(env)
+        with self.assertRaises(EnvelopeInvalid):
+            validate_envelope(annotated_envelope(**{"data.prompt_text": "secret"}))
+
+    def test_task_annotation_rejects_wrong_ordering_key(self) -> None:
+        for key in ("usage:AAI-123", "task:", "AAI-123"):
+            with self.subTest(key=key):
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(annotated_envelope(ordering_key=key))
 
     def test_allowance_validates(self) -> None:
         validate_envelope(allowance_envelope())

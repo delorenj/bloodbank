@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/llm/task.annotated.json",
+  "title": "LLM Task Annotated Event",
+  "description": "A person or agent states how much a root task is worth, so spend can be read per unit of value.",
+  "$comment": "An immutable fact: a later annotation never edits an earlier one; consumers read the newest value per root_ref and kind, preferring human over agent. root_ref is the root of a task tree as spend telemetry resolves it: a ticket key (AAI-123, the top-most Plane ancestor) or session:<session id> for a conversation with no ticket. kind fib is a Fibonacci story point (1, 2, 3, 5, 8, 13, 21, 34, 55 or 89), points any positive number, complexity any positive number on the author's own scale. source human is Jarad or a named person (by is jarad or human:<name>); source agent is an automated estimate (by is agent:<id>). basis is the reason in a sentence, never prompt text. The event id should be a fresh UUID; the ordering bucket is one per root.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../../_common/cloudevent_base.v1.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "bloodbank.llm.task.annotated"
+    },
+    "kind": {
+      "const": "event"
+    },
+    "domain": {
+      "const": "llm"
+    },
+    "subject": {
+      "const": "bloodbank.evt.llm.task.annotated"
+    },
+    "schemaref": {
+      "const": "bloodbank.llm.task.annotated.v1"
+    },
+    "dataschema": {
+      "const": "apicurio://holyfields/bloodbank.llm.task.annotated/versions/1"
+    },
+    "ordering_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 205,
+      "pattern": "^task:[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "root_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^([A-Z][A-Z0-9]{0,15}-[0-9]{1,9}|session:[A-Za-z0-9][A-Za-z0-9._:-]{0,190})$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "fib",
+            "points",
+            "complexity"
+          ]
+        },
+        "value": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "human",
+            "agent"
+          ]
+        },
+        "by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^(jarad|human:[^\\s]+|agent:[^\\s]+)$"
+        },
+        "basis": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "root_ref",
+        "kind",
+        "value",
+        "source",
+        "by",
+        "basis"
+      ]
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "correlationid",
+    "causationid",
+    "producer",
+    "service",
+    "domain",
+    "kind",
+    "schemaref",
+    "actor",
+    "ordering_key",
+    "data"
+  ]
+}
