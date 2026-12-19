@@ -3,7 +3,7 @@
   "$id": "https://33god.dev/schemas/bloodbank/llm/usage.recorded.json",
   "title": "LLM Usage Recorded Event",
   "description": "One settled AutomaticAI gateway request, successful or failed, normalized for subscription and agent observability.",
-  "$comment": "The gateway ledger is authoritative for this fact. usage_id must be stable across exporter retries and backfill; the envelope id should be UUIDv5 derived from the gateway identity. usage.input_tokens is the normalized total input (uncached plus cache reads and writes), matching OpenTelemetry gen_ai.usage.input_tokens semantics; the component counts preserve NewAPI accounting. A row with no catalog route and no automaticai account (a client dedicated channel, or AAI relay traffic) uses account_id channel-<channel_id>, the raw model name as route, provider from the channel type (openai, openrouter, else gateway), and usage.input_estimated true when the input count cannot be known exactly. The optional attribution object books the request to its owner: the gateway's using group, user, channel, auto family, upstream cost, billed quota, group ratio and upstream request id. Prompts, prompt hashes, proof markers and credentials are forbidden.",
+  "$comment": "The gateway ledger is authoritative for this fact. usage_id must be stable across exporter retries and backfill; the envelope id should be UUIDv5 derived from the gateway identity. usage.input_tokens is the normalized total input (uncached plus cache reads and writes), matching OpenTelemetry gen_ai.usage.input_tokens semantics; the component counts preserve NewAPI accounting. A row with no catalog route and no automaticai account (a client dedicated channel, or AAI relay traffic) uses account_id channel-<channel_id>, the raw model name as route, provider from the channel type (openai, openrouter, else gateway), and usage.input_estimated true when the input count cannot be known exactly. The optional attribution object books the request to its owner: the gateway's using group, user, channel, auto family, upstream cost, billed quota, group ratio and upstream request id. The optional routing object says how the gateway chose the route (the model the caller named, the mode auto/free/explicit, the strategy and its policy hash, and the auto decision's role, rung, tier and effort); the optional task object carries the caller's task ref, subagent id and parent session id; the optional cost object carries the request's USD cost and its basis (upstream_reported, derived_quota, subscription or free). All three are additive: schema_version stays 1, and an event published without them keeps its exact bytes. Prompts, prompt hashes, proof markers and credentials are forbidden.",
   "type": "object",
   "allOf": [
     {
@@ -425,6 +425,267 @@
             "billed_quota",
             "group_ratio",
             "upstream_request_id"
+          ]
+        },
+        "routing": {
+          "type": "object",
+          "description": "How the gateway chose the route, from the ledger row. Optional, so every event published before this field existed stays valid; an exporter that reads the ledger's attribution columns or an auto decision sends every key, null when the ledger has no value. strategy_hash is non-null only with a strategy.",
+          "additionalProperties": false,
+          "properties": {
+            "requested_model": {
+              "description": "The model the caller named (automaticai_requested_model, else the row's model), e.g. automaticai/auto/subagent, automaticai/free or a route.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "pattern": "^\\S+$"
+                }
+              ]
+            },
+            "mode": {
+              "description": "auto: the caller named an auto family (automaticai/auto*, automaticai/<name>/auto*, automaticai/<client>-auto*); free: automaticai/free; explicit: the caller named a route.",
+              "type": "string",
+              "enum": [
+                "auto",
+                "free",
+                "explicit"
+              ]
+            },
+            "strategy": {
+              "description": "The routing strategy that decided: 'auto' for automaticai/auto*, the strategy name for automaticai/<name>/auto* (e.g. metered), a client family name such as ipm-auto or genesis/auto. A row written before strategies existed carries its family name here. null for free and explicit requests.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[a-z0-9][a-z0-9._/-]*$"
+                }
+              ]
+            },
+            "strategy_hash": {
+              "description": "12 hex characters hashing the policy that decided; it changes whenever the model combination changes. null for a row written before strategies existed.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 64,
+                  "pattern": "^[0-9a-f]{8,64}$"
+                }
+              ]
+            },
+            "role": {
+              "description": "The auto decision's role (orchestrator, subagent, fast).",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32,
+                  "pattern": "^[a-z][a-z0-9_-]*$"
+                }
+              ]
+            },
+            "role_source": {
+              "description": "How the role was determined (the decision's role_source).",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32,
+                  "pattern": "^[a-z][a-z0-9_-]*$"
+                }
+              ]
+            },
+            "rung": {
+              "description": "The ladder rung the decision chose.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000
+                }
+              ]
+            },
+            "tier": {
+              "description": "The model tier the decision chose.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32,
+                  "pattern": "^[a-z][a-z0-9_-]*$"
+                }
+              ]
+            },
+            "effort": {
+              "description": "The reasoning effort the decision chose.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32,
+                  "pattern": "^[a-z][a-z0-9_-]*$"
+                }
+              ]
+            },
+            "policy_version": {
+              "description": "The version of the auto policy that decided.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
+            },
+            "decision_id": {
+              "description": "The auto decision's id (automaticai_auto.id), for a join to the gateway's routing trace.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[\\x21-\\x7e]+$"
+                }
+              ]
+            }
+          },
+          "required": [
+            "requested_model",
+            "mode",
+            "strategy",
+            "strategy_hash",
+            "role",
+            "role_source",
+            "rung",
+            "tier",
+            "effort",
+            "policy_version",
+            "decision_id"
+          ]
+        },
+        "task": {
+          "type": "object",
+          "description": "The work the request belongs to, from the caller's X-AutomaticAI-Task header and the agent and parent-session headers. Optional and omitted when every key is null, so every event published before this field existed stays valid. References only: never prompt text.",
+          "additionalProperties": false,
+          "properties": {
+            "ref": {
+              "description": "The caller's task ref: a ticket key such as AAI-123 or a short slug.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[\\x21-\\x7e]+$"
+                }
+              ]
+            },
+            "agent_id": {
+              "description": "The Claude Code subagent id (x-claude-code-agent-id).",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80,
+                  "pattern": "^[\\x21-\\x7e]+$"
+                }
+              ]
+            },
+            "parent_session_id": {
+              "description": "The parent session or thread id of a child session.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80,
+                  "pattern": "^[\\x21-\\x7e]+$"
+                }
+              ]
+            }
+          },
+          "required": [
+            "ref",
+            "agent_id",
+            "parent_session_id"
+          ]
+        },
+        "cost": {
+          "type": "object",
+          "description": "What the request cost in USD and how the figure is known. Optional, so every event published before this field existed stays valid. usd is the upstream's own figure when the gateway recorded one (upstream_reported); else, for a metered row, the quota the gateway charged divided by 500000 quota units per USD and the group ratio it applied (derived_quota); a subscription row has no per-request cost (usd null, basis subscription: null is not zero); a free row costs 0.",
+          "additionalProperties": false,
+          "properties": {
+            "usd": {
+              "description": "The request's cost in USD; null when none is knowable.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "number",
+                  "minimum": 0
+                }
+              ]
+            },
+            "basis": {
+              "description": "How usd was known.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "upstream_reported",
+                    "derived_quota",
+                    "subscription",
+                    "free"
+                  ]
+                }
+              ]
+            }
+          },
+          "required": [
+            "usd",
+            "basis"
           ]
         }
       },

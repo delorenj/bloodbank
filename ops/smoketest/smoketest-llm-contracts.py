@@ -82,6 +82,59 @@ def attribution_payload(**changes) -> dict:
     }
 
 
+def routing_payload(**changes) -> dict:
+    """data.routing as the exporter reads it from an auto request's ledger row."""
+    return {
+        "requested_model": "automaticai/metered/auto/subagent",
+        "mode": "auto",
+        "strategy": "metered",
+        "strategy_hash": "3f9a1c07be52",
+        "role": "subagent",
+        "role_source": "header",
+        "rung": 2,
+        "tier": "mid",
+        "effort": "medium",
+        "policy_version": 7,
+        "decision_id": "dec-01a0fd53bb79",
+        **changes,
+    }
+
+
+def task_payload(**changes) -> dict:
+    """data.task as the exporter reads it from the task, agent and parent-session ledger keys."""
+    return {"ref": "AAI-123", "agent_id": "agent-a1b2c3d4", "parent_session_id": "01a0fd53-54bb-79f1-bc8d", **changes}
+
+
+def cost_payload(**changes) -> dict:
+    """data.cost for a metered request priced from its upstream-reported figure."""
+    return {"usd": 0.00123, "basis": "upstream_reported", **changes}
+
+
+def spend_rule_violations(data: dict) -> list[str]:
+    """The cross-field rules of data.routing and data.cost that JSON Schema cannot express."""
+    problems: list[str] = []
+    routing = data.get("routing")
+    if routing is not None:
+        if routing["strategy_hash"] is not None and routing["strategy"] is None:
+            problems.append("strategy_hash needs a strategy")
+        if routing["mode"] != "auto" and (routing["strategy_hash"] is not None or routing["role"] is not None):
+            problems.append("only an auto request carries a strategy hash or a role")
+    cost = data.get("cost")
+    if cost is not None:
+        usd, basis = cost["usd"], cost["basis"]
+        if basis in ("upstream_reported", "derived_quota") and usd is None:
+            problems.append(f"{basis} needs a usd figure")
+        if basis == "subscription" and (usd is not None or data["billing_class"] != "subscription"):
+            problems.append("a subscription cost is null and only on a subscription row")
+        if basis == "free" and (usd != 0 or data["billing_class"] != "free"):
+            problems.append("a free cost is 0 and only on a free row")
+        if basis == "derived_quota" and data["billing_class"] != "metered":
+            problems.append("only a metered row derives its cost from quota")
+        if basis is None and usd is not None:
+            problems.append("a usd figure needs a basis")
+    return problems
+
+
 def allowance_payload() -> dict:
     return {
         "schema_version": 1,
@@ -277,6 +330,183 @@ class LLMContractTests(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(EnvelopeInvalid):
                     validate_envelope(usage_envelope(**{"data.attribution": value}))
+
+    def test_usage_old_event_without_spend_objects_validates(self) -> None:
+        env = usage_envelope()
+        for key in ("routing", "task", "cost"):
+            self.assertNotIn(key, env["data"])
+        validate_envelope(env)
+        self.assertEqual(env["data"]["schema_version"], 1)
+        self.assertEqual(env["dataschema"], f"apicurio://holyfields/{USAGE_TYPE}/versions/1")
+
+    def test_usage_spend_event_validates(self) -> None:
+        env = usage_envelope(**{
+            "data.provider": "openrouter",
+            "data.account_id": "openrouter-genesis",
+            "data.billing_class": "metered",
+            "data.route": "automaticai/openrouter-genesis/deepseek-v4",
+            "data.attribution": attribution_payload(),
+            "data.routing": routing_payload(),
+            "data.task": task_payload(),
+            "data.cost": cost_payload(),
+        })
+        validate_envelope(env)
+        self.assertEqual(spend_rule_violations(env["data"]), [])
+
+    def test_usage_each_spend_object_is_independent(self) -> None:
+        for key, value in (("routing", routing_payload()), ("task", task_payload()), ("cost", cost_payload())):
+            with self.subTest(key=key):
+                validate_envelope(usage_envelope(**{f"data.{key}": value}))
+
+    def test_usage_old_row_routing_carries_its_family_name(self) -> None:
+        routing = routing_payload(
+            requested_model="automaticai/auto", strategy="auto", strategy_hash=None, role=None, role_source=None,
+            rung=None, tier=None, effort=None, policy_version=None, decision_id=None,
+        )
+        env = usage_envelope(**{"data.routing": routing})
+        validate_envelope(env)
+        self.assertEqual(spend_rule_violations(env["data"]), [])
+
+    def test_usage_free_and_explicit_routing_validate(self) -> None:
+        nulls = dict.fromkeys(routing_payload(), None)
+        for mode, model in (("free", "automaticai/free"), ("explicit", "automaticai/personal/claude-sonnet-5.5")):
+            with self.subTest(mode=mode):
+                env = usage_envelope(**{"data.routing": {**nulls, "requested_model": model, "mode": mode}})
+                validate_envelope(env)
+                self.assertEqual(spend_rule_violations(env["data"]), [])
+
+    def test_usage_routing_requires_every_key(self) -> None:
+        for key in routing_payload():
+            with self.subTest(key=key):
+                partial = routing_payload()
+                del partial[key]
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(usage_envelope(**{"data.routing": partial}))
+
+    def test_usage_routing_rejects_invalid_values(self) -> None:
+        bad = {
+            "requested_model": ("", "has space", "x" * 201, 5),
+            "mode": (None, "", "Auto", "manual", 1),
+            "strategy": ("", "Metered", "has space", "x" * 65, 3),
+            "strategy_hash": ("", "ABCDEF012345", "xyz", "abc", "0" * 65, 12),
+            "role": ("", "Subagent", "has space", "x" * 33),
+            "role_source": ("", "Header", "x" * 33),
+            "rung": (-1, 1001, 1.5, "2", True),
+            "tier": ("", "Mid", "x" * 33),
+            "effort": ("", "High", "x" * 33),
+            "policy_version": (-1, 1.5, "7", True),
+            "decision_id": ("", "has space", "x" * 65, 9),
+        }
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    with self.assertRaises(EnvelopeInvalid):
+                        validate_envelope(usage_envelope(**{"data.routing": routing_payload(**{key: value})}))
+
+    def test_usage_routing_refuses_unrequested_fields_and_non_objects(self) -> None:
+        for extra in ("prompt_sha256", "user_prompt_sha256", "credential", "target", "account"):
+            with self.subTest(extra=extra):
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(usage_envelope(**{"data.routing": routing_payload(**{extra: "x"})}))
+        for value in (None, [], "auto", 1):
+            with self.subTest(value=value):
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(usage_envelope(**{"data.routing": value}))
+
+    def test_usage_routing_rules_across_fields(self) -> None:
+        orphan = usage_envelope(**{"data.routing": routing_payload(strategy=None)})
+        validate_envelope(orphan)  # valid by schema; the cross-field rule is what refuses it
+        self.assertEqual(spend_rule_violations(orphan["data"]), ["strategy_hash needs a strategy"])
+        explicit = usage_envelope(**{"data.routing": routing_payload(mode="explicit", strategy=None)})
+        self.assertTrue(spend_rule_violations(explicit["data"]))
+
+    def test_usage_task_validates_with_any_subset(self) -> None:
+        for keys in (("ref",), ("agent_id",), ("parent_session_id",), ("ref", "agent_id")):
+            with self.subTest(keys=keys):
+                task = {key: (task_payload()[key] if key in keys else None) for key in task_payload()}
+                validate_envelope(usage_envelope(**{"data.task": task}))
+
+    def test_usage_task_requires_every_key_and_valid_values(self) -> None:
+        for key in task_payload():
+            with self.subTest(missing=key):
+                partial = task_payload()
+                del partial[key]
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(usage_envelope(**{"data.task": partial}))
+        bad = {
+            "ref": ("", "has space", "fix the login bug", "x" * 65, 12),
+            "agent_id": ("", "has space", "x" * 81, 7),
+            "parent_session_id": ("", "two words", "x" * 81, 7),
+        }
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    with self.assertRaises(EnvelopeInvalid):
+                        validate_envelope(usage_envelope(**{"data.task": task_payload(**{key: value})}))
+
+    def test_usage_task_refuses_unrequested_fields_and_non_objects(self) -> None:
+        for extra in ("prompt", "title", "ticket"):
+            with self.subTest(extra=extra):
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(usage_envelope(**{"data.task": task_payload(**{extra: "x"})}))
+        for value in (None, [], "AAI-123", 1):
+            with self.subTest(value=value):
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(usage_envelope(**{"data.task": value}))
+
+    def test_usage_cost_bases_validate(self) -> None:
+        cases = (
+            ("metered", cost_payload()),
+            ("metered", cost_payload(usd=0.5, basis="derived_quota")),
+            ("subscription", {"usd": None, "basis": "subscription"}),
+            ("free", {"usd": 0, "basis": "free"}),
+            ("client", {"usd": None, "basis": None}),
+        )
+        for billing, cost in cases:
+            with self.subTest(billing=billing, basis=cost["basis"]):
+                env = usage_envelope(**{"data.billing_class": billing, "data.cost": cost})
+                validate_envelope(env)
+                self.assertEqual(spend_rule_violations(env["data"]), [])
+
+    def test_usage_cost_rejects_invalid_values(self) -> None:
+        bad = {
+            "usd": (-0.01, "0.0012", True, [], {}),
+            "basis": ("estimated", "Free", "", 1, ["free"]),
+        }
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    with self.assertRaises(EnvelopeInvalid):
+                        validate_envelope(usage_envelope(**{"data.cost": cost_payload(**{key: value})}))
+        for key in cost_payload():
+            with self.subTest(missing=key):
+                partial = cost_payload()
+                del partial[key]
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(usage_envelope(**{"data.cost": partial}))
+        for value in (None, [], 0.5, "free"):
+            with self.subTest(value=value):
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(usage_envelope(**{"data.cost": value}))
+        with self.assertRaises(EnvelopeInvalid):
+            validate_envelope(usage_envelope(**{"data.cost": cost_payload(currency="EUR")}))
+
+    def test_usage_cost_rules_across_fields(self) -> None:
+        wrong = (
+            ("metered", {"usd": None, "basis": "upstream_reported"}),
+            ("metered", {"usd": None, "basis": "derived_quota"}),
+            ("subscription", {"usd": 1.0, "basis": "subscription"}),
+            ("metered", {"usd": None, "basis": "subscription"}),
+            ("metered", {"usd": 0, "basis": "free"}),
+            ("free", {"usd": 0.1, "basis": "free"}),
+            ("subscription", {"usd": 0.1, "basis": "derived_quota"}),
+            ("metered", {"usd": 0.1, "basis": None}),
+        )
+        for billing, cost in wrong:
+            with self.subTest(billing=billing, cost=cost):
+                env = usage_envelope(**{"data.billing_class": billing, "data.cost": cost})
+                validate_envelope(env)  # valid by schema; the cross-field rule refuses it
+                self.assertTrue(spend_rule_violations(env["data"]))
 
     def test_allowance_validates(self) -> None:
         validate_envelope(allowance_envelope())

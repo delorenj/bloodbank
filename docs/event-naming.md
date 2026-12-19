@@ -703,6 +703,17 @@ An `llm.usage.recorded` event uses `usage:<usage_id>`, and an
 `allowance:<provider>:<account_id>:<window>` so retries and observations for
 one account window form a deterministic sequence.
 
+`llm.usage.recorded` grows by additive optional objects, never a new schema
+version (`schema_version` stays 1, `dataschema` stays `versions/1`). `data.usage.input_estimated`,
+`data.attribution` (the owner), `data.routing` (the model the caller named, the
+mode `auto`/`free`/`explicit`, the strategy and its policy hash, the auto
+decision's role, rung, tier, effort and id), `data.task` (task ref, subagent id,
+parent session id; omitted when all are null) and `data.cost` (`usd` and its
+`basis`: `upstream_reported`, `derived_quota`, `subscription`, `free`) are the
+cases so far. An exporter attaches an object only when the ledger row has the
+data, so an event published without it keeps its exact bytes and event identity.
+Task refs and ids are references, never prompt text.
+
 ### 11.2 `idempotency_key` rules
 
 For commands, idempotency is `<action>:<entity-scope>`:
