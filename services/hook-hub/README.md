@@ -161,6 +161,35 @@ latest 512 timeline entries with explicit `timeline_total` and
 `timeline_truncated` fields. Snapshot fields are selected through the shared schema allowlist, so newly added
 raw config, command, or environment keys cannot silently enter the feed.
 
+### Receipt retention envelope (BB-95)
+
+A successful claim keeps selection open until the entire selected set is committed;
+failed selection writes are retried by the reconciler while handlers continue fail-open.
+The retry counter saturates at 20, but retries continue while any dispatch or
+owned handler/outcome remains active, potentially without a time bound; after
+activity ends a further failed attempt can abandon selection for orphan failure.
+Already-recorded terminal outcomes are not replaced by a late selection. If the hub
+restarts before selection is recorded, recovery marks the invocation failed rather
+than inventing success or replaying uncertain behavioral effects. A durable hold
+protects each spooled publisher, including one without a child receipt, until its
+replay records a terminal outcome. Claim failures still run unjournaled. A prolonged
+journal outage can prevent recording outcomes; eventual orphan recovery reports
+incomplete work as failed.
+
+Pruning runs at startup and 300 seconds after each completed attempt. It removes
+settled receipts older than 30 days and retains at most the newest 100,000 eligible
+settled invocations; pending/open selection and selected/started children are
+excluded. The count cap can evict much earlier than 30 days, and neither setting
+promises a 24-hour evidence horizon. In-flight protection also means 100,000 is
+not a hard total database bound; stuck work and a broker outage's observation
+outbox can grow disk use. Operators must monitor disk and journal failures and
+size/verify retention against actual peak rates and collector cadence. Historical
+measurements of 13,911 retained/day, 698 per peak 10 minutes and 2,351 per peak
+hour are observations, not future bounds. A prospective observation window needs
+independent review, a demonstrated collection/retention margin and the remaining
+collector readiness work; the observer stays paused until those prerequisites are
+satisfied. BB-95 does not establish the cause of historical BB-37 loss.
+
 ### Coalescing (2026-09-23)
 
 One native hook mutates its receipt about 13 times in a second or two: the

@@ -709,6 +709,7 @@ class Server:
         # still owns: None while queued or running, (mode, result, attempts)
         # once it ended and the journal refused the outcome.
         self.inflight: dict[tuple[str, str], tuple[str, HandlerResult, int] | None] = {}
+        self.unrecorded_selections: dict[str, tuple[list[tuple[str, str, str | None]], int]] = {}
         self.accountability = {"journal_failures": 0, "unjournaled_invocations": 0,
                                "outcomes_rewritten": 0, "outcomes_abandoned": 0, "orphaned": 0}
 
@@ -973,6 +974,20 @@ class Server:
            with nothing left running is settled. Whatever loses a handler in
            future (a dropped task, a dispatch bug), it cannot vanish silently.
         """
+        for iid, (rows, attempts) in list(self.unrecorded_selections.items()):
+            try:
+                await self.journal("select_all", iid, rows)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if attempts >= MAX_UNRECORDED_ATTEMPTS and iid not in self.pending and not any(key[0] == iid for key in self.inflight):
+                    self.unrecorded_selections.pop(iid, None)
+                    warn(f"selection invocation={iid} abandoned after {attempts} attempts; orphan recovery will fail it")
+                else:
+                    self.unrecorded_selections[iid] = (rows, min(attempts + 1, MAX_UNRECORDED_ATTEMPTS))
+            else:
+                self.unrecorded_selections.pop(iid, None)
+
         for key, entry in list(self.inflight.items()):
             if entry is None:
                 continue
@@ -1016,7 +1031,7 @@ class Server:
             except Exception:
                 continue
         for (iid,) in stale["received"]:
-            if iid in self.pending or iid in owned:
+            if iid in self.pending or iid in owned or iid in self.unrecorded_selections:
                 continue
             try:
                 if await self.journal("orphan", iid, None):
@@ -1062,7 +1077,7 @@ class Server:
                 "event_type": binding.get("event_type") if binding else None,
                 "session_id": native_session_id(req) or None,
                 "identity_kind": identity_kind, "received_at": received_at,
-            })
+            }, selection_open=True)
         except Exception as exc:
             # The claim only suppresses redelivery (0 of 67,201 invocations on
             # 2026-12-05 were redelivered). Losing every handler of the hook,
@@ -1112,9 +1127,11 @@ class Server:
             # handler that is about to run for a lost one.
             for h in selected:
                 self.inflight.setdefault((iid, h.id), None)
-            if journaled and selections:
-                await self.record("select_all", iid, [(h.id, h.mode, reason) for h, reason in selections],
-                                  what=f"selections={len(selections)} (handlers run anyway)")
+            if journaled:
+                rows = [(h.id, h.mode, reason) for h, reason in selections]
+                if not await self.record("select_all", iid, rows,
+                                         what=f"selections={len(rows)} (handlers run anyway)"):
+                    self.unrecorded_selections[iid] = (rows, 1)
             stdin_bytes = json.dumps(payload if payload is not None else {}).encode()
             for h in selected:
                 if h.mode == "async":
