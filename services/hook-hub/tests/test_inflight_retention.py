@@ -110,6 +110,106 @@ def test_failed_selection_after_all_handlers_finish_is_reconstructed(hub_module,
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("policy", ["count", "age"])
+@pytest.mark.parametrize("publisher_row", ["missing", "started", "terminal"])
+def test_spooled_recovery_protects_receipt_through_replay(hub_module, tmp_path, monkeypatch, policy, publisher_row):
+    """Crash after durable spool, before shutdown journaling; no real effects."""
+    hub = hub_module
+    monkeypatch.setattr(hub, "PUBLISH_SPOOL", "")
+    async def scenario():
+        registry = ('[[handler]]\nid="other"\nmode="async"\non=["post_tool"]\ncommand=["/bin/true"]\n')
+        server = make_server(hub, tmp_path, registry)
+        def failed_selection(*args, **kwargs):
+            raise sqlite3.OperationalError("selection unavailable")
+        server.store.select_all = failed_selection
+        real_update = server.store.update
+        def partial_update(iid, hid, status, **kwargs):
+            if publisher_row == "missing" and hid == "bloodbank-publisher" and status == "started":
+                raise sqlite3.OperationalError("start unavailable")
+            return real_update(iid, hid, status, **kwargs)
+        server.store.update = partial_update
+        started = {name: asyncio.Event() for name in ("other", "bloodbank-publisher")}
+        async def blocked(handler, *args):
+            started[handler.id].set()
+            await asyncio.Event().wait()
+        monkeypatch.setattr(hub, "run_handler", blocked)
+        iid = (await server.dispatch(post_tool()))["invocation_id"]
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started.values())), 5)
+        server.store.update(iid, "completed", "succeeded", event_id="original-other")
+        if publisher_row == "terminal":
+            server.store.update(iid, "bloodbank-publisher", "succeeded", event_id="original-publisher", publish_status="sent")
+        assert (iid, "bloodbank-publisher") in server.spool_publishers()
+        record = server.record
+        async def no_interrupt(method, *args, **kwargs):
+            return True if method == "interrupt" else await record(method, *args, **kwargs)
+        server.record = no_interrupt
+        tasks = list(server.background)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        server.store.close()
+        restarted = make_server(hub, tmp_path, registry)
+        item = restarted.store.detail(iid)
+        assert item["status"] == "received"
+        assert item["timeline"][0]["status"] == "received"
+        children = {e["handler_id"]: e for e in item["executions"]}
+        assert children["other"]["status"] == "failed"
+        assert children["completed"]["event_id"] == "original-other"
+        if publisher_row == "missing":
+            assert "bloodbank-publisher" not in children
+        def prune():
+            restarted.store.prune(days=-1 if policy == "age" else 30,
+                                  max_invocations=0 if policy == "count" else 100000)
+        prune()
+        assert restarted.store.detail(iid)["status"] == "received"
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def fake_replay(handler, *args):
+            assert handler.id == "bloodbank-publisher"
+            entered.set()
+            await release.wait()
+            return hub.HandlerResult("succeeded", event_id="replayed", publish_status="sent")
+        monkeypatch.setattr(hub, "run_handler", fake_replay)
+        assert restarted.replay_spooled() == 1
+        await asyncio.wait_for(entered.wait(), 5)
+        prune()
+        assert restarted.store.detail(iid)["status"] == "received"
+        release.set()
+        await settle(restarted)
+        item = restarted.store.detail(iid)
+        assert item["status"] == "failed"  # incomplete selection remains sticky
+        children = {e["handler_id"]: e for e in item["executions"]}
+        assert children["completed"]["event_id"] == "original-other"
+        assert children["bloodbank-publisher"]["status"] == "succeeded"
+        assert children["bloodbank-publisher"]["event_id"] == ("original-publisher" if publisher_row == "terminal" else "replayed")
+        prune()
+        assert restarted.store.detail(iid) is None
+        with restarted.store.reader() as db:
+            assert db.execute("SELECT COUNT(*) FROM recovery_holds WHERE invocation_id=?", (iid,)).fetchone()[0] == 0
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("policy", ["count", "age"])
+def test_recovery_holds_multiple_keys_until_all_resolve_and_spool_loss_is_failure(tmp_path, policy):
+    from receipts import ReceiptStore, now_iso
+    store = ReceiptStore(tmp_path / "multiple.sqlite3")
+    store.claim({"invocation_id": "i", "cli": "x", "native": "x", "role": None,
+                 "event_type": None, "session_id": None, "identity_kind": "provided", "received_at": now_iso()}, selection_open=True)
+    store.update("i", "terminal", "succeeded", event_id="unchanged")
+    store.recover(keep=[("i", "one"), ("i", "two")])
+    assert store.detail("i")["status"] == "received"
+    store.update("i", "one", "succeeded", event_id="recorded")
+    store.prune(days=-1 if policy == "age" else 30, max_invocations=0 if policy == "count" else 100000)
+    assert store.detail("i")["status"] == "received"
+    # A later startup with the other spool missing fails closed; no effects replayed.
+    store.recover()
+    item = store.detail("i")
+    assert item["status"] == "failed"
+    assert {row["handler_id"]: row["event_id"] for row in item["executions"]} == {"one": "recorded", "terminal": "unchanged"}
+    assert any(row["reason"] == "spool_lost" for row in item["timeline"])
+    store.prune(days=-1 if policy == "age" else 30, max_invocations=0 if policy == "count" else 100000)
+    assert store.detail("i") is None
+
+
 def test_recovery_preserves_terminal_children_and_marks_unknown_selection_failed(tmp_path):
     from receipts import ReceiptStore, now_iso
     store = ReceiptStore(tmp_path / "recovery.sqlite3")

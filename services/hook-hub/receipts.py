@@ -160,6 +160,11 @@ class ReceiptStore:
                     invocation_id TEXT NOT NULL REFERENCES invocations ON DELETE CASCADE,
                     handler_id TEXT, status TEXT NOT NULL, reason TEXT, at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS recovery_holds (
+                    invocation_id TEXT NOT NULL REFERENCES invocations ON DELETE CASCADE,
+                    handler_id TEXT NOT NULL,
+                    PRIMARY KEY (invocation_id, handler_id)
+                );
                 CREATE INDEX IF NOT EXISTS invocation_recent ON invocations(received_at DESC);
                 CREATE INDEX IF NOT EXISTS invocation_cli ON invocations(cli, native, received_at DESC);
                 CREATE INDEX IF NOT EXISTS receipt_invocation ON receipt_events(invocation_id, sequence);
@@ -305,6 +310,18 @@ class ReceiptStore:
         at = now_iso()
         kept = {tuple(key) for key in keep}
         with self.connect() as db:
+            # Reconstruct durable holds before any recovery settlement. A spool
+            # can precede the child's first successful journal write, or outlive
+            # its terminal write. Never manufacture or overwrite an outcome.
+            old_holds = {tuple(row) for row in db.execute("SELECT invocation_id,handler_id FROM recovery_holds")}
+            for iid, handler_id in old_holds - kept:
+                db.execute("UPDATE invocations SET selection_incomplete=1 WHERE invocation_id=?", (iid,))
+                db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,'failed','spool_lost',?)", (iid, handler_id, at))
+            db.execute("DELETE FROM recovery_holds")
+            for iid, handler_id in kept:
+                db.execute("""INSERT OR IGNORE INTO recovery_holds(invocation_id,handler_id)
+                    SELECT invocation_id,? FROM invocations WHERE invocation_id=?""", (handler_id, iid))
+                db.execute("UPDATE invocations SET status='received',updated_at=? WHERE invocation_id=?", (at, iid))
             # Selection may have failed before any child was recorded. On restart
             # its complete intent is unknowable; never infer success or replay it.
             db.execute("UPDATE invocations SET selection_incomplete=1,selection_open=0 WHERE selection_open=1")
@@ -318,6 +335,9 @@ class ReceiptStore:
                 self._finish(db, iid, at)
                 self._observe(db, iid, at)
             owed = {iid for iid, _ in kept}
+            for iid in owed:
+                if db.execute("SELECT 1 FROM invocations WHERE invocation_id=?", (iid,)).fetchone():
+                    self._observe(db, iid, at)
             for row in db.execute("SELECT invocation_id FROM invocations WHERE status='received'").fetchall():
                 if row[0] in owed:
                     continue
@@ -372,6 +392,16 @@ class ReceiptStore:
             raise ValueError("invalid execution status")
         at = now_iso()
         with self.connect() as db:
+            existing = db.execute("SELECT status FROM executions WHERE invocation_id=? AND handler_id=?", (iid, handler_id)).fetchone()
+            held = db.execute("SELECT 1 FROM recovery_holds WHERE invocation_id=? AND handler_id=?", (iid, handler_id)).fetchone()
+            if held and existing and existing[0] in TERMINAL:
+                # A crash can leave a spool after the terminal receipt committed.
+                # Replay must not overwrite that original outcome.
+                if status in TERMINAL:
+                    db.execute("DELETE FROM recovery_holds WHERE invocation_id=? AND handler_id=?", (iid, handler_id))
+                    self._finish(db, iid, at)
+                    self._observe(db, iid, at)
+                return
             # A selection that was never journaled still gets its outcome.
             db.execute("""INSERT OR IGNORE INTO executions
                 (invocation_id,handler_id,mode,status,selected_at) VALUES(?,?,?,'selected',?)""",
@@ -384,6 +414,8 @@ class ReceiptStore:
                 (status, reason, status, at, status, at, duration_ms, exit_code,
                  event_id, event_type, publish_status, iid, handler_id))
             db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,?,?,?)", (iid, handler_id, status, reason, at))
+            if status in TERMINAL:
+                db.execute("DELETE FROM recovery_holds WHERE invocation_id=? AND handler_id=?", (iid, handler_id))
             self._finish(db, iid, at)
             self._observe(db, iid, at)
 
@@ -435,6 +467,15 @@ class ReceiptStore:
         owed = {iid for iid, _ in kept}
         at = now_iso()
         with self.connect() as db:
+            rows = db.execute("SELECT invocation_id,handler_id FROM recovery_holds").fetchall()
+            for iid, handler_id in rows:
+                if (iid, handler_id) in kept:
+                    continue
+                db.execute("DELETE FROM recovery_holds WHERE invocation_id=? AND handler_id=?", (iid, handler_id))
+                db.execute("UPDATE invocations SET selection_incomplete=1 WHERE invocation_id=?", (iid,))
+                db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,'interrupted',?,?)", (iid, handler_id, reason, at))
+                self._finish(db, iid, at)
+                self._observe(db, iid, at)
             rows = db.execute("SELECT invocation_id FROM invocations WHERE status='received'").fetchall()
             for row in rows:
                 if row[0] in owed:
@@ -470,10 +511,13 @@ class ReceiptStore:
                     (reason, at, iid, handler_id))
                 if not cur.rowcount:
                     return False
+                db.execute("DELETE FROM recovery_holds WHERE invocation_id=? AND handler_id=?", (iid, handler_id))
                 db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,'failed',?,?)", (iid, handler_id, reason, at))
                 self._finish(db, iid, at)
             else:
                 current = db.execute("SELECT status,selection_open FROM invocations WHERE invocation_id=?", (iid,)).fetchone()
+                if db.execute("SELECT 1 FROM recovery_holds WHERE invocation_id=? LIMIT 1", (iid,)).fetchone():
+                    return False
                 if not current or current[0] != "received" or db.execute(
                         "SELECT 1 FROM executions WHERE invocation_id=? AND status IN ('selected','started') LIMIT 1", (iid,)).fetchone():
                     return False
@@ -497,6 +541,9 @@ class ReceiptStore:
         db.execute("UPDATE invocations SET updated_at=? WHERE invocation_id=?", (at, iid))
         selection = db.execute("SELECT selection_open,selection_incomplete FROM invocations WHERE invocation_id=?", (iid,)).fetchone()
         if not selection or selection[0]:
+            return
+        if db.execute("SELECT 1 FROM recovery_holds WHERE invocation_id=? LIMIT 1", (iid,)).fetchone():
+            db.execute("UPDATE invocations SET status='received' WHERE invocation_id=?", (iid,))
             return
         statuses = [r[0] for r in db.execute("SELECT status FROM executions WHERE invocation_id=?", (iid,))]
         if any(s in {"selected", "started"} for s in statuses):
@@ -693,7 +740,7 @@ class ReceiptStore:
     def prune(self, *, days: int = 30, max_invocations: int = 100000) -> None:
         before = datetime.fromtimestamp(time.time() - days * 86400, timezone.utc).isoformat().replace("+00:00", "Z")
         with self.connect() as db:
-            eligible = "status!='received' AND selection_open=0 AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.invocation_id=invocations.invocation_id AND e.status IN ('selected','started'))"
+            eligible = "status!='received' AND selection_open=0 AND NOT EXISTS (SELECT 1 FROM recovery_holds h WHERE h.invocation_id=invocations.invocation_id) AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.invocation_id=invocations.invocation_id AND e.status IN ('selected','started'))"
             db.execute(f"DELETE FROM invocations WHERE received_at<? AND {eligible}", (before,))
             db.execute(f"""DELETE FROM invocations WHERE invocation_id IN (
                 SELECT invocation_id FROM invocations WHERE {eligible}

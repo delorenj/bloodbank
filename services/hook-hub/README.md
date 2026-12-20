@@ -165,11 +165,16 @@ raw config, command, or environment keys cannot silently enter the feed.
 
 A successful claim keeps selection open until the entire selected set is committed;
 failed selection writes are retried by the reconciler while handlers continue fail-open.
+The retry counter saturates at 20, but retries continue while any dispatch or
+owned handler/outcome remains active, potentially without a time bound; after
+activity ends a further failed attempt can abandon selection for orphan failure.
 Already-recorded terminal outcomes are not replaced by a late selection. If the hub
 restarts before selection is recorded, recovery marks the invocation failed rather
-than inventing success or replaying uncertain behavioral effects. Claim failures
-still run unjournaled. A prolonged journal outage can prevent recording outcomes;
-retries are bounded and eventual orphan recovery reports incomplete work as failed.
+than inventing success or replaying uncertain behavioral effects. A durable hold
+protects each spooled publisher, including one without a child receipt, until its
+replay records a terminal outcome. Claim failures still run unjournaled. A prolonged
+journal outage can prevent recording outcomes; eventual orphan recovery reports
+incomplete work as failed.
 
 Pruning runs at startup and 300 seconds after each completed attempt. It removes
 settled receipts older than 30 days and retains at most the newest 100,000 eligible
