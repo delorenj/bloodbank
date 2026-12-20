@@ -1,5 +1,46 @@
 # BB-37 hook observation desk — capture-progress recovery
 
+## BB-94 source candidate — not activated
+
+A new source hash requires a separately authorized new window; existing configs,
+source/interpreter pins, samples and the paused observation remain unchanged.
+This source does not reconstruct old failures or certify BB-37.
+
+Unresolved identities are revisited by exact primary key, bounded at 12,000 per
+pass (and still subject to the existing 20,000 combined-row and SQLite deadline
+limits). Each observed pending entry retains hashed identity/session and safe
+original metadata. Only deltas are appended, while target execution revisions
+remain in the immutable sample chain. Missing or reused pending originals are
+retained in the checkpoint and permanently invalidate coverage; no terminal
+outcome is inferred. Exceeding the bound refuses before appending. Actual source
+pruning before a first successful sample cannot be prevented or reconstructed.
+
+Collector refusals emit fixed allowlisted codes on stderr and private bounded
+per-code counters in `.bb37-diagnostics/<sha256-of-absolute-runtime>/counts.json`
+next to the runtime. The directory is ignored; permissions are 0700/0600. Counters
+are atomic and fsynced, saturate at one billion, and preserve repeated reasons
+across runs and pin/ledger guards; unknown exception text is never emitted. A
+failed or stopped `run` latches `run_failed`, making coverage false even when a
+stale prior sample reached the end. Initialization creates the counters before
+use. A separately fsynced attempt marker remains if the process dies or fails to
+persist diagnostics; a missing, invalid or unsafe counter file or remaining marker
+makes reporting unknown, never healthy. Report validates private path permissions,
+file type and bounded allowlisted schema without rewriting the old samples or pins.
+`diagnostic_unavailable` appears on stderr when persistence fails. Disk failure or
+external removal/tampering can defeat any local durability guarantee.
+Nonfatal Waybill candidate errors also retain safe codes without classifying an
+unavailable native capture as a successful witness.
+
+Capacity test assumption: 24,000 invocations/day, five target executions each,
+144 synthetic ten-minute CLI passes and 1,200 accumulated pending, followed by a
+terminal transition and a pruned pending original. Run the deliberately expensive
+private fixture separately with `BB37_HEAVY_PEAK=1 /usr/bin/python3 -I -B
+.candybars/bb37-hook-observation/test_check.py
+DeskTest.test_cli_peak_five_handlers_ten_minute_cadence -q`. This is an assumption,
+not measured live traffic, proof of scheduler jitter, captures, source-retention
+horizon or deployment readiness. Existing file, ledger, time and query budgets
+remain unchanged; source tests do not establish daily acceptance.
+
 The capture-progress source at `209069df8c532fbc47df3ea7d81cdd83f72fe44b`
 passed independent SPEC and QUALITY review; landing and prospective activation
 remain parent-owned. No new runtime has been initialized or registered. The

@@ -1,4 +1,6 @@
 /runtime/
 /runtime-20261206/
 /runtime-20261213/
+/.bb37-diagnostics/
+/.bb37-attempt-*
 /__pycache__/
