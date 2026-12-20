@@ -222,7 +222,7 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(second["rows"], [])
         self.assertNotIn("pending", second)
         state = D.view(self.config, D.load_samples(self.runtime, self.config))
-        self.assertEqual(state["pending"], first["pending"])
+        self.assertEqual(state["pending"], first["pending_delta"]["upsert"])
         self.assertEqual(len(state["rows"]), 1)
         self.assertFalse(D.report(self.runtime, self.config, T0 + timedelta(hours=2))["ac6_ready"])
 
@@ -239,7 +239,8 @@ class DeskTest(unittest.TestCase):
         self.db.commit()
         transition = self.sample(26)
         self.assertEqual(transition["lo"], transition["hi"])
-        self.assertEqual(transition["pending"], [])
+        self.assertEqual(len(transition["pending_delta"]["removed"]), 1)
+        self.assertEqual(transition["pending_delta"]["upsert"], [])
         self.assertEqual([r["handler"] for r in transition["rows"]], ["claude-notify"])
         self.assertEqual(transition["rows"][0]["status"], "succeeded")
         self.assertIsNone(self.sample(27))
@@ -624,7 +625,7 @@ class DeskTest(unittest.TestCase):
                                    "--runtime", str(empty), "run", "--no-release"],
                                   stdout=D.subprocess.PIPE, stderr=D.subprocess.PIPE, timeout=5)
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(json.loads(result.stdout), {"ac6_ready": False, "error": "regular_file_required", "release": "none"})
+        self.assertEqual(json.loads(result.stdout), {"ac6_ready": False, "error": "os_error", "release": "none"})
         self.assertFalse((empty / "config.json").exists())
 
     def test_native_pilot_stamp_is_anchored_and_cannot_hide_other_hold(self):
@@ -679,7 +680,7 @@ class DeskTest(unittest.TestCase):
             with self.assertRaisesRegex(D.Refusal, "codex_origin_unknown"):
                 D.native_provenance(wb, self.config, state, T0 + timedelta(hours=24))
 
-    def cli_harness(self, capture_budget=None):
+    def cli_harness(self, capture_budget=None, pending_budget=None):
         global T0, PIN
         # Copy only desk+route+lease into a scratch repository. All executable
         # seams are private fakes; even a bad test cannot route px to production.
@@ -726,6 +727,8 @@ class DeskTest(unittest.TestCase):
         code = (desk / "check.py").read_text().replace("127.0.0.1:8685", f"127.0.0.1:{server.server_port}")
         if capture_budget is not None:
             code = code.replace("MAX_LEDGER_BYTES = 128 * 1024 * 1024", f"MAX_LEDGER_BYTES = {capture_budget}")
+        if pending_budget is not None:
+            code = code.replace("MAX_PENDING = 12000", f"MAX_PENDING = {pending_budget}")
         (desk / "check.py").write_text(code)
         spec = importlib.util.spec_from_file_location("private_cli", desk / "check.py")
         assert spec is not None and spec.loader is not None
@@ -899,12 +902,19 @@ class DeskTest(unittest.TestCase):
             changes.append({"comments": comments})
         for change in changes:
             with self.subTest(change=tuple(change)):
+                # Each guard is independent; discard only the private synthetic
+                # diagnostic latch from the preceding fixture case.
+                import shutil
+                shutil.rmtree(self.runtime.parent / ".bb37-diagnostics", ignore_errors=True)
+                D.diagnostic_initialize(self.runtime)
                 harness[3].write_text(json.dumps({**original, **change}))
                 result = self.cli(harness, "run")
                 value = json.loads(result.stdout)
                 self.assertTrue(value.get("error") or value.get("stopped"), value)
                 self.assertFalse((self.runtime / "released.json").exists())
                 self.assertFalse((harness[5] / "wip-driver.lock").exists())
+        shutil.rmtree(self.runtime.parent / ".bb37-diagnostics", ignore_errors=True)
+        D.diagnostic_initialize(self.runtime)
         harness[3].write_text(json.dumps(original))
         result = self.cli(harness, "run", "--no-release")
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -1159,6 +1169,363 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(sum(json.loads(line)[0] == "capture" for line in log.read_text().splitlines()), 2)
         self.assertTrue(all(p.read_bytes() == data for p, data in before.items()))
         self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+
+    def test_actual_entrypoint_repeated_guard_diagnostics_are_private_and_durable(self):
+        harness = self.cli_harness()
+        config = self.runtime / "config.json"
+        original = json.loads(config.read_bytes())
+        original["desk_code"] = "wrong-private-fixture"
+        config.write_text(json.dumps(original))
+        before = config.read_bytes()
+        for _ in range(3):
+            result = self.cli(harness, "report")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(json.loads(result.stderr)["collector_error"], "desk_version_changed")
+            self.assertEqual(json.loads(result.stdout)["error"], "desk_version_changed")
+        self.assertEqual(config.read_bytes(), before)
+        folder = self.runtime.parent / ".bb37-diagnostics" / D.digest(str(self.runtime))
+        counts = folder / "counts.json"
+        self.assertEqual(json.loads(counts.read_bytes()), {"desk_version_changed": 3, "run_failed": 0})
+        self.assertEqual(counts.stat().st_mode & 0o077, 0)
+        self.assertEqual(folder.stat().st_mode & 0o077, 0)
+        self.assertNotIn("wrong-private-fixture", counts.read_text())
+        self.assertEqual(D.error_code(D.Refusal("secret-private-value")), "unknown_refusal")
+        self.assertEqual(D.error_code(ValueError("secret-private-value")), "invalid_data")
+
+    def test_actual_entrypoint_stale_complete_view_blocked_after_run_failure(self):
+        harness = self.cli_harness()
+        self.cli_ready(harness)
+        self.assertTrue(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+        config = self.runtime / "config.json"
+        old = config.read_bytes()
+        wrong = json.loads(old)
+        wrong["desk_code"] = "wrong-private-fixture"
+        config.write_text(json.dumps(wrong))
+        failed = self.cli(harness, "run", "--no-release")
+        self.assertEqual(failed.returncode, 1)
+        self.assertEqual(json.loads(failed.stderr)["collector_error"], "desk_version_changed")
+        config.write_bytes(old)  # scratch-only restore for this counterfactual
+        value = json.loads(self.cli(harness, "report").stdout)
+        self.assertEqual(value["failed_runs"], 1)
+        self.assertFalse(value["gates"]["complete_interval_coverage"])
+        self.assertFalse(value["ac6_ready"])
+
+    def test_actual_entrypoint_pending_limit_refuses_without_overwriting_checkpoint(self):
+        harness = self.cli_harness(pending_budget=2)
+        harness[3].write_text(json.dumps(self.ticket()))
+        fake = Path(harness[2]["HOME"]) / ".local/bin/waybill"
+        fake.write_text("#!/usr/bin/python3\nprint('[]')\n")
+        fake.chmod(0o700)
+        for n in range(2):
+            self.add(f"pending-{n}", T0 + timedelta(minutes=1), handlers=(), invocation_status="received")
+        first = self.cli(harness, "run", "--no-release")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        before = {p: p.read_bytes() for p in (self.runtime / "samples").glob("*.json")}
+        self.add("pending-over-limit", T0 + timedelta(minutes=2), handlers=(), invocation_status="received")
+        for _ in range(2):
+            failed = self.cli(harness, "run", "--no-release")
+            self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+            self.assertEqual(json.loads(failed.stderr)["collector_error"], "pending_budget")
+        self.assertEqual(before, {p: p.read_bytes() for p in (self.runtime / "samples").glob("*.json")})
+        counts = self.runtime.parent / ".bb37-diagnostics" / D.digest(str(self.runtime)) / "counts.json"
+        self.assertEqual(json.loads(counts.read_bytes())["pending_budget"], 2)
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+
+    def test_actual_entrypoint_daily_peak_pending_delta_and_prune(self):
+        # 24,000 invocations/day, 1,000 per hour, 50/hour stuck pending. This is
+        # an explicit synthetic capacity assumption, not a measured live peak.
+        harness = self.cli_harness()
+        harness[3].write_text(json.dumps(self.ticket()))
+        fake = Path(harness[2]["HOME"]) / ".local/bin/waybill"
+        fake.write_text("#!/usr/bin/python3\nprint('[]')\n")
+        fake.chmod(0o700)
+        for hour in range(24):
+            received = D.iso(T0 + timedelta(hours=hour, minutes=1))
+            invs = [(f"peak-{hour}-{n}", "claude", "PostToolUse", "post_tool", "fixture-session",
+                     "generated", received, "received" if n < 50 else "succeeded") for n in range(1000)]
+            executions = [(v[0], "code-review-graph-update", "started" if n < 50 else "succeeded",
+                           "" if n < 50 else "handler_completed", None if n < 50 else received, 0)
+                          for n, v in enumerate(invs)]
+            self.db.executemany("INSERT INTO invocations VALUES(?,?,?,?,?,?,?,?)", invs)
+            self.db.executemany("INSERT INTO executions VALUES(?,?,?,?,?,?)", executions)
+            self.db.commit()
+            status = self.base / "status.json"
+            data = json.loads(status.read_bytes())
+            data["generated_at"] = D.iso(D.now())
+            status.write_text(json.dumps(data))
+            result = self.cli(harness, "run", "--no-release")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.cli(harness, "report")
+        self.assertEqual(report.returncode, 0, report.stderr)
+        value = json.loads(report.stdout)
+        self.assertFalse(value["gates"]["all_in_window_invocations_terminal"])
+        self.assertFalse(value["ac6_ready"])
+        samples = D.load_samples(self.runtime, self.config)
+        state = D.view(self.config, samples)
+        self.assertEqual(len(state["pending"]), 1200)
+        self.assertEqual(len(state["rows"]), 24000)
+        self.assertTrue(all(len(s.get("pending_delta", {}).get("upsert", [])) <= 50 for s in samples))
+        size = sum(p.stat().st_size for p in (self.runtime / "samples").glob("*.json"))
+        self.assertLess(size, D.MAX_LEDGER_BYTES)
+        before = {p: p.read_bytes() for p in (self.runtime / "samples").glob("*.json")}
+        self.db.execute("DELETE FROM invocations WHERE invocation_id='peak-0-0'")
+        self.db.commit()
+        result = self.cli(harness, "run", "--no-release")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        state = D.view(self.config, D.load_samples(self.runtime, self.config))
+        self.assertIn("pending_pruned_or_reused", state["invalid"])
+        self.assertEqual(len(state["pending"]), 1200)
+        self.assertTrue(all(p.read_bytes() == data for p, data in before.items()))
+        again = self.cli(harness, "run", "--no-release")
+        self.assertEqual(again.returncode, 1)
+        self.assertEqual(json.loads(again.stderr)["collector_error"], "window_invalid_new_window_required")
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+
+    def test_cli_reused_and_pruned_pending_identity_roundtrip(self):
+        harness = self.cli_harness()
+        harness[3].write_text(json.dumps(self.ticket()))
+        fake = Path(harness[2]["HOME"]) / ".local/bin/waybill"
+        fake.write_text("#!/usr/bin/python3\nprint('[]')\n")
+        fake.chmod(0o700)
+        for i in range(3):
+            self.add(f"original-{i}", T0 + timedelta(minutes=1), handlers=(), invocation_status="received")
+        self.assertEqual(self.cli(harness, "run", "--no-release").returncode, 0)
+        old = D.view(self.config, D.load_samples(self.runtime, self.config))["pending"]
+        ids = [self.db.execute("SELECT rowid FROM invocations WHERE invocation_id=?", (f"original-{i}",)).fetchone()[0] for i in range(3)]
+        for i, row in enumerate(ids):
+            self.db.execute("DELETE FROM invocations WHERE rowid=?", (row,))
+            if i < 2:
+                self.db.execute("INSERT INTO invocations(rowid,invocation_id,cli,native,role,session_id,identity_kind,received_at,status) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (row, f"replacement-{i}", "claude", "PostToolUse", "post_tool", "fixture", "generated", D.iso(T0 + timedelta(hours=1, minutes=1)), "received" if i == 0 else "succeeded"))
+        self.db.commit()
+        result = self.cli(harness, "run", "--no-release")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = D.view(self.config, D.load_samples(self.runtime, self.config))
+        self.assertTrue({(p["rowid"], p["invocation"]) for p in old} <= {(p["rowid"], p["invocation"]) for p in state["pending"]})
+        self.assertIn(D.identity("replacement-0"), {p["invocation"] for p in state["pending"]})
+        self.assertIn("pending_pruned_or_reused", state["invalid"])
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+
+    def test_cli_stopped_and_distinct_repeated_failure_counters(self):
+        harness = self.cli_harness()
+        self.cli_ready(harness)
+        ticket = json.loads(harness[3].read_text())
+        ticket["label_names"].append("lifecycle:human")
+        ticket["labels"].append("human-fixture")
+        harness[3].write_text(json.dumps(ticket))
+        r = self.cli(harness, "run", "--no-release")
+        self.assertEqual(json.loads(r.stdout)["stopped"], "human_hold")
+        cfg = self.runtime / "config.json"
+        original = cfg.read_bytes()
+        for key in ("desk_code", "python", "desk_code", "python"):
+            wrong = json.loads(original); wrong[key] = "private-value"
+            cfg.write_text(json.dumps(wrong))
+            self.assertEqual(self.cli(harness, "run", "--no-release").returncode, 1)
+        cfg.write_bytes(original)
+        counts = json.loads((D.diagnostic_folder(self.runtime) / "counts.json").read_text())
+        self.assertEqual((counts["missed_pass"], counts["human_hold"], counts["desk_version_changed"], counts["interpreter_version_changed"], counts["run_failed"]), (1, 1, 2, 2, 5))
+        report = json.loads(self.cli(harness, "report").stdout)
+        self.assertFalse(report["ac6_ready"])
+        self.assertFalse((self.runtime / "released.json").exists())
+
+    def test_cli_diagnostic_validation_is_fail_closed(self):
+        harness = self.cli_harness(); self.cli_ready(harness)
+        path = D.diagnostic_folder(self.runtime) / "counts.json"
+        baseline = path.read_bytes()
+        samples = {p: p.read_bytes() for p in (self.runtime / "samples").glob("*.json")}
+        cases = [b'{}', b'{"run_failed":-1}', b'{"run_failed":true}', b'{"run_failed":1000000001}',
+                 b'{"run_failed":0,"PRIVATE_UNKNOWN":0}', b'{', b' ' * 65537]
+        for payload in cases:
+            path.write_bytes(payload)
+            result = self.cli(harness, "report")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            value = json.loads(result.stdout)
+            self.assertFalse(value["diagnostics_ok"]); self.assertIsNone(value["failed_runs"])
+            self.assertFalse(value["ac6_ready"])
+            self.assertNotIn(b"PRIVATE_UNKNOWN", result.stdout + result.stderr)
+        path.write_bytes(baseline)
+        path.chmod(0o644)
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["diagnostics_ok"])
+        path.chmod(0o600)
+        path.unlink()
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["diagnostics_ok"])
+        path.symlink_to(self.runtime / "config.json")
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["diagnostics_ok"])
+        path.unlink(); path.write_bytes(baseline); path.chmod(0o600)
+        folder = path.parent
+        folder.chmod(0o755)
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["diagnostics_ok"])
+        folder.chmod(0o700)
+        self.assertTrue(json.loads(self.cli(harness, "report").stdout)["diagnostics_ok"])
+        self.assertEqual(samples, {p: p.read_bytes() for p in (self.runtime / "samples").glob("*.json")})
+        self.assertEqual(D.error_code(D.Refusal("invalid_data")), "invalid_data")
+
+    def test_cli_unavailable_diagnostics_preserve_unknown_after_recovery(self):
+        import fcntl
+        harness = self.cli_harness(); self.cli_ready(harness)
+        folder = D.diagnostic_folder(self.runtime)
+        cfg = self.runtime / "config.json"; original = cfg.read_bytes()
+        wrong = json.loads(original); wrong["desk_code"] = "private-value"; cfg.write_text(json.dumps(wrong))
+        lock = os.open(folder / "lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            failed = self.cli(harness, "run", "--no-release")
+            self.assertEqual(failed.returncode, 1)
+            self.assertIn(b'diagnostic_unavailable', failed.stderr)
+        finally:
+            os.close(lock)
+        cfg.write_bytes(original)
+        report = json.loads(self.cli(harness, "report").stdout)
+        self.assertFalse(report["diagnostics_ok"]); self.assertFalse(report["ac6_ready"])
+        self.assertTrue(D.attempt_path(self.runtime).exists())
+
+    def test_cli_missing_and_write_failed_diagnostics_latch_unknown(self):
+        harness = self.cli_harness(); self.cli_ready(harness)
+        folder = D.diagnostic_folder(self.runtime)
+        saved = folder.with_name("saved-fixture")
+        folder.rename(saved)
+        folder.write_text("private synthetic blocker")
+        failed = self.cli(harness, "run", "--no-release")
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn(b"diagnostic_unavailable", failed.stderr)
+        folder.unlink(); saved.rename(folder)
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["diagnostics_ok"])
+        D.attempt_path(self.runtime).unlink()  # independent synthetic failure case
+        check = harness[0]
+        source = check.read_text().replace('if __name__ == "__main__":',
+            'def fail_replace(*args):\n    raise OSError("SYNTHETIC_PRIVATE_WRITE")\nos.replace = fail_replace\n\nif __name__ == "__main__":')
+        check.write_text(source)
+        failed = self.cli(harness, "run", "--no-release")
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn(b"diagnostic_unavailable", failed.stderr)
+        self.assertNotIn(b"SYNTHETIC_PRIVATE_WRITE", failed.stderr + failed.stdout)
+        # Restore only the fake runner to its pinned bytes.
+        check.write_text(source.replace('def fail_replace(*args):\n    raise OSError("SYNTHETIC_PRIVATE_WRITE")\nos.replace = fail_replace\n\n', ''))
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+
+    def test_cli_serializes_duplicate_against_release(self):
+        import subprocess
+        import time
+        harness = self.cli_harness(); self.cli_ready(harness)
+        gate, proceed = self.base / "git-blocked", self.base / "proceed"
+        git = Path(harness[2]["HOME"]) / ".local/bin/git"
+        first, rest = git.read_text().split("\n", 1)
+        git.write_text(first + "\nimport time\nfrom pathlib import Path\n" +
+            f"gate=Path({str(gate)!r}); proceed=Path({str(proceed)!r})\n" +
+            "gate.write_text('blocked')\nfor _ in range(300):\n if proceed.exists(): break\n time.sleep(.05)\nelse: raise RuntimeError('fixture timeout')\n" + rest)
+        git.chmod(0o700)
+        proc = subprocess.Popen([sys.executable, "-I", "-B", str(harness[0]), "--runtime", str(self.runtime), "run"],
+                                cwd=harness[1], env=harness[2], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 15
+            while not gate.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertTrue(gate.exists(), "first collector did not reach pre-lease")
+            counts = D.diagnostic_folder(self.runtime) / "counts.json"
+            before = counts.read_bytes()
+            duplicate = self.cli(harness, "run", "--no-release")
+            self.assertEqual(duplicate.returncode, 1)
+            self.assertEqual(json.loads(duplicate.stdout)["error"], "collector_active")
+            self.assertEqual(counts.read_bytes(), before)
+            self.assertTrue(D.attempt_path(self.runtime).exists())
+            proceed.write_text("go")
+            stdout, stderr = proc.communicate(timeout=15)
+            self.assertEqual(proc.returncode, 0, stderr)
+            self.assertEqual(json.loads(stdout)["release"], "released_verified")
+            self.assertEqual(counts.read_bytes(), before)
+            self.assertFalse(D.attempt_path(self.runtime).exists())
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.communicate(timeout=5)
+
+    def test_cli_interrupted_owned_attempt_prevents_release(self):
+        harness = self.cli_harness(); self.cli_ready(harness)
+        check = harness[0]; original = check.read_text()
+        marker = "            ATTEMPT_ACTIVE = True\n            diagnostic_read(runtime)"
+        injected = original.replace(marker, "            ATTEMPT_ACTIVE = True\n            os._exit(73)\n            diagnostic_read(runtime)")
+        self.assertNotEqual(original, injected); check.write_text(injected)
+        self.assertEqual(self.cli(harness, "run").returncode, 73)
+        check.write_text(original)
+        self.assertTrue(D.attempt_path(self.runtime).exists())
+        result = self.cli(harness, "run")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+        self.assertFalse((self.runtime / "released.json").exists())
+
+    def test_cli_repeated_distinct_stops_durable_without_stdout(self):
+        harness = self.cli_harness(); self.cli_ready(harness)
+        original = json.loads(harness[3].read_text())
+        human = copy.deepcopy(original); human["label_names"].append("lifecycle:human"); human["labels"].append("human-fixture")
+        assigned = copy.deepcopy(original); assigned["assignees"] = ["private-fixture"]
+        protected = copy.deepcopy(original); protected["label_names"].append("lifecycle:review"); protected["labels"].append("review-fixture")
+        for ticket in (human, assigned, protected, human, assigned, protected):
+            harness[3].write_text(json.dumps(ticket))
+            result = self.cli(harness, "run", "--no-release")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b"private-fixture", result.stderr)
+        counts = json.loads((D.diagnostic_folder(self.runtime) / "counts.json").read_text())
+        self.assertEqual({key: counts[key] for key in ("human_hold", "assignment_changed", "protected_label", "missed_pass", "run_failed")},
+                         {"human_hold": 2, "assignment_changed": 2, "protected_label": 2, "missed_pass": 6, "run_failed": 6})
+        self.assertTrue(all(json.loads(line)[4] == "show" for line in harness[4].read_text().splitlines()))
+        self.assertFalse((self.runtime / "released.json").exists())
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+
+    def test_cli_unknown_exception_does_not_leak(self):
+        harness = self.cli_harness()
+        check = harness[0]
+        text = check.read_text().replace('config = config_at(runtime)\n            if args.action == "run":',
+            'raise RuntimeError("SYNTHETIC_PRIVATE_EXCEPTION")\n            config = config_at(runtime)\n            if args.action == "run":')
+        check.write_text(text)
+        result = self.cli(harness, "report")
+        self.assertEqual(json.loads(result.stdout)["error"], "unexpected_error")
+        self.assertNotIn(b"SYNTHETIC_PRIVATE_EXCEPTION", result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get("BB37_HEAVY_PEAK") == "1", "isolated heavy peak gate")
+    def test_cli_peak_five_handlers_ten_minute_cadence(self):
+        harness = self.cli_harness()
+        harness[3].write_text(json.dumps(self.ticket()))
+        fake = Path(harness[2]["HOME"]) / ".local/bin/waybill"
+        fake.write_text("#!/usr/bin/python3\nprint('[]')\n"); fake.chmod(0o700)
+        check = harness[0]
+        code = check.read_text().replace("return datetime.now(UTC)",
+            "return datetime.fromisoformat(os.environ['BB37_FIXTURE_NOW']).astimezone(UTC)")
+        check.write_text(code)
+        # This scratch-only source is pinned anew, never a live window.
+        config_path = self.runtime / "config.json"
+        cfg = json.loads(config_path.read_text()); cfg["desk_code"] = D.digest(check.read_bytes())
+        config_path.write_text(json.dumps(cfg)); self.config = cfg
+        for tick in range(144):
+            count = 167 if tick < 96 else 166  # 24,000 invocations/day
+            received = D.iso(T0 + timedelta(minutes=10*tick, seconds=1))
+            invs = [(f"cadence-{tick}-{n}", "claude", "PostToolUse", "post_tool", "fixture-session",
+                     "generated", received, "received" if n < (9 if tick < 48 else 8) else "succeeded") for n in range(count)]
+            executions = [(v[0], h, "started" if v[-1] == "received" else "succeeded",
+                           "" if v[-1] == "received" else "handler_completed", None if v[-1] == "received" else received, 0)
+                          for v in invs for h in D.HANDLERS]
+            self.db.executemany("INSERT INTO invocations VALUES(?,?,?,?,?,?,?,?)", invs)
+            self.db.executemany("INSERT INTO executions VALUES(?,?,?,?,?,?)", executions); self.db.commit()
+            at = T0 + timedelta(minutes=10*(tick+1), seconds=D.SETTLE_S)
+            statusfile = self.base / "status.json"
+            status = json.loads(statusfile.read_bytes()); status["generated_at"] = D.iso(at)
+            statusfile.write_text(json.dumps(status))
+            result = self.cli(harness, "run", "--no-release", BB37_FIXTURE_NOW=at.isoformat())
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        state = D.view(self.config, D.load_samples(self.runtime, self.config))
+        self.assertEqual(len(state["pending"]), 1200)
+        self.assertEqual(len(state["rows"]), 120000)
+        self.assertLess(sum(p.stat().st_size for p in (self.runtime / "samples").glob("*.json")), D.MAX_LEDGER_BYTES)
+        self.db.execute("UPDATE invocations SET status='succeeded' WHERE invocation_id='cadence-0-0'")
+        self.db.execute("UPDATE executions SET status='succeeded',reason='handler_completed',finished_at=? WHERE invocation_id='cadence-0-0'", (D.iso(T0 + timedelta(hours=24)),))
+        self.db.execute("DELETE FROM invocations WHERE invocation_id='cadence-0-1'"); self.db.commit()
+        at = T0 + timedelta(hours=24, minutes=3)
+        statusfile = self.base / "status.json"
+        status = json.loads(statusfile.read_bytes()); status["generated_at"] = D.iso(at)
+        statusfile.write_text(json.dumps(status))
+        r = self.cli(harness, "run", "--no-release", BB37_FIXTURE_NOW=at.isoformat())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        state = D.view(self.config, D.load_samples(self.runtime, self.config))
+        self.assertEqual(len(state["pending"]), 1199)
+        self.assertIn("pending_pruned_or_reused", state["invalid"])
 
     def test_human_hold_stops_before_sampling_capture_and_lease(self):
         ticket = self.ticket()

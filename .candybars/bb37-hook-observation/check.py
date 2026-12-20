@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -24,6 +25,10 @@ import uuid
 DESK = Path(__file__).resolve().parent
 ROOT = DESK.parent.parent
 RUNTIME = DESK / "runtime"
+DIAGNOSTIC_RUNTIME = None
+DIAGNOSTIC_ACTION = None
+ATTEMPT_ACTIVE = False
+ERROR_RECORDED = False
 BOARD = "10d06f8d-c110-4ce5-beaa-0914534b090a"
 WORKSPACE = "33god"
 HANDLERS = ("codegraph-prompt", "code-review-graph-status", "code-review-graph-update",
@@ -44,6 +49,7 @@ MAX_SPAN_S = 3600
 MAX_FILES = 1200
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_LEDGER_BYTES = 128 * 1024 * 1024
+MAX_PENDING = 12000
 UTC = timezone.utc
 INV_COLUMNS = "rowid,invocation_id,cli,native,role,session_id,identity_kind,received_at,status"
 RANGE_SQL = (f"SELECT {INV_COLUMNS} FROM invocations INDEXED BY invocation_recent "
@@ -51,7 +57,153 @@ RANGE_SQL = (f"SELECT {INV_COLUMNS} FROM invocations INDEXED BY invocation_recen
 
 
 class Refusal(Exception):
-    """Only fixed safe codes reach stdout; source text is never an error message."""
+    """Fixed reason codes only; external exception strings are never trusted."""
+
+
+SAFE_ERRORS = set("""assignment_changed attempt_budget attempt_config_mismatch candidate_budget combined_budget
+command_failed command_output_budget concurrent_ticket_change continuity_budget coverage_discontinuity
+ desk_version_changed duplicate_label_identity empty_journal evidence_hold_absent file_budget handler_config_missing
+handler_not_configured hold_binding_config_changed hold_comment_absent hold_comment_identity_changed
+hold_owner_or_marker_changed hub_not_ready human_hold interpreter_version_changed invalid_exit invalid_identity
+invalid_interval invalid_timestamp invalid_data diagnostic_unavailable missed_pass journal_identity_absent journal_missing label_ids_unavailable labels_unavailable
+ledger_budget managed_board_refused native_automation_or_sidechain native_candidate_mismatch native_claude_origin_unknown
+native_codex_origin_unknown native_origin_unknown native_prompt_clock native_prompt_not_transcript
+native_prompt_receipt_join_missing native_terminal_clock other_lifecycle_label overlap_budget pending_budget
+private_capture_budget project_route_mismatch protected_label provenance_budget provenance_changed px_refused
+range_budget range_not_indexed regular_file_required release_intent_config_changed release_readback_guard_changed
+release_readback_labels_changed release_reply_mismatch runtime_owner runtime_parent_symlink runtime_symlink
+sample_chain_mismatch sample_sequence_gap sample_source_mismatch settling source_pin_changed stale_hold_comment
+stale_status status_budget ticket_not_observable ticket_route_mismatch ticket_state_changed unknown_invocation_status
+unknown_receipt_status utc_required waybill_clock waybill_directory_must_be_private_0700 waybill_format
+waybill_graph_coverage_missing waybill_graph_not_success_or_legitimate_skip waybill_hook_join_missing
+waybill_hook_mismatch waybill_must_be_private_0600 waybill_not_capture waybill_not_fresh waybill_proof_changed
+waybill_provenance_unverified waybill_receipt_clock waybill_receipt_join_missing waybill_receipt_mismatch
+waybill_span_source waybill_version_absent waybill_window window_invalid_new_window_required window_not_24h
+witness_budget waybill_hookhub_unavailable waybill_transcript_unavailable
+collector_active ticket_terminal_or_archived already_released""".split())
+STOP_REASONS = {"human_hold", "ticket_state_changed", "protected_label", "assignment_changed",
+                "ticket_terminal_or_archived", "already_released"}
+
+
+def error_code(error):
+    if isinstance(error, Refusal):
+        code = str(error)
+        return code if code in SAFE_ERRORS else "unknown_refusal"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "subprocess_timeout"
+    if isinstance(error, sqlite3.Error):
+        return "sqlite_error"
+    if isinstance(error, OSError):
+        return "os_error"
+    if isinstance(error, (ValueError, KeyError, TypeError)):
+        return "invalid_data"
+    return "unexpected_error"
+
+
+def diagnostic_folder(runtime):
+    return runtime.parent / ".bb37-diagnostics" / digest(str(runtime))
+
+
+def diagnostic_read(runtime):
+    folder = diagnostic_folder(runtime)
+    for directory in (folder.parent, folder):
+        info = directory.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and
+                info.st_mode & 0o077 == 0 and not directory.is_symlink(), "invalid_data")
+    require(all(not p.is_symlink() for p in folder.parents), "invalid_data")
+    path = folder / "counts.json"
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+            info.st_mode & 0o077 == 0 and info.st_nlink == 1 and info.st_size <= 65536, "invalid_data")
+    try:
+        counts = read_json(path)
+    except (ValueError, OSError):
+        raise Refusal("invalid_data") from None
+    allowed = SAFE_ERRORS | {"unknown_refusal", "subprocess_timeout", "sqlite_error", "os_error",
+                             "unexpected_error", "run_failed"}
+    require(isinstance(counts, dict) and "run_failed" in counts and
+            all(k in allowed and type(v) is int and 0 <= v <= 1000000000
+                for k, v in counts.items()), "invalid_data")
+    return counts
+
+
+def diagnostic_initialize(runtime):
+    folder = diagnostic_folder(runtime)
+    private_dir(folder.parent)
+    private_dir(folder)
+    immutable(folder / "counts.json", {"run_failed": 0})
+
+
+def attempt_path(runtime):
+    return runtime.parent / (".bb37-attempt-" + digest(str(runtime)))
+
+
+def attempt_start(runtime):
+    # A marker outside the counter directory survives lock/write failures.
+    # It is created before any guard or source read and cleared only after
+    # a fully completed pass or a durably recorded stopped/failed pass.
+    path = attempt_path(runtime)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as out:
+        out.write(b"inflight\n")
+        out.flush()
+        os.fsync(out.fileno())
+    dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def attempt_finish(runtime):
+    path = attempt_path(runtime)
+    path.unlink()
+    dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def diagnostic(runtime, error, *, failed_run=False, missed_pass=False):
+    """Never invent a healthy store or expose arbitrary exception text."""
+    code = error_code(error)
+    print(json.dumps({"collector_error": code}), file=sys.stderr, flush=True)
+    try:
+        folder = diagnostic_folder(runtime)
+        diagnostic_read(runtime)
+        lock = os.open(folder / "lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            path = folder / "counts.json"
+            counts = diagnostic_read(runtime)
+            counts[code] = min(counts.get(code, 0) + 1, 1000000000)
+            if failed_run:
+                counts["run_failed"] = min(counts["run_failed"] + 1, 1000000000)
+            if missed_pass:
+                counts["missed_pass"] = min(counts.get("missed_pass", 0) + 1, 1000000000)
+            tmp = folder / ("." + uuid.uuid4().hex)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    out.write(canonical(counts) + b"\n")
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(tmp, path)
+                dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            finally:
+                if tmp.exists():
+                    tmp.unlink()
+        finally:
+            os.close(lock)
+        return code, True
+    except Exception:
+        print(json.dumps({"collector_error": "diagnostic_unavailable"}), file=sys.stderr, flush=True)
+        return code, False
 
 
 def require(condition, code):
@@ -132,8 +284,25 @@ def desk_lock(runtime):
     private_dir(runtime)
     fd = os.open(runtime / "desk.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refusal("collector_active") from None
+        try:
+            yield
+        except Exception as error:
+            # All diagnostics and attempt transitions share the readiness/release
+            # lock. A duplicate or a failure before lock ownership writes nothing.
+            global ERROR_RECORDED, ATTEMPT_ACTIVE
+            _, stored = diagnostic(runtime, error, failed_run=DIAGNOSTIC_ACTION == "run")
+            ERROR_RECORDED = True
+            if stored and ATTEMPT_ACTIVE:
+                try:
+                    attempt_finish(runtime)
+                    ATTEMPT_ACTIVE = False
+                except OSError:
+                    print(json.dumps({"collector_error": "diagnostic_unavailable"}), file=sys.stderr, flush=True)
+            raise
     finally:
         os.close(fd)
 
@@ -292,6 +461,7 @@ def initialize(runtime, db_path, hold_actor, *, source_pin=None, start=None):
                   "sqlite": sqlite3.sqlite_version, "settle_s": SETTLE_S,
                   "provenance_policy": "waybill-native-turn-exact-receipt-joins-v2"}
     immutable(runtime / "config.json", config)
+    diagnostic_initialize(runtime)
     return config
 
 
@@ -333,6 +503,16 @@ def view(config, samples):
         # Delta samples omit an unchanged pending set; old full samples still load.
         if "pending" in sample:
             value["pending"] = sample["pending"]
+        if "pending_delta" in sample:
+            items = {(p["rowid"], p["invocation"]): p for p in value["pending"]}
+            for key in sample["pending_delta"]["removed"]:
+                if isinstance(key, list):
+                    items.pop(tuple(key), None)
+                else:  # compatibility with the unactivated initial candidate
+                    items = {k: p for k, p in items.items() if k[0] != key}
+            for item in sample["pending_delta"]["upsert"]:
+                items[(item["rowid"], item["invocation"])] = item
+            value["pending"] = sorted(items.values(), key=lambda p: (p["rowid"], p["invocation"]))
         value["watermark"] = sample["hi"]
         value["invalid"].extend(sample["invalid"])
         for row in sample["rows"]:
@@ -380,6 +560,7 @@ def sample_once(runtime, config, *, at=None, source_pin=None):
     require(hi >= lo, "settling")
     path = Path(config["journal_path"])
     invalid, observed, pending = [], {}, []
+    require(len(state["pending"]) <= MAX_PENDING, "pending_budget")
     with source_db(path) as db:
         current_pin = source_pin or pin(db, path)
         require(current_pin == config["source"], "source_pin_changed")
@@ -407,6 +588,7 @@ def sample_once(runtime, config, *, at=None, source_pin=None):
             inv = db.execute(f"SELECT {INV_COLUMNS} FROM invocations WHERE rowid=?", (item["rowid"],)).fetchone()
             if inv is None or identity(inv["invocation_id"]) != item["invocation"]:
                 invalid.append("pending_pruned_or_reused")
+                pending.append(item)
             else:
                 observed[inv["rowid"]] = inv
         # Revisit a short settled overlap as well as every unresolved invocation,
@@ -424,7 +606,12 @@ def sample_once(runtime, config, *, at=None, source_pin=None):
             if received < stamp(config["start"]):
                 continue
             if received >= hi or inv["status"] not in TERMINAL:
-                pending.append({"rowid": inv["rowid"], "invocation": identity(inv["invocation_id"])})
+                pending.append({"rowid": inv["rowid"], "invocation": identity(inv["invocation_id"]),
+                                "session": identity(inv["session_id"]), "received_at": iso(received),
+                                "cli": inv["cli"] if inv["cli"] in {"claude", "codex"} else "other",
+                                "native": inv["native"] if inv["native"] in
+                                {"UserPromptSubmit", "SessionStart", "PostToolUse", "Notification", "PermissionRequest", "Stop"} else "other",
+                                "status": inv["status"], "fixture": fixture(inv)})
             executions = db.execute("SELECT handler_id,status,reason,finished_at,exit_code FROM executions "
                                     "WHERE invocation_id=?", (inv["invocation_id"],)).fetchall()
             for execution in executions:
@@ -440,8 +627,11 @@ def sample_once(runtime, config, *, at=None, source_pin=None):
         # Out-of-window future traffic need not be revisited after the whole window
         # is sampled. Pending in-window work is retained until its true terminal.
         if hi == stamp(config["end"]):
-            pending = [p for p in pending if stamp(observed[p["rowid"]]["received_at"]) < hi]
-    pending = sorted(pending, key=lambda p: p["rowid"])
+            pending = [p for p in pending if p["rowid"] not in observed or
+                       identity(observed[p["rowid"]]["invocation_id"]) != p["invocation"] or
+                       stamp(observed[p["rowid"]]["received_at"]) < hi]
+    pending = sorted(pending, key=lambda p: (p["rowid"], p["invocation"]))
+    require(len(pending) <= MAX_PENDING, "pending_budget")
     pending_changed = digest(pending) != digest(state["pending"])
     # Still performed the indexed range/overlap, continuity and pending revisits.
     # No append is needed merely to repeat the same settled observation.
@@ -455,7 +645,13 @@ def sample_once(runtime, config, *, at=None, source_pin=None):
               "invalid": sorted(set(invalid)), "range_index": "invocation_recent",
               "provenance": "receipt_metadata_only_not_assumed_natural"}
     if pending_changed:
-        sample["pending"] = pending
+        before = {(p["rowid"], p["invocation"]): p for p in state["pending"]}
+        after = {(p["rowid"], p["invocation"]): p for p in pending}
+        sample["pending_delta"] = {
+            "removed": [list(key) for key in sorted(before.keys() - after.keys())],
+            "upsert": [p for p in pending if (p["rowid"], p["invocation"]) not in before or
+                       digest(p) != digest(before[(p["rowid"], p["invocation"])])],
+        }
     immutable(runtime / "samples" / f"{len(samples)+1:06d}.json", sample)
     return sample
 
@@ -747,7 +943,8 @@ def capture_candidate(runtime, config, px=None):
             import_waybill(runtime, config, path)
             witness = True
         except (Refusal, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-            outcome = str(error) if isinstance(error, Refusal) else type(error).__name__
+            outcome, stored = diagnostic(runtime, error)
+            require(stored, "diagnostic_unavailable")
         outcomes.append({"candidate": signatures[key], "at": iso(now()), "result": outcome})
         provenance = attestations(runtime, config)
         needed = {h for h in HANDLERS if not any(natural(r, provenance) and r["status"] in TERMINAL
@@ -788,8 +985,14 @@ def report(runtime, config, at=None):
             witness = True
         except Refusal:
             continue
+    try:
+        diagnostics = diagnostic_read(runtime)
+        diagnostics_ok = (not os.path.lexists(attempt_path(runtime)) or ATTEMPT_ACTIVE)
+    except (OSError, Refusal, ValueError, TypeError):
+        diagnostics, diagnostics_ok = {}, False
     gates = {"exact_24h_elapsed": at >= stamp(config["end"]),
-             "complete_interval_coverage": state["watermark"] == config["end"] and not state["invalid"],
+             "complete_interval_coverage": state["watermark"] == config["end"] and not state["invalid"]
+                                           and diagnostics_ok and diagnostics.get("run_failed") == 0,
              "all_in_window_invocations_terminal": not state["pending"] and unresolved == 0,
              "zero_handler_binary_missing": missing == 0,
              "all_five_native_non_test_terminal": all(real[h] > 0 for h in HANDLERS),
@@ -797,7 +1000,8 @@ def report(runtime, config, at=None):
     return {"window": {"start": config["start"], "end": config["end"], "watermark": state["watermark"]},
             "config_sha256": digest(config), "gates": gates, "ac6_ready": all(gates.values()),
             "counts": {h: dict(c) for h, c in counts.items()}, "attested_native_terminal": dict(real),
-            "invalid": sorted(set(state["invalid"])), "missing_binary": missing,
+            "invalid": sorted(set(state["invalid"])), "diagnostics_ok": diagnostics_ok,
+            "failed_runs": diagnostics.get("run_failed") if diagnostics_ok else None, "missing_binary": missing,
             "provenance": "unjoined_receipts_remain_unknown_not_natural",
             "release": "not_attempted",
             "release_capability": "supported_px_single_label_delta_not_atomic"}
@@ -912,7 +1116,8 @@ def run(runtime, *, no_release=False):
         try:
             capture_status = capture_candidate(runtime, config)
         except (Refusal, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-            capture_status = str(error) if isinstance(error, Refusal) else type(error).__name__
+            capture_status, stored = diagnostic(runtime, error)
+            require(stored and capture_status != "diagnostic_unavailable", "diagnostic_unavailable")
         result = report(runtime, config)
     result["capture"] = capture_status
     if not no_release:
@@ -938,9 +1143,15 @@ def main():
     imp = sub.add_parser("import-waybill")
     imp.add_argument("path", type=Path)
     args = parser.parse_args()
+    global DIAGNOSTIC_RUNTIME, DIAGNOSTIC_ACTION, ATTEMPT_ACTIVE
     runtime = args.runtime.absolute()
+    DIAGNOSTIC_RUNTIME, DIAGNOSTIC_ACTION = runtime, args.action
     require(not runtime.is_symlink(), "runtime_symlink")
     with desk_lock(runtime):
+        if args.action == "run":
+            attempt_start(runtime)
+            ATTEMPT_ACTIVE = True
+            diagnostic_read(runtime)
         if args.action == "init":
             value = initialize(runtime, args.journal, args.hold_actor)
             result = {"initialized": True, "window": [value["start"], value["end"]],
@@ -960,6 +1171,14 @@ def main():
                 result = capture_candidate(runtime, config)
             else:
                 result = import_waybill(runtime, config, args.path)
+        if args.action == "run":
+            if result.get("stopped"):
+                reason = result["stopped"]
+                require(reason in STOP_REASONS, "invalid_data")
+                _, stored = diagnostic(runtime, Refusal(reason), failed_run=True, missed_pass=True)
+                require(stored, "diagnostic_unavailable")
+            attempt_finish(runtime)
+            ATTEMPT_ACTIVE = False
     print(json.dumps(result, sort_keys=True))
     result_file = os.environ.get("CANDYBAR_RESULT_FILE")
     if result_file:
@@ -972,7 +1191,9 @@ def main():
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (Refusal, OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.TimeoutExpired) as error:
-        code = str(error) if isinstance(error, Refusal) else type(error).__name__
+    except Exception as error:
+        code = error_code(error)
+        if not ERROR_RECORDED:
+            print(json.dumps({"collector_error": code}), file=sys.stderr, flush=True)
         print(json.dumps({"ac6_ready": False, "error": code, "release": "none"}))
         raise SystemExit(1)
