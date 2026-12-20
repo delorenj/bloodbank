@@ -28,6 +28,7 @@ RUNTIME = DESK / "runtime"
 DIAGNOSTIC_RUNTIME = None
 DIAGNOSTIC_ACTION = None
 ATTEMPT_ACTIVE = False
+ERROR_RECORDED = False
 BOARD = "10d06f8d-c110-4ce5-beaa-0914534b090a"
 WORKSPACE = "33god"
 HANDLERS = ("codegraph-prompt", "code-review-graph-status", "code-review-graph-update",
@@ -78,7 +79,10 @@ waybill_graph_coverage_missing waybill_graph_not_success_or_legitimate_skip wayb
 waybill_hook_mismatch waybill_must_be_private_0600 waybill_not_capture waybill_not_fresh waybill_proof_changed
 waybill_provenance_unverified waybill_receipt_clock waybill_receipt_join_missing waybill_receipt_mismatch
 waybill_span_source waybill_version_absent waybill_window window_invalid_new_window_required window_not_24h
-witness_budget waybill_hookhub_unavailable waybill_transcript_unavailable""".split())
+witness_budget waybill_hookhub_unavailable waybill_transcript_unavailable
+collector_active ticket_terminal_or_archived already_released""".split())
+STOP_REASONS = {"human_hold", "ticket_state_changed", "protected_label", "assignment_changed",
+                "ticket_terminal_or_archived", "already_released"}
 
 
 def error_code(error):
@@ -161,7 +165,7 @@ def attempt_finish(runtime):
         os.close(dfd)
 
 
-def diagnostic(runtime, error, *, failed_run=False):
+def diagnostic(runtime, error, *, failed_run=False, missed_pass=False):
     """Never invent a healthy store or expose arbitrary exception text."""
     code = error_code(error)
     print(json.dumps({"collector_error": code}), file=sys.stderr, flush=True)
@@ -176,6 +180,8 @@ def diagnostic(runtime, error, *, failed_run=False):
             counts[code] = min(counts.get(code, 0) + 1, 1000000000)
             if failed_run:
                 counts["run_failed"] = min(counts["run_failed"] + 1, 1000000000)
+            if missed_pass:
+                counts["missed_pass"] = min(counts.get("missed_pass", 0) + 1, 1000000000)
             tmp = folder / ("." + uuid.uuid4().hex)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             try:
@@ -278,8 +284,25 @@ def desk_lock(runtime):
     private_dir(runtime)
     fd = os.open(runtime / "desk.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refusal("collector_active") from None
+        try:
+            yield
+        except Exception as error:
+            # All diagnostics and attempt transitions share the readiness/release
+            # lock. A duplicate or a failure before lock ownership writes nothing.
+            global ERROR_RECORDED, ATTEMPT_ACTIVE
+            _, stored = diagnostic(runtime, error, failed_run=DIAGNOSTIC_ACTION == "run")
+            ERROR_RECORDED = True
+            if stored and ATTEMPT_ACTIVE:
+                try:
+                    attempt_finish(runtime)
+                    ATTEMPT_ACTIVE = False
+                except OSError:
+                    print(json.dumps({"collector_error": "diagnostic_unavailable"}), file=sys.stderr, flush=True)
+            raise
     finally:
         os.close(fd)
 
@@ -1124,11 +1147,10 @@ def main():
     runtime = args.runtime.absolute()
     DIAGNOSTIC_RUNTIME, DIAGNOSTIC_ACTION = runtime, args.action
     require(not runtime.is_symlink(), "runtime_symlink")
-    if args.action == "run":
-        attempt_start(runtime)
-        ATTEMPT_ACTIVE = True
     with desk_lock(runtime):
         if args.action == "run":
+            attempt_start(runtime)
+            ATTEMPT_ACTIVE = True
             diagnostic_read(runtime)
         if args.action == "init":
             value = initialize(runtime, args.journal, args.hold_actor)
@@ -1151,7 +1173,9 @@ def main():
                 result = import_waybill(runtime, config, args.path)
         if args.action == "run":
             if result.get("stopped"):
-                _, stored = diagnostic(runtime, Refusal("missed_pass"), failed_run=True)
+                reason = result["stopped"]
+                require(reason in STOP_REASONS, "invalid_data")
+                _, stored = diagnostic(runtime, Refusal(reason), failed_run=True, missed_pass=True)
                 require(stored, "diagnostic_unavailable")
             attempt_finish(runtime)
             ATTEMPT_ACTIVE = False
@@ -1168,15 +1192,8 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as error:
-        if DIAGNOSTIC_RUNTIME is not None:
-            code, stored = diagnostic(DIAGNOSTIC_RUNTIME, error, failed_run=DIAGNOSTIC_ACTION == "run")
-            if stored and ATTEMPT_ACTIVE:
-                try:
-                    attempt_finish(DIAGNOSTIC_RUNTIME)
-                except OSError:
-                    print(json.dumps({"collector_error": "diagnostic_unavailable"}), file=sys.stderr, flush=True)
-        else:
-            code = error_code(error)
+        code = error_code(error)
+        if not ERROR_RECORDED:
             print(json.dumps({"collector_error": code}), file=sys.stderr, flush=True)
         print(json.dumps({"ac6_ready": False, "error": code, "release": "none"}))
         raise SystemExit(1)

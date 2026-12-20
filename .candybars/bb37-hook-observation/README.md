@@ -21,8 +21,12 @@ next to the runtime. The directory is ignored; permissions are 0700/0600. Counte
 are atomic and fsynced, saturate at one billion, and preserve repeated reasons
 across runs and pin/ledger guards; unknown exception text is never emitted. A
 failed or stopped `run` latches `run_failed`, making coverage false even when a
-stale prior sample reached the end. Initialization creates the counters before
-use. A separately fsynced attempt marker remains if the process dies or fails to
+stale prior sample reached the end. Stopped passes retain the allowlisted stop
+reason as well as `missed_pass`. The desk lock serializes attempt and diagnostic
+transitions with readiness and release; an overlapping duplicate refuses with
+`collector_active` without altering the owner's diagnostics. Initialization
+creates the counters before use. A separately fsynced attempt marker remains if
+the process dies or fails to
 persist diagnostics; a missing, invalid or unsafe counter file or remaining marker
 makes reporting unknown, never healthy. Report validates private path permissions,
 file type and bounded allowlisted schema without rewriting the old samples or pins.

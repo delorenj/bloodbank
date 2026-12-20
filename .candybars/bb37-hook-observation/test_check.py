@@ -1323,7 +1323,7 @@ class DeskTest(unittest.TestCase):
             self.assertEqual(self.cli(harness, "run", "--no-release").returncode, 1)
         cfg.write_bytes(original)
         counts = json.loads((D.diagnostic_folder(self.runtime) / "counts.json").read_text())
-        self.assertEqual((counts["missed_pass"], counts["desk_version_changed"], counts["interpreter_version_changed"], counts["run_failed"]), (1, 2, 2, 5))
+        self.assertEqual((counts["missed_pass"], counts["human_hold"], counts["desk_version_changed"], counts["interpreter_version_changed"], counts["run_failed"]), (1, 1, 2, 2, 5))
         report = json.loads(self.cli(harness, "report").stdout)
         self.assertFalse(report["ac6_ready"])
         self.assertFalse((self.runtime / "released.json").exists())
@@ -1401,6 +1401,73 @@ class DeskTest(unittest.TestCase):
         self.assertNotIn(b"SYNTHETIC_PRIVATE_WRITE", failed.stderr + failed.stdout)
         # Restore only the fake runner to its pinned bytes.
         check.write_text(source.replace('def fail_replace(*args):\n    raise OSError("SYNTHETIC_PRIVATE_WRITE")\nos.replace = fail_replace\n\n', ''))
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+
+    def test_cli_serializes_duplicate_against_release(self):
+        import subprocess
+        import time
+        harness = self.cli_harness(); self.cli_ready(harness)
+        gate, proceed = self.base / "git-blocked", self.base / "proceed"
+        git = Path(harness[2]["HOME"]) / ".local/bin/git"
+        first, rest = git.read_text().split("\n", 1)
+        git.write_text(first + "\nimport time\nfrom pathlib import Path\n" +
+            f"gate=Path({str(gate)!r}); proceed=Path({str(proceed)!r})\n" +
+            "gate.write_text('blocked')\nfor _ in range(300):\n if proceed.exists(): break\n time.sleep(.05)\nelse: raise RuntimeError('fixture timeout')\n" + rest)
+        git.chmod(0o700)
+        proc = subprocess.Popen([sys.executable, "-I", "-B", str(harness[0]), "--runtime", str(self.runtime), "run"],
+                                cwd=harness[1], env=harness[2], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 15
+            while not gate.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertTrue(gate.exists(), "first collector did not reach pre-lease")
+            counts = D.diagnostic_folder(self.runtime) / "counts.json"
+            before = counts.read_bytes()
+            duplicate = self.cli(harness, "run", "--no-release")
+            self.assertEqual(duplicate.returncode, 1)
+            self.assertEqual(json.loads(duplicate.stdout)["error"], "collector_active")
+            self.assertEqual(counts.read_bytes(), before)
+            self.assertTrue(D.attempt_path(self.runtime).exists())
+            proceed.write_text("go")
+            stdout, stderr = proc.communicate(timeout=15)
+            self.assertEqual(proc.returncode, 0, stderr)
+            self.assertEqual(json.loads(stdout)["release"], "released_verified")
+            self.assertEqual(counts.read_bytes(), before)
+            self.assertFalse(D.attempt_path(self.runtime).exists())
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.communicate(timeout=5)
+
+    def test_cli_interrupted_owned_attempt_prevents_release(self):
+        harness = self.cli_harness(); self.cli_ready(harness)
+        check = harness[0]; original = check.read_text()
+        marker = "            ATTEMPT_ACTIVE = True\n            diagnostic_read(runtime)"
+        injected = original.replace(marker, "            ATTEMPT_ACTIVE = True\n            os._exit(73)\n            diagnostic_read(runtime)")
+        self.assertNotEqual(original, injected); check.write_text(injected)
+        self.assertEqual(self.cli(harness, "run").returncode, 73)
+        check.write_text(original)
+        self.assertTrue(D.attempt_path(self.runtime).exists())
+        result = self.cli(harness, "run")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
+        self.assertFalse((self.runtime / "released.json").exists())
+
+    def test_cli_repeated_distinct_stops_durable_without_stdout(self):
+        harness = self.cli_harness(); self.cli_ready(harness)
+        original = json.loads(harness[3].read_text())
+        human = copy.deepcopy(original); human["label_names"].append("lifecycle:human"); human["labels"].append("human-fixture")
+        assigned = copy.deepcopy(original); assigned["assignees"] = ["private-fixture"]
+        protected = copy.deepcopy(original); protected["label_names"].append("lifecycle:review"); protected["labels"].append("review-fixture")
+        for ticket in (human, assigned, protected, human, assigned, protected):
+            harness[3].write_text(json.dumps(ticket))
+            result = self.cli(harness, "run", "--no-release")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b"private-fixture", result.stderr)
+        counts = json.loads((D.diagnostic_folder(self.runtime) / "counts.json").read_text())
+        self.assertEqual({key: counts[key] for key in ("human_hold", "assignment_changed", "protected_label", "missed_pass", "run_failed")},
+                         {"human_hold": 2, "assignment_changed": 2, "protected_label": 2, "missed_pass": 6, "run_failed": 6})
+        self.assertTrue(all(json.loads(line)[4] == "show" for line in harness[4].read_text().splitlines()))
+        self.assertFalse((self.runtime / "released.json").exists())
         self.assertFalse(json.loads(self.cli(harness, "report").stdout)["ac6_ready"])
 
     def test_cli_unknown_exception_does_not_leak(self):
