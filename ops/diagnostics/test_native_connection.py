@@ -295,6 +295,28 @@ class DiagnosticTests(unittest.TestCase):
                         proc.kill()
                         proc.communicate(timeout=5)
 
+    def test_socket_error_deadline_precedence(self):
+        for stage in ("connect", "send", "recv"):
+            for instant, number, expected in ((1.0, errno.ECONNRESET, "connection_error"),
+                                              (1.0, errno.ECONNREFUSED, "tcp_refused"),
+                                              (3.0, errno.ECONNRESET, "timeout"),
+                                              (3.0, errno.ECONNREFUSED, "timeout")):
+                with self.subTest(stage=stage, instant=instant, errno=number):
+                    clock = [0.0]
+                    with mock.patch.object(diag.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(diag.socket, "socket") as factory:
+                        sock = factory.return_value.__enter__.return_value
+                        sock.recv.return_value = b"INFO {}\r\n"
+                        sock.send.side_effect = lambda data: len(data)
+                        def fail(*_args):
+                            clock[0] = instant
+                            raise OSError(number, "SECRET_SENTINEL")
+                        getattr(sock, stage).side_effect = fail
+                        output = io.StringIO()
+                        with contextlib.redirect_stdout(output):
+                            self.assertEqual(diag.main(["--port", "12345"]), 1)
+                        self.assertEqual(json.loads(output.getvalue())["result"], expected)
+                        self.assertNotIn("SECRET_SENTINEL", output.getvalue())
+
     def test_tcp_refusal_controlled_endpoint(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserved:
             reserved.bind(("127.0.0.1", 0))

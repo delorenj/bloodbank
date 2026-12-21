@@ -171,6 +171,8 @@ def check(port):
     except (TimeoutError, socket.timeout):
         return "timeout"
     except OSError as exc:
+        if time.monotonic() >= deadline:
+            return "timeout"
         return "tcp_refused" if exc.errno == errno.ECONNREFUSED else "connection_error"
 
 

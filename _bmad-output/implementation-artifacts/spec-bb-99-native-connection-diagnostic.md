@@ -76,6 +76,8 @@ Parent approved isolated implementation and corrected the handoff gate: agreemen
 
 - Independent QUALITY review of `1dc03250bda513bbf4b8c45739bca079bc4881bf` found a late PONG could pass after the absolute deadline when the process was stopped during `recv`. Recheck after socket operations, before consuming buffered frames, and before success; preserve connection-only bytes and privacy. Deterministic-clock and owned subprocess pause regressions cover the boundary. A suspended process cannot terminate until scheduled again. The preceding SPEC pass and QUALITY changes-requested apply only to that prior candidate; both reviews must be repeated on the repaired candidate.
 
+- Independent SPEC re-review of `fdbaaa737899878eec5b183d4136c1045560e7f0` demonstrated a peer reset after the deadline escaped the successful-return checks and was classified `connection_error`. Before mapping `OSError`, give an expired absolute deadline precedence; preserve earlier refusal/error classifications. Deterministic connect/send/recv exception regressions cover early and deadline-crossing cases. Fresh independent SPEC then QUALITY review is required for the revised candidate.
+
 ## Review Triage Log
 
 ## Verification
