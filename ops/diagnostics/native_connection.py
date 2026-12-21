@@ -63,6 +63,7 @@ def _send(sock, data, deadline):
     while data:
         sock.settimeout(_remaining(deadline))
         count = sock.send(data)
+        _remaining(deadline)
         if count <= 0:
             raise EndOfStream
         data = data[count:]
@@ -78,6 +79,7 @@ class Reader:
 
     def line(self):
         while True:
+            _remaining(self.deadline)
             end = self.buffer.find(b"\r\n")
             if end >= 0:
                 size = end + 2
@@ -90,6 +92,7 @@ class Reader:
                 raise ProtocolError
             self.sock.settimeout(_remaining(self.deadline))
             data = self.sock.recv(min(4096, MAX_BYTES - self.received))
+            _remaining(self.deadline)
             if not data:
                 raise EndOfStream
             self.received += len(data)
@@ -137,6 +140,7 @@ def check(port):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.settimeout(_remaining(deadline))
             sock.connect((HOST, port))
+            _remaining(deadline)
             reader = Reader(sock, deadline)
             first = reader.line()
             if _server_error(first):
@@ -146,6 +150,7 @@ def check(port):
             while True:
                 line = reader.line()
                 if line == PONG:
+                    _remaining(deadline)
                     return "connected_pong"
                 if line == PING:
                     _send(sock, PONG, deadline)

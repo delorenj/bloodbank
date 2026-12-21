@@ -6,6 +6,7 @@ import errno
 import io
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -205,6 +206,94 @@ class DiagnosticTests(unittest.TestCase):
             start = time.monotonic()
             self.assert_result(run_fixture(handler), "timeout")
             self.assertLess(time.monotonic() - start, 1.5)
+
+    def test_late_recv_and_buffered_frame_are_rejected(self):
+        clock = [0.0]
+        sock = mock.Mock()
+        def receive(_size):
+            clock[0] = 3.0
+            return diag.PONG
+        sock.recv.side_effect = receive
+        reader = diag.Reader(sock, 3.0)
+        with mock.patch.object(diag.time, "monotonic", side_effect=lambda: clock[0]):
+            with self.assertRaises(TimeoutError):
+                reader.line()
+            reader.buffer = diag.PONG
+            with self.assertRaises(TimeoutError):
+                reader.line()
+        self.assertEqual(sock.recv.call_count, 1)
+
+    def test_late_connect_and_send_are_rejected(self):
+        clock = [0.0]
+        with mock.patch.object(diag.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(diag.socket, "socket") as factory:
+            sock = factory.return_value.__enter__.return_value
+            sock.connect.side_effect = lambda _endpoint: clock.__setitem__(0, 3.0)
+            self.assertEqual(diag.check(12345), "timeout")
+            sock.send.assert_not_called()
+        clock[0] = 0.0
+        sock = mock.Mock()
+        def send_late(data):
+            clock[0] = 3.0
+            return len(data)
+        sock.send.side_effect = send_late
+        with mock.patch.object(diag.time, "monotonic", side_effect=lambda: clock[0]):
+            with self.assertRaises(TimeoutError):
+                diag._send(sock, b"PING\r\n", 3.0)
+
+    def test_deadline_before_success_after_frame_parse(self):
+        clock = [0.0]
+        with mock.patch.object(diag.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(diag.socket, "socket"), mock.patch.object(diag, "_send"), mock.patch.object(diag.Reader, "line") as line:
+            def next_frame():
+                if line.call_count == 1:
+                    return b"INFO {}\r\n"
+                clock[0] = 3.0
+                return diag.PONG
+            line.side_effect = next_frame
+            self.assertEqual(diag.check(12345), "timeout")
+
+    @unittest.skipUnless(hasattr(signal, "SIGSTOP") and hasattr(os, "WUNTRACED"), "requires POSIX process control")
+    def test_real_cli_timely_and_paused_late_pong(self):
+        for late in (False, True):
+            with self.subTest(late=late), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(1)
+                listener.settimeout(5)
+                port = listener.getsockname()[1]
+                self.assertNotEqual(port, 4222)
+                proc = subprocess.Popen([sys.executable, str(SCRIPT), "--port", str(port)],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                stopped = False
+                try:
+                    with listener.accept()[0] as peer:
+                        peer.settimeout(5)
+                        peer.sendall(b"INFO {}\r\n")
+                        outbound = b""
+                        while len(outbound) < len(EXPECTED):
+                            chunk = peer.recv(len(EXPECTED) - len(outbound))
+                            self.assertTrue(chunk)
+                            outbound += chunk
+                        self.assertEqual(outbound, EXPECTED)
+                        if late:
+                            os.kill(proc.pid, signal.SIGSTOP)
+                            stopped = True
+                            _, status = os.waitpid(proc.pid, os.WUNTRACED)
+                            self.assertTrue(os.WIFSTOPPED(status))
+                            time.sleep(3.3)
+                        peer.sendall(diag.PONG)
+                        if late:
+                            os.kill(proc.pid, signal.SIGCONT)
+                            stopped = False
+                        stdout, stderr = proc.communicate(timeout=5)
+                        self.assertEqual(proc.returncode, 1 if late else 0)
+                        self.assertEqual(json.loads(stdout)["result"], "timeout" if late else "connected_pong")
+                        self.assertEqual(stderr, "")
+                        self.assertEqual(peer.recv(4096), b"")
+                finally:
+                    if proc.poll() is None:
+                        if stopped:
+                            os.kill(proc.pid, signal.SIGCONT)
+                        proc.kill()
+                        proc.communicate(timeout=5)
 
     def test_tcp_refusal_controlled_endpoint(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserved:

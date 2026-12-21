@@ -74,6 +74,8 @@ Parent approved isolated implementation and corrected the handoff gate: agreemen
 
 ## Spec Change Log
 
+- Independent QUALITY review of `1dc03250bda513bbf4b8c45739bca079bc4881bf` found a late PONG could pass after the absolute deadline when the process was stopped during `recv`. Recheck after socket operations, before consuming buffered frames, and before success; preserve connection-only bytes and privacy. Deterministic-clock and owned subprocess pause regressions cover the boundary. A suspended process cannot terminate until scheduled again. The preceding SPEC pass and QUALITY changes-requested apply only to that prior candidate; both reviews must be repeated on the repaired candidate.
+
 ## Review Triage Log
 
 ## Verification
