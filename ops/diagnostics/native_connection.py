@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Bounded connection-only check for the native bb-emit NATS endpoint."""
+
+import argparse
+import errno
+import json
+import socket
+import sys
+import time
+
+HOST = "127.0.0.1"
+DEFAULT_PORT = 4222
+DEADLINE_SECONDS = 3.0
+MAX_FRAME = 8192
+MAX_BYTES = 65536
+MAX_FRAMES = 64
+CONNECT = b'CONNECT {"verbose":false,"pedantic":false,"headers":true,"name":"bb-emit","lang":"py-stdlib"}\r\n'
+PING = b"PING\r\n"
+PONG = b"PONG\r\n"
+
+
+class ProtocolError(Exception):
+    pass
+
+
+class UnsupportedTLS(Exception):
+    pass
+
+
+class EndOfStream(Exception):
+    pass
+
+
+class InvalidArguments(Exception):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise InvalidArguments
+
+
+def _port(value):
+    if not value.isascii() or not value.isdecimal():
+        raise argparse.ArgumentTypeError("invalid port")
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("invalid port") from None
+    if not 1 <= number <= 65535:
+        raise argparse.ArgumentTypeError("invalid port")
+    return number
+
+
+def _remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+def _send(sock, data, deadline):
+    while data:
+        sock.settimeout(_remaining(deadline))
+        count = sock.send(data)
+        if count <= 0:
+            raise EndOfStream
+        data = data[count:]
+
+
+class Reader:
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+        self.buffer = b""
+        self.received = 0
+        self.frames = 0
+
+    def line(self):
+        while True:
+            end = self.buffer.find(b"\r\n")
+            if end >= 0:
+                size = end + 2
+                if size > MAX_FRAME or self.frames >= MAX_FRAMES:
+                    raise ProtocolError
+                line, self.buffer = self.buffer[:size], self.buffer[size:]
+                self.frames += 1
+                return line
+            if len(self.buffer) >= MAX_FRAME or self.received >= MAX_BYTES:
+                raise ProtocolError
+            self.sock.settimeout(_remaining(self.deadline))
+            data = self.sock.recv(min(4096, MAX_BYTES - self.received))
+            if not data:
+                raise EndOfStream
+            self.received += len(data)
+            self.buffer += data
+
+
+def _reject_constant(_value):
+    raise ValueError
+
+
+def _object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError
+        result[key] = value
+    return result
+
+
+def _info(line):
+    if not line.startswith(b"INFO "):
+        raise ProtocolError
+    try:
+        info = json.loads(line[5:-2].decode("utf-8"), parse_constant=_reject_constant,
+                          object_pairs_hook=_object)
+    except (UnicodeError, ValueError, RecursionError):
+        raise ProtocolError from None
+    if not isinstance(info, dict):
+        raise ProtocolError
+    tls = info.get("tls_required", False)
+    if type(tls) is not bool:
+        raise ProtocolError
+    if tls:
+        raise UnsupportedTLS
+
+
+def _server_error(line):
+    return line.startswith(b"-ERR ") and len(line) > len(b"-ERR \r\n")
+
+
+def check(port):
+    """Return a fixed result enum; never expose server or exception content."""
+    deadline = time.monotonic() + DEADLINE_SECONDS
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(_remaining(deadline))
+            sock.connect((HOST, port))
+            reader = Reader(sock, deadline)
+            first = reader.line()
+            if _server_error(first):
+                return "server_error"
+            _info(first)
+            _send(sock, CONNECT + PING, deadline)
+            while True:
+                line = reader.line()
+                if line == PONG:
+                    return "connected_pong"
+                if line == PING:
+                    _send(sock, PONG, deadline)
+                elif line == b"+OK\r\n":
+                    continue
+                elif line.startswith(b"INFO "):
+                    _info(line)
+                elif _server_error(line):
+                    return "server_error"
+                else:
+                    raise ProtocolError
+    except UnsupportedTLS:
+        return "unsupported_tls"
+    except ProtocolError:
+        return "protocol_error"
+    except EndOfStream:
+        return "eof"
+    except (TimeoutError, socket.timeout):
+        return "timeout"
+    except OSError as exc:
+        return "tcp_refused" if exc.errno == errno.ECONNREFUSED else "connection_error"
+
+
+def main(argv=None):
+    parser = Parser(description="Connection-only native bb-emit endpoint diagnostic.", allow_abbrev=False)
+    parser.add_argument("--port", type=_port, default=None, help="loopback port (default: 4222)")
+    try:
+        args = parser.parse_args(argv)
+    except InvalidArguments:
+        result, endpoint = "invalid_arguments", None
+    else:
+        port = DEFAULT_PORT if args.port is None else args.port
+        endpoint = {"host": HOST, "port": port,
+                    "source": "native_default" if args.port is None else "port_override"}
+        result = check(port)
+    print(json.dumps({"schema": "bloodbank.native_connection.v1", "endpoint": endpoint,
+                      "result": result}, separators=(",", ":")))
+    return 0 if result == "connected_pong" else 2 if result == "invalid_arguments" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
