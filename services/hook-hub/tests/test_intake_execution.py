@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from contextlib import closing
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from intake_execution import Finding, IntakeExecution, Lookup
@@ -205,6 +206,39 @@ class IntakeTests(unittest.TestCase):
                 child.terminate()
                 child.join(3)
             out.close()
+
+    def test_thread_start_and_construction_fail_open_preserve_pending(self):
+        calls = []
+        def lost(op, generation):
+            calls.append((op, generation))
+            raise RuntimeError("lost response")
+        self.assertEqual(self.run_guard("one", lost).status, "unavailable")
+        with closing(sqlite3.connect(self.db)) as db:
+            before = db.execute("SELECT * FROM intake_attempts").fetchall()
+        self.assertEqual(before, [("one", 1, "pending", None)])
+        effect = mock.Mock()
+        lookup = mock.Mock(return_value=Lookup(Finding.RETRY_SAFE))
+        with mock.patch("threading.Thread.start", side_effect=RuntimeError("can't start new thread")):
+            self.assertEqual(self.run_guard("one", effect, lookup).status, "unavailable")
+            self.assertEqual(self.run_guard("new", effect, lookup).status, "unavailable")
+        with mock.patch("threading.Thread", side_effect=RuntimeError("construction failed")):
+            self.assertEqual(self.run_guard("one", effect, lookup).status, "unavailable")
+        with mock.patch("threading.Thread.start", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_guard("one", effect, lookup)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT * FROM intake_attempts").fetchall(), before)
+        effect.assert_not_called()
+        lookup.assert_not_called()
+        seen = []
+        def reconcile(op, generation):
+            seen.append((op, generation))
+            return Lookup(Finding.UNKNOWN)
+        reopened = IntakeExecution(self.db, self.locks)
+        self.assertEqual(reopened.run("one", until(), effect, reconcile).status, "pending")
+        self.assertEqual(seen, [("one", 1)])
+        effect.assert_not_called()
+        self.assertEqual(calls, [("one", 1)])
 
     def test_expired_deadline_and_persistence_failure_do_not_effect(self):
         self.assertEqual(self.guard.run("x", time.monotonic()-1, lambda *_: self.fail("effect"), unknown).status, "pending")

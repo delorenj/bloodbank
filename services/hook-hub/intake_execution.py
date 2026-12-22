@@ -82,7 +82,12 @@ class IntakeExecution:
                 result = Result("unavailable")
             results.put(result)
 
-        threading.Thread(target=work, daemon=True).start()
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except Exception:
+            # No worker was started on normal construction/start failure.
+            # Preserve existing pending records for reconciliation on retry.
+            return Result("unavailable")
         try:
             return results.get(timeout=max(0, deadline - time.monotonic()))
         except queue.Empty:
