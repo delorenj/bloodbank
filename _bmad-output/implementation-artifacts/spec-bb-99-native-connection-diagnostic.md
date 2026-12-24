@@ -5,7 +5,7 @@ created: '2026-12-20'
 status: 'in-review'
 baseline_commit: 'c27dc63daf572208df4dcc8cee007f0d76209351'
 route: 'dispatch'
-review_loop_iteration: 0
+review_loop_iteration: 1
 context: []
 ---
 
@@ -64,7 +64,7 @@ The [Candybar owner disposition](https://s3.delo.sh/projects/candybar/2026-12-20
 
 **Interface:** `python3 ops/diagnostics/native_connection.py [--port PORT]`; fixed IPv4 `127.0.0.1`, default port 4222, integer range 1–65535. No hostname, URL, TLS, auth, environment, input-file, stdin or timeout options. Port override exists for isolated fixtures, not an authorization to probe. JSON stdout only: `{"schema":"bloodbank.native_connection.v1","endpoint":{"host":"127.0.0.1","port":4222,"source":"native_default"},"result":"connected_pong"}`; use source `port_override` on override. Other result enums: `tcp_refused`, `server_error`, `eof`, `timeout`, `protocol_error`, `unsupported_tls`, `connection_error`, `invalid_arguments`. Invalid arguments emit endpoint null and fixed result; suppress argparse echoes and tracebacks. Do not print arbitrary socket errors.
 
-**Wire and bounds:** One TCP connection, no retries or DNS; monotonic 3-second total deadline covers connect, every receive and send including partial writes. If the first frame is a valid `-ERR` (space and nonempty text), return `server_error`; otherwise require a complete first `INFO <JSON object>\r\n`, reject `tls_required:true` and any non-boolean `tls_required`; never output INFO or server errors. Send exactly `CONNECT {"verbose":false,"pedantic":false,"headers":true,"name":"bb-emit","lang":"py-stdlib"}\r\nPING\r\n`. Until exact `PONG\r\n`, accept only exact `PING\r\n` (reply exact `PONG\r\n`), `+OK\r\n`, bounded valid `INFO <JSON object>\r\n` updates (reject `tls_required:true`), and `-ERR` followed by space and nonempty text. Anything else is protocol error. EOF at any stage is EOF; timeout is timeout; connection refused maps only actual ECONNREFUSED. Bound each CRLF-delimited frame to 8192 bytes including CRLF, total received to 65536 bytes, and total frames to 64; exceeding any limit fails closed. No partial or suffix matching; strict UTF-8 JSON object, no nonfinite constants. Cap outbound PONGs through frame limit. Always close socket.
+**Wire and bounds:** One TCP connection, no retries or DNS; monotonic 3-second total deadline covers connect, every receive and send including partial writes. Bytes buffered beyond initial INFO are rejected; unobserved kernel-queued bytes prevent proving PONG causality. If the first frame is a valid `-ERR` (space and nonempty UTF-8 text without bare CR/LF), return `server_error`; otherwise require a complete first `INFO <JSON object>\r\n`, reject `tls_required:true` and any non-boolean `tls_required`; never output INFO or server errors. Send exactly `CONNECT {"verbose":false,"pedantic":false,"headers":true,"name":"bb-emit","lang":"py-stdlib"}\r\nPING\r\n`. Until exact `PONG\r\n`, accept only exact `PING\r\n` (reply exact `PONG\r\n`), `+OK\r\n`, bounded valid `INFO <JSON object>\r\n` updates (reject `tls_required:true`), and a valid `-ERR`. Anything else is protocol error. Expired deadline takes precedence for terminal outcomes; otherwise EOF at any stage is EOF, timeout is timeout, and connection refused maps only actual ECONNREFUSED. Bound each CRLF-delimited frame to 8192 bytes including CRLF, total received to 65536 bytes, and total frames to 64; exceeding any limit fails closed. No partial or suffix matching; strict UTF-8 JSON object, no nonfinite constants or overflowing floats. Cap outbound PONGs through frame limit. Always close socket.
 
 **Accepted handoff:** Candybar's disposition accepts existing supported read-only surfaces and established observations, not a new collector. `GET /candybars/{id}/runner` proves registered workdir and allowlisted explicit overrides only; established executor `delorenj`, ordered PATH/native resolution and same-netns observations describe the observed executor and compared process, not a future child. Preserve each original UTC time, source and object/instance; missing time or instance means freshness UNKNOWN. Numeric UID/GID, PID/start identity, netns ID, child PATH/cwd and executable/emitter revision remain UNKNOWN without supported timestamped evidence; configured unit text or repository HEAD cannot establish them. Revalidate affected existing observations only in the separate already-authorized bounded broker-check pass if necessary; this ticket authorizes no production run. The diagnostic collects none of these facts; a child-specific representativeness claim needs actual evidence. Missing child identity does not block the separately authorized basic check. No `/proc/*/environ`, broad env dump, credential collection, or new collector. Grolf / 33god-pm owns the parent check and rollout.
 
@@ -79,6 +79,19 @@ Parent approved isolated implementation and corrected the handoff gate: agreemen
 - Independent SPEC re-review of `fdbaaa737899878eec5b183d4136c1045560e7f0` demonstrated a peer reset after the deadline escaped the successful-return checks and was classified `connection_error`. Before mapping `OSError`, give an expired absolute deadline precedence; preserve earlier refusal/error classifications. Deterministic connect/send/recv exception regressions cover early and deadline-crossing cases. Fresh independent SPEC then QUALITY review is required for the revised candidate.
 
 ## Review Triage Log
+
+Parent supplied the following verdicts for candidate `265e4d5609a7422a6c299802d95936958da7015d`; individual blind/edge/gap reviewer reports and their exact duplicate identities were not supplied, so no unprovided finding identities are invented. The SPEC receipt is retained outside this spec. Each listed finding routes to a narrow patch; duplicate edge reports, where applicable, carry the same verdict and disposition.
+
+| Finding | Verdict | Evidence and disposition |
+|---|---|---|
+| Prebuffered PONG; independent SPEC | medium | Real CLI accepted INFO+PONG queued before handshake. Reject data already buffered with INFO; actual CLI regression and timely control. Kernel-queued data does not prove PING causality. |
+| Malformed server-error frame | low | Bare CR/LF or invalid UTF-8 accepted as `server_error`; validate frame and keep output private. |
+| Help with invalid arguments | low | Argparse exited at help before validating the rest; parse all arguments before rendering help. |
+| Error/TLS/protocol parse exceeds deadline | medium | Terminal parse outcomes could escape the deadline; check terminal outcomes against the absolute deadline. |
+| Native CONNECT drift guard | medium | Literal presence anywhere did not establish the written expression; inspect the actual write and prove a changed-write negative control. |
+| Missing diagnostic gate wiring | medium | Focused suite absent from loop verify and CI; wire discovery into both and add the gate guard. CI/driver not run here. |
+| Fixture could allocate default port | low | OS ephemeral allocation had no central 4222 rejection; bounded allocator rejects it before any connect. |
+| Overflowing JSON number | low | `1e999` decodes to infinity despite finite JSON policy; reject nonfinite float conversion. |
 
 ## Verification
 

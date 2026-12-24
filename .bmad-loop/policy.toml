@@ -55,6 +55,8 @@ commands = [
   # the WHOLE ops/live tree in one discover (artifact-parity, live-gate, writer-inventory, caller-compat,
   # bb41 retirement, command-stream report; DW-19/47): a new test_*.py is collected with no policy edit. Same task: mise run test:live-ops
   "python3 -m unittest discover -s ops/live -p 'test_*.py'",
+  # Native connection-only diagnostic uses disposable loopback fixtures.
+  "python3 -m unittest discover -s ops/diagnostics -p 'test_native_connection.py'",
   # every artifact-path suite is reachable from a mise task, this list and ci.yml (DW-3/8/19/39/47)
   "python3 -m unittest discover -s ops -p 'test_gate_wiring.py'",
   "python3 ops/live/artifact-writer-inventory.py --strict >/dev/null",

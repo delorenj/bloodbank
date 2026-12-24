@@ -247,6 +247,9 @@ jobs:
       - name: ops/systemd suites
         run: python -m unittest discover -s ops/systemd -p 'test_*.py'
 
+      - name: Native connection diagnostic tests
+        run: python3 -m unittest discover -s ops/diagnostics -p 'test_native_connection.py'
+
       - name: Gate wiring guard
         run: python -m unittest discover -s ops -p 'test_gate_wiring.py'
 
