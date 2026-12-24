@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/ticket/start_decision.recorded.json",
+  "title": "Ticket start decision recorded", "type": "object",
+  "allOf": [{"$ref": "../../_common/cloudevent_base.v1.json"}],
+  "properties": {
+    "type": {"const": "bloodbank.ticket.start_decision.recorded"}, "domain": {"const": "ticket"}, "kind": {"const": "event"},
+    "subject": {"const": "bloodbank.evt.ticket.start_decision.recorded"}, "ordering_key": {"type": "string", "pattern": "^ticket:plane:"},
+    "schemaref": {"const": "bloodbank.ticket.start_decision.recorded.v1"}, "dataschema": {"const": "apicurio://holyfields/bloodbank.ticket.start_decision.recorded/versions/1"},
+    "data": {"allOf": [{"$ref": "../../_common/ticket-i19.v1.json#/$defs/authority"}], "properties": {"ticket": {"$ref": "../../_common/ticket-i19.v1.json#/$defs/ticket"}, "decision": {"$ref": "../../_common/ticket-i19.v1.json#/$defs/decision"}}, "required": ["ticket", "decision"]}
+  },
+  "required": ["subject", "actor", "causationid", "ordering_key", "schemaref", "dataschema", "data"]
+}

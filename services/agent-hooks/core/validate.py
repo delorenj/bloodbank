@@ -60,7 +60,7 @@ ALLOWED_DOMAINS = frozenset({
     # active
     "conversation", "agent", "llm", "cli", "system", "audio", "repo", "lifecycle",
     "finance", "billing", "attendance", "curator", "reporting", "project",
-    "workflow", "telephony", "messaging", "review", "crank", "genesis",
+    "workflow", "telephony", "messaging", "review", "crank", "genesis", "ticket",
     # candybar cron framework: minute tick + registered-unit lifecycle
     "cron",
     # watch: target-focused alerts over inbound messages of any provider
@@ -112,7 +112,7 @@ ALLOWED_ENTITIES = frozenset({
     # genesis reuses alert (alert.raised) and approval (approval.requested|granted|denied|expired)
     "duty", "alert",
     # crank: one crank bound to one live interactive agent session (crank v2, BB-42)
-    "binding",
+    "binding", "provenance", "lineage", "start_decision", "parent", "state",
     # messaging: one entity per chat platform (messaging.<platform>.received|notified)
     "email", "telegram", "slack", "teams", "whatsapp", "google_chat",
     # messaging: a person submitting a form on one of our web pages (messaging.webform.received)
@@ -141,6 +141,12 @@ ENTITY_DOMAINS = {entity: frozenset({"game"}) for entity in GAME_ENTITY_ACTIONS}
 ENTITY_DOMAINS["app_launch"] = frozenset({"project"})
 ENTITY_DOMAINS["feedback"] = frozenset({"review"})
 ENTITY_DOMAINS["device"] = frozenset({"project"})
+TICKET_ENTITY_ACTIONS = {
+    "provenance": "recorded", "lineage": "updated", "binding": "recorded",
+    "start_decision": "recorded", "parent": "observed", "state": "observed",
+}
+ENTITY_DOMAINS.update({entity: frozenset({"ticket"}) for entity in TICKET_ENTITY_ACTIONS if entity != "binding"})
+ENTITY_DOMAINS["binding"] = frozenset({"ticket", "crank"})
 APP_LAUNCH_TYPE = "bloodbank.project.app_launch.recorded"
 GAME_EVENT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://33god.dev/bloodbank/game")
 
@@ -295,6 +301,8 @@ def assert_type_shape(ce_type: str) -> tuple[str, str, str]:
     domains = ENTITY_DOMAINS.get(entity)
     if domains is not None and domain not in domains:
         raise ContractViolation(f"entity {entity!r} is paired only with {sorted(domains)} (§7)")
+    if domain == "ticket" and TICKET_ENTITY_ACTIONS.get(entity) != action:
+        raise ContractViolation(f"unregistered ticket entity/action pair {entity}.{action}")
     if domain == "game" and action not in GAME_ENTITY_ACTIONS.get(entity, ()):
         raise ContractViolation(f"unregistered game entity/action pair {entity}.{action} (§11.5)")
     if entity == "app_launch" and action != "recorded":
@@ -2868,6 +2876,70 @@ def _build_registry() -> Any:
     return Registry().with_resources(resources)
 
 
+def _validate_ticket_relationships(envelope: dict) -> None:
+    """Check relationships JSON Schema cannot express; not an authority lookup."""
+    if envelope["domain"] != "ticket":
+        return
+    data = envelope["data"]
+    entity = envelope["type"].split(".")[2]
+
+    def refuse(message: str) -> None:
+        raise EnvelopeInvalid(f"ticket contract: {message}")
+
+    authority = entity in {"provenance", "lineage", "binding", "start_decision"}
+    workspace = data.get("workspace_key")
+    if authority and envelope["correlationid"] != data["operation_id"]:
+        refuse("correlationid must equal operation_id")
+    ticket = data.get("ticket", {}).get("ticket_key") if authority else data.get("ticket_key")
+    if entity == "lineage":
+        bucket = "workspace:" + workspace
+    elif entity == "binding":
+        binding = data["binding"]
+        key = f"{binding['harness']}:{binding['native_session_id']}:{binding['session_incarnation']}"
+        if binding["binding_key"] != key:
+            refuse("binding_key does not match native identity")
+        if binding["to_turn"] is not None and binding["to_turn"] <= binding["from_turn"]:
+            refuse("binding interval must be nonempty and half-open")
+        if binding["predecessor_rev"] is not None and binding["predecessor_rev"] != binding["binding_rev"] - 1:
+            refuse("predecessor revision must precede binding revision")
+        if binding["binding_rev"] == 1 and binding["predecessor_rev"] is not None:
+            refuse("first binding revision has no predecessor")
+        if binding["binding_rev"] > 1 and binding["predecessor_rev"] is None:
+            refuse("later binding revision requires predecessor")
+        if binding["source"] == "inherited" and not binding["parent_binding_key"]:
+            refuse("inherited binding requires parent binding key")
+        ticket = binding["ticket_key"]
+        bucket = "binding:" + key
+    else:
+        bucket = "ticket:" + ticket
+    if envelope["ordering_key"] != bucket:
+        refuse("ordering_key does not match its aggregate")
+    if authority:
+        if ticket is not None and not ticket.startswith(workspace + ":"):
+            refuse("ticket and workspace differ")
+        vector = data.get("root_vector", [])
+        keys = [entry["root_key"] for entry in vector]
+        if keys != sorted(set(keys)):
+            refuse("root vector must be sorted and unique")
+        for entry in vector:
+            if not entry["root_key"].startswith(workspace + ":"):
+                refuse("root and workspace differ")
+            before, after = entry["before_rev"], entry["after_rev"]
+            if before is None and after != 1:
+                refuse("new root must start at revision 1")
+            if before is not None and after is not None and after != before + 1:
+                refuse("existing affected root must advance once")
+        for row in data.get("history", []):
+            if row["workspace_key"] != workspace or row["revision"] != data["revision"]:
+                refuse("history row does not belong to cut")
+            for field in ("ticket_key", "old_parent", "new_parent", "old_root", "new_root"):
+                if row[field] is not None and not row[field].startswith(workspace + ":"):
+                    refuse("history identity belongs to another workspace")
+            for field in ("old_root", "new_root"):
+                if row[field] is not None and row[field] not in keys:
+                    refuse("history root missing from cut vector")
+
+
 def validate_envelope(envelope: dict) -> None:
     """Stdlib contract assertions + optional JSON Schema validation.
 
@@ -2908,6 +2980,7 @@ def validate_envelope(envelope: dict) -> None:
             f"envelope failed JSON Schema validation against {schema_path.name} "
             f"at {loc}: {first.message}"
         )
+    _validate_ticket_relationships(envelope)
 
 
 def load_schema_for(ce_type: str) -> dict:
