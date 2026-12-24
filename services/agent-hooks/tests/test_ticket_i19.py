@@ -1,6 +1,10 @@
 """BB-97: schema compatibility only, not Krebs authority behavior."""
 import copy
+import json
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from core.validate import ContractViolation, EnvelopeInvalid, assert_type_shape, validate_envelope
 
@@ -84,8 +88,117 @@ class TicketContract(unittest.TestCase):
         e = event("binding"); validate_envelope(e)
         for patch in ({"source": "late_repair", "from_turn": 1, "to_turn": 2}, {"source": "inherited", "parent_binding_key": "claude:parent:uncertified"}):
             good = copy.deepcopy(e); good["data"]["binding"].update(patch); validate_envelope(good)
-        for patch in ({"to_turn": 5}, {"predecessor_rev": None}, {"binding_key": "claude:other:uncertified"}, {"native_session_id": "bad:session"}, {"session_incarnation": "fake"}, {"ticket_key": "BB-97"}, {"source": "inherited"}):
+        for patch in ({"to_turn": 5}, {"predecessor_rev": None}, {"binding_key": "claude:other:uncertified"}, {"native_session_id": ""}, {"session_incarnation": "fake"}, {"ticket_key": "BB-97"}, {"source": "inherited"}):
             bad = copy.deepcopy(e); bad["data"]["binding"].update(patch); self.invalid(bad)
+
+    def test_nested_required_fields(self):
+        paths = {
+            "provenance": [("evidence",), ("ticket",), ("root_vector", 0)],
+            "lineage": [("evidence",), ("root_vector", 0), ("history", 0)],
+            "binding": [("evidence",), ("binding",)],
+            "start_decision": [("evidence",), ("ticket",), ("decision",), ("decision", "provider_transition")],
+            "parent": [("parent",)],
+            "state": [("from_state",), ("to_state",)],
+        }
+        for entity, objects in paths.items():
+            original = event(entity)
+            for path in objects:
+                node = original["data"]
+                for component in path:
+                    node = node[component]
+                for field in node:
+                    bad = copy.deepcopy(original)
+                    target = bad["data"]
+                    for component in path:
+                        target = target[component]
+                    del target[field]
+                    with self.subTest(entity=entity, path=path, field=field):
+                        if path == ("history", 0) and field == "workspace_key":
+                            validate_envelope(bad)  # enclosing cut supplies workspace
+                        else:
+                            self.invalid(bad)
+
+    def assert_cli(self, envelope, valid):
+        repo = Path(__file__).resolve().parents[3]
+        result = subprocess.run(
+            [sys.executable, str(repo / "cli/bb.py"), "verify-envelope", "--schema"],
+            input=json.dumps(envelope), text=True, capture_output=True, cwd=repo,
+        )
+        self.assertEqual(result.returncode, 0 if valid else 1, result.stdout + result.stderr)
+        self.assertIn("PASS" if valid else "FAIL", result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_v17_late_repair_exact_interval_cli(self):
+        for start, end, valid in ((1, 2, True), (3, None, False), (1, None, False), (6, 8, False), (1, 3, False)):
+            e = event("binding")
+            e["data"]["binding"].update(source="late_repair", from_turn=start, to_turn=end)
+            with self.subTest(start=start, end=end):
+                self.assert_cli(e, valid)
+
+    def test_v18_binding_native_identity_cli(self):
+        e = event("binding")
+        e["data"]["binding"].update(native_session_id="urn:session:123", binding_key="claude:urn:session:123:12:start")
+        e["ordering_key"] = "binding:" + e["data"]["binding"]["binding_key"]
+        self.assert_cli(e, True)
+        e["data"]["binding"].update(source="inherited", parent_binding_key="hermes:tenant:parent:31:boot")
+        self.assert_cli(e, True)
+        e["data"]["binding"]["parent_binding_key"] = "codex:tenant:parent:uncertified"
+        self.assert_cli(e, True)
+        for parent in (None, "invalid", "fake:session:uncertified", "claude::uncertified", "claude:session:0:start", "claude:session:12:"):
+            e["data"]["binding"]["parent_binding_key"] = parent
+            with self.subTest(parent=parent):
+                self.assert_cli(e, False)
+        e["data"]["binding"].update(source="correction", parent_binding_key=None, binding_key="claude:other:12:start")
+        self.assert_cli(e, False)
+
+    def test_v26_history_cut_sequence_and_producer_actor_cli(self):
+        e = event("lineage")
+        row = e["data"]["history"][0]
+        row["actor"] = "operator:jarad"
+        del row["workspace_key"]  # Krebs mutate.mjs writeOutbox embeds cut workspace outside each row.
+        for seq, suffix in ((1, "44444444-4444-4444-8444-444444444444"), (2, "55555555-5555-4555-8555-555555555555")):
+            child = copy.deepcopy(row)
+            child.update(seq=seq, ticket_key=W + ":" + suffix, change="root_move")
+            e["data"]["history"].append(child)
+        self.assert_cli(e, True)
+        e["data"]["history"][0]["actor"] = {"agent_id": "jarad"}
+        self.assert_cli(e, True)
+        e["data"]["history"][1]["seq"] = 0
+        self.assert_cli(e, False)
+        e["data"]["history"][1]["seq"] = 1
+        e["data"]["history"][0]["actor"] = None
+        self.assert_cli(e, False)
+
+    def test_cross_family_extras_do_not_crash_cli(self):
+        for entity in ("provenance", "lineage", "binding", "start_decision"):
+            e = event(entity)
+            if entity not in {"provenance", "start_decision"}:
+                e["data"]["ticket"] = None
+            if entity not in {"provenance", "lineage"}:
+                e["data"]["root_vector"] = 42
+            if entity != "lineage":
+                e["data"]["history"] = None
+            with self.subTest(entity=entity):
+                self.assert_cli(e, True)
+                e["data"]["revision"] = "invalid"
+                self.assert_cli(e, False)
+
+    def test_qualified_identity_trailing_newline_cli(self):
+        e = event("parent")
+        e["data"]["ticket_key"] += "\n"
+        e["ordering_key"] += "\n"
+        self.assert_cli(e, False)
+        e = event("lineage")
+        e["data"]["workspace_key"] += "\n"
+        e["ordering_key"] += "\n"
+        self.assert_cli(e, False)
+        e = event("lineage")
+        e["data"]["root_vector"][0]["root_key"] += "\n"
+        self.assert_cli(e, False)
+        e = event("parent")
+        e["data"]["parent"] = {"present": True, "value": R + "\n"}
+        self.assert_cli(e, False)
+        self.assert_cli(event("parent"), True)
 
     def test_schema_metadata_and_actor(self):
         e = event("provenance")

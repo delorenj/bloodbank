@@ -46,7 +46,8 @@ Always preserve the r3 §4 field map, native activity actor identity, explicit p
 - [x] Add ticket domain and six exact entity/action pairs without invalidating crank binding.
 - [x] Define six schemas with required fields, metadata and qualified identities.
 - [x] Validate cross-field identity, ordering, root vectors and half-open binding intervals without claiming authority state.
-- [ ] Run focused positive/negative tests and `mise run smoketest:schemas`; parent independently reviews exact candidate.
+- [x] Run focused positive/negative tests and `mise run smoketest:schemas`.
+- [ ] Parent independently reviews exact repaired candidate.
 
 **Acceptance Criteria:** Given a valid r3 fact, schema validation passes; given missing/malformed fields or contradictory local relationships, it fails. Given a coherent root vector or explicit parent presence, the schema preserves it without inferring provider evidence or state.
 
@@ -70,3 +71,12 @@ Run the focused tests and schema smoke gate, reporting exact exits and limitatio
 - `env -u PYTHONPATH mise run smoketest:schemas`: exit 1 after passing schema validation (248 schemas, eight guard tests), ticket tests, naming and other gates through project contracts. Existing artifact-sidecar `RendererTests.test_interpreter_without_nats_fails_loudly` fails: it assumes `/usr/bin/python3` cannot import nats, but this host's interpreter imports nats from its user site. 475/476 artifact tests passed. No test was skipped or modified.
 - `env -u PYTHONPATH mise run smoketest:llm-contracts && env -u PYTHONPATH mise run smoketest:watch-contracts && env -u PYTHONPATH mise run smoketest:plane-binding && env -u PYTHONPATH mise run smoketest:agent-hooks-ssot`: exit 0; remaining stages after the failure were run explicitly.
 - Candidate is for independent spec/quality review, not a claim that the full required gate or runtime integration passed. Estimate payload remains unspecified in r3; no field invented. Maintain BB-44/PX-30/PX-36/CANDYS-76 and BB-33 prerequisites. Parent must release BB-101..107 only after landing and only from this prerequisite.
+
+### Review repair and isolated verification
+
+- Reproduced the review's bad late-repair and inherited-parent acceptance, text-actor rejection, duplicate sequence acceptance and colon-ID rejection at the real CLI. Restrict V17 to `[1,2)`, validate parent identity syntax, preserve colon-bearing native IDs, reject duplicate cut sequences and full-string-invalid qualified IDs, and scope optional cross-family checks to the owning entity.
+- Krebs `lineage/mutate.mjs` actually emits `history.actor` as principal text, and omits row workspace in its outbox payload because the cut carries it. Accept text and structured actor, and validate row workspace if present; this does not certify the source. V26 tests include a reparent and two descendant root moves.
+- Isolated test environment: scratch `bb97-test-venv`, Python 3.14.4, `jsonschema[format]`, `nats-py`, and `PyYAML`. Under `PYTHONNOUSERSITE=1`, `/usr/bin/python3` has no `nats`; `MISE_PYTHON_VERSION=system` and venv-first PATH make mise use venv Python (confirmed via `mise exec`). No global package was changed.
+- `env -u PYTHONPATH PYTHONNOUSERSITE=1 MISE_PYTHON_VERSION=system PATH="$VENV/bin:$PATH" mise run smoketest:ticket-i19-contracts`: exit 0 (11 tests), where `VENV=/home/delorenj/.hermes/profiles/bloodbank-pm/cache/scratch/bb97-test-venv`.
+- Same environment, `mise run smoketest:schemas`: first exit 1 at `plane-binding` because PyYAML was missing, after 476 artifact tests passed. Installed PyYAML in that venv and reran the full unmodified chain: exit 0, including 248 schemas, 12 focused tests, 237 consistency checks, 73 naming checks, 476 artifact tests, and 76 hook bindings.
+- Parent independent re-review and landing remain pending. Tests are wire fixtures, not proof of authority state, certification, native fencing or live delivery.

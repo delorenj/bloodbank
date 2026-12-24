@@ -2890,7 +2890,12 @@ def _validate_ticket_relationships(envelope: dict) -> None:
     workspace = data.get("workspace_key")
     if authority and envelope["correlationid"] != data["operation_id"]:
         refuse("correlationid must equal operation_id")
-    ticket = data.get("ticket", {}).get("ticket_key") if authority else data.get("ticket_key")
+    if entity in {"provenance", "start_decision"}:
+        ticket = data["ticket"]["ticket_key"]
+    elif entity in {"parent", "state"}:
+        ticket = data["ticket_key"]
+    else:
+        ticket = None
     if entity == "lineage":
         bucket = "workspace:" + workspace
     elif entity == "binding":
@@ -2906,8 +2911,20 @@ def _validate_ticket_relationships(envelope: dict) -> None:
             refuse("first binding revision has no predecessor")
         if binding["binding_rev"] > 1 and binding["predecessor_rev"] is None:
             refuse("later binding revision requires predecessor")
-        if binding["source"] == "inherited" and not binding["parent_binding_key"]:
+        if binding["source"] == "late_repair" and (binding["from_turn"], binding["to_turn"]) != (1, 2):
+            refuse("late repair must cover only turn 1")
+        parent = binding["parent_binding_key"]
+        if binding["source"] == "inherited" and parent is None:
             refuse("inherited binding requires parent binding key")
+        if parent is not None:
+            # The native ID may contain colons. Identify the harness at the front
+            # and an incarnation at the end; this is syntax, not certification.
+            match = re.fullmatch(
+                r"(?:claude|codex|hermes|opencode|pi):(?P<native>.+):(?:uncertified|[1-9][0-9]*:[^\s]+)",
+                parent, flags=re.DOTALL,
+            )
+            if match is None or not match.group("native").strip():
+                refuse("invalid parent native binding identity")
         ticket = binding["ticket_key"]
         bucket = "binding:" + key
     else:
@@ -2917,7 +2934,7 @@ def _validate_ticket_relationships(envelope: dict) -> None:
     if authority:
         if ticket is not None and not ticket.startswith(workspace + ":"):
             refuse("ticket and workspace differ")
-        vector = data.get("root_vector", [])
+        vector = data["root_vector"] if entity in {"lineage", "provenance"} else []
         keys = [entry["root_key"] for entry in vector]
         if keys != sorted(set(keys)):
             refuse("root vector must be sorted and unique")
@@ -2929,8 +2946,12 @@ def _validate_ticket_relationships(envelope: dict) -> None:
                 refuse("new root must start at revision 1")
             if before is not None and after is not None and after != before + 1:
                 refuse("existing affected root must advance once")
-        for row in data.get("history", []):
-            if row["workspace_key"] != workspace or row["revision"] != data["revision"]:
+        history = data["history"] if entity == "lineage" else []
+        sequences = [row["seq"] for row in history]
+        if len(sequences) != len(set(sequences)):
+            refuse("duplicate history sequence in cut")
+        for row in history:
+            if ("workspace_key" in row and row["workspace_key"] != workspace) or row["revision"] != data["revision"]:
                 refuse("history row does not belong to cut")
             for field in ("ticket_key", "old_parent", "new_parent", "old_root", "new_root"):
                 if row[field] is not None and not row[field].startswith(workspace + ":"):
