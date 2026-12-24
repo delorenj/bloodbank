@@ -2,7 +2,7 @@
 title: 'BB-99 native connection diagnostic'
 type: 'feature'
 created: '2026-12-20'
-status: 'in-progress'
+status: 'in-review'
 baseline_commit: 'c27dc63daf572208df4dcc8cee007f0d76209351'
 route: 'dispatch'
 review_loop_iteration: 0
