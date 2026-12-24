@@ -22,6 +22,14 @@ Independent SPEC and QUALITY re-reviews of `5aee8719cf3f7a01d102c6ff38e9af1fa073
 The offline head oracle now requires each disposition to supersede the immediately preceding disposition for its own report, or null for that report's first disposition. Individually schema-valid fixtures cover an unrelated supersession, a second first disposition, cross-occurrence supersession on reopening and an older superseded revision; all retain history and return unknown. Valid correction and reopen controls remain verified. No runtime producer or consumer was changed.
 
 - Isolated `test_ticket*.py` discovery with `PYTHONNOUSERSITE=1`: **24 tests passed** (13 BB-97 and 11 BB-112).
-- Independent review of this supersession repair remains pending; the full schema gate was not rerun for this test-and-evidence-only delta.
+- Independent SPEC and QUALITY reviewers both passed exact source candidate `56418b59f22143219e174b744ec8ea95ee742a1d`. Each ran all 24 focused tests and adversarial supersession probes, verified the earlier blockers remained fixed, and reported no remaining blocking findings. Neither reviewer claims live producer/projection proof. The parent's full schema gate passed `9675ccaebbd8e5d1f22929ef59be2d4815cad360`; the only subsequent behavioral delta is the reviewed offline supersession fixture. The final integrated full gate is run before publication.
+
+## Acceptance mapping
+
+1. The allocation and canonical schema pin the exact type, subject, revision, CloudEvents base, qualified completion carrier, root evidence and immutable rubric. Unrelated reporting and effort-annotation schemas are unchanged.
+2. Actual validator probes cover distinct graded/missing/abstained states, strict integer grades, null-grade gaps, exact original 24-hour deadlines and local identity relationships; offline vectors preserve completion/reopen history and unknown eligibility/order.
+3. The committed allocation pins stable identity and retained-byte equality, append-only revisions, current selection and uncertain publication; offline vectors exercise stale/equal/conflicting revisions, gaps/forks/epochs, same-event retry and separate broker/projection receipts.
+4. The additive registration/schema/checks follow landed BB-97. The allocation records Grolf and CANDYS-97 mappings and clause-specific compatibility limits, including newest missing/abstained operator-only value and exact-byte conflict semantics. Their runtime implementation gaps are not reverse dependencies.
+5. Focused tests and independent reviews pass; the final integrated full schema gate and fetched origin/main ancestry are publication prerequisites. Source delivery does not establish production or live projection.
 
 The earlier nonisolated full-gate attempt failed on the host's user-site NATS import; the successful isolated run supersedes that environment failure. Landing remains outstanding. Producer 33GOD-209, PX-59 and CANDYS-97 implementation obligations and all named holds remain unchanged.
