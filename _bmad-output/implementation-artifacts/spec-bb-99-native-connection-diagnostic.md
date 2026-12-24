@@ -35,9 +35,9 @@ context: []
 
 </frozen-after-approval>
 
-## Outstanding Acceptance Gap
+## Owner Agreement and Remaining Acceptance
 
-Candybar owner agreement on the proposed handoff remains unverified and is required for scheduled-context acceptance and completion. The parent owns coordination; isolated implementation may proceed without it. Record the exact agreement or counterproposal before completion; do not infer agreement.
+The [Candybar owner disposition](https://s3.delo.sh/projects/candybar/2026-12-20/bb99-candybar-owner-response/disposition.md) accepts the narrow handoff for `dd2e008e9cb4e2a437c81534a7d65cbcfbdb3432` and the then-proposed documentation. It does not accept the whole ticket, establish a live result, or authorize a production run. Independent SPEC then QUALITY review of the final candidate remains pending. Scheduled-child representativeness remains unproven until supported by actual evidence; missing child identity does not block a separate authorized basic check.
 
 ## Code Map
 
@@ -51,7 +51,7 @@ Candybar owner agreement on the proposed handoff remains unverified and is requi
 **Execution:**
 - [x] `ops/diagnostics/native_connection.py` — standalone, non-publishing protocol check and stable allowlisted JSON output.
 - [x] `ops/diagnostics/test_native_connection.py` — stdlib disposable-fixture protocol/privacy tests and source-policy drift guard.
-- [x] `docs/native-connection-diagnostic.md` — command, limits, interpretation, and proposed Candybar handoff.
+- [x] `docs/native-connection-diagnostic.md` — command, limits, interpretation, and accepted Candybar handoff.
 - [ ] `_bmad-output/implementation-artifacts/spec-bb-99-native-connection-diagnostic.md` — exact-candidate independent review evidence is pending parent-supplied SPEC then QUALITY reviews.
 
 **Acceptance Criteria:**
@@ -66,11 +66,11 @@ Candybar owner agreement on the proposed handoff remains unverified and is requi
 
 **Wire and bounds:** One TCP connection, no retries or DNS; monotonic 3-second total deadline covers connect, every receive and send including partial writes. If the first frame is a valid `-ERR` (space and nonempty text), return `server_error`; otherwise require a complete first `INFO <JSON object>\r\n`, reject `tls_required:true` and any non-boolean `tls_required`; never output INFO or server errors. Send exactly `CONNECT {"verbose":false,"pedantic":false,"headers":true,"name":"bb-emit","lang":"py-stdlib"}\r\nPING\r\n`. Until exact `PONG\r\n`, accept only exact `PING\r\n` (reply exact `PONG\r\n`), `+OK\r\n`, bounded valid `INFO <JSON object>\r\n` updates (reject `tls_required:true`), and `-ERR` followed by space and nonempty text. Anything else is protocol error. EOF at any stage is EOF; timeout is timeout; connection refused maps only actual ECONNREFUSED. Bound each CRLF-delimited frame to 8192 bytes including CRLF, total received to 65536 bytes, and total frames to 64; exceeding any limit fails closed. No partial or suffix matching; strict UTF-8 JSON object, no nonfinite constants. Cap outbound PONGs through frame limit. Always close socket.
 
-**Handoff proposal, not agreement:** Candybar provides an explicit allowlisted projection for the actual scheduled child context: observation timestamp and provenance, effective PATH as ordered entries, bare `bb` resolved executable and realpath, runner cwd, UID/GID and process identity, network namespace identifier, and executable/emitter revision or unknown. Each value has `known` or `unknown` state and source; absent/inaccessible means unknown, never inferred from unit text. The owner defines safe collection, confidentiality and freshness; no `/proc/*/environ` or broad env dump/redact. Bloodbank reports only its own diagnostic endpoint/result, does not collect or echo the projection, and requires independent comparison of child identity/cwd/netns and executable resolution before calling a result representative. Diagnostic process context is not automatically the scheduled child context.
+**Accepted handoff:** Candybar's disposition accepts existing supported read-only surfaces and established observations, not a new collector. `GET /candybars/{id}/runner` proves registered workdir and allowlisted explicit overrides only; established executor `delorenj`, ordered PATH/native resolution and same-netns observations describe the observed executor and compared process, not a future child. Preserve each original UTC time, source and object/instance; missing time or instance means freshness UNKNOWN. Numeric UID/GID, PID/start identity, netns ID, child PATH/cwd and executable/emitter revision remain UNKNOWN without supported timestamped evidence; configured unit text or repository HEAD cannot establish them. Revalidate affected existing observations only in the separate already-authorized bounded broker-check pass if necessary; this ticket authorizes no production run. The diagnostic collects none of these facts; a child-specific representativeness claim needs actual evidence. Missing child identity does not block the separately authorized basic check. No `/proc/*/environ`, broad env dump, credential collection, or new collector. Grolf / 33god-pm owns the parent check and rollout.
 
 ## Implementation Notes
 
-Parent approved isolated implementation and corrected the handoff gate: agreement remains required for completion and scheduled-context acceptance, not local coding. Implementation uses the exact CONNECT literal; duplicate INFO keys fail closed. No owner agreement is asserted. Independent reviews remain pending.
+Parent approved isolated implementation and corrected the handoff gate: agreement is required for completion and scheduled-context acceptance, not local coding. The owner has now accepted the bounded handoff as described above. Implementation uses the exact CONNECT literal; duplicate INFO keys fail closed. Independent reviews of the revised candidate remain pending.
 
 ## Spec Change Log
 
@@ -85,4 +85,4 @@ Parent approved isolated implementation and corrected the handoff gate: agreemen
 - `python3 -m unittest discover -s ops/diagnostics -p 'test_native_connection.py' -v` — isolated fixtures only; assert exact outbound bytes, fragmentation at every boundary, refusals, EOF mid-frame, timeouts despite drip feed, frame/count/byte limits, malformed UTF-8/JSON, TLS and server errors, unknown frames, bounded PING responses and cleanup.
 - Fixtures bind `127.0.0.1` ephemeral ports; refusal reserves then closes an ephemeral socket, never port 4222. Include exact output/exit schemas and sentinel secrets in fake INFO, ERR, invalid argv, environment and exceptions: none may appear. Mock timeout/refusal races where needed.
 - Read native parser defaults and acknowledged CONNECT literal via AST/static source inspection without importing or executing emitter; fail drift guard if they change. Confirm explicit non-default port provenance and no environment-based endpoint selection.
-- Run no other diagnostic or smoke command. Record actual controlled-test output and full candidate identity; no live success or owner agreement may be inferred.
+- Run no other diagnostic or smoke command. Record actual controlled-test output and full candidate identity; no live success or additional owner acceptance may be inferred.
