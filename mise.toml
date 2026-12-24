@@ -340,8 +340,8 @@ description = "Verify SSOT propagation: sync --check is green + every agent bind
 run = "bash ops/smoketest/smoketest-agent-hooks-ssot.sh"
 
 [tasks."smoketest:ticket-i19-contracts"]
-description = "Validate the six I-19 ticket event contracts offline"
-run = "PYTHONPATH=services/agent-hooks python3 -m unittest discover -s services/agent-hooks/tests -p test_ticket_i19.py -v"
+description = "Validate I-19 ticket event contracts offline"
+run = "PYTHONPATH=services/agent-hooks python3 -m unittest discover -s services/agent-hooks/tests -p 'test_ticket*.py' -v"
 
 [tasks."smoketest:schemas"]
 description = "Schema tree validation + drift detector + contract verifier + agent-hooks SSOT (no Docker)"
