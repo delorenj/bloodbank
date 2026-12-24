@@ -329,6 +329,7 @@ Segment 3 of `type` MUST be one of:
 | `cli`          | Terminal/process-backed agent runtimes (stdin/stdout/stderr/exit). | active   |
 | `system`       | Bloodbank platform health (heartbeats, dapr, nats, replay) and host-observed process facts: a process or container exited (`process.exited`); a terminal multiplexer's server failed (`multiplexer.failed`), a resume of its agent panes was commanded (`multiplexer.resume`) and carried out (`multiplexer.resumed`). | active   |
 | `audio`        | Audio capture lifecycle — inbox ingestion, transcription jobs, intake extracted from transcripts. | active   |
+| `ticket`       | Authority lineage, binding and start facts and native ticket observations (r3 §4); registration does not activate producers. | registered |
 | `repo`         | Repo-scoped PM facts such as decisions, intake triage, and tasks.  | active   |
 | `lifecycle`    | Finite development mission: status, roadmap, checkpoints, gates, blockers. | active   |
 | `finance`      | Household finance facts from the tiller sync — accounts, transactions, recurring/zombie subscriptions, cashflow projection. | active   |
@@ -434,7 +435,12 @@ Segment 4 of `type` MUST be one of:
 | `deployment`       | `project`                | One install of a project's built artifact on a target (phone, host service, site); version, commit, checksum and target live in data. |
 | `artifact`         | `project`                | One durable user-facing deliverable of a project (diagram, chart, document, idea, BMAD artifact) captured into content-addressed storage before publication; digest, media type, revision and provenance live in data, never paths or bytes. `created` was the sidecar's capture of an agent-written deliverable (no longer emitted since story 5.2: the sidecar sends an `artifact.create` command instead, 11.4.1); `published` is the artifacts skill pushing a page, file, folder, video or gallery to a host (MinIO projects/share, R2 video): entry URL, per-file digest manifest and publisher identity live in data. `delete` is the command that removes one artifact location on any of the four hosts and `deleted` the fact that it happened (11.4.2): host, name, the one locator the host needs and an object count live in data, never a URL, token or path. |
 | `duty`             | `crank`                  | One Wingman duty session: from going on duty to going off. `data.duty_id` is the session and the envelope `correlationid`. |
-| `binding`          | `crank`                  | One crank bound to one live interactive agent session (cli + native session id + pid/start time; the pane is location only), with its own Candybar. Born on `binding.created`, gone on `binding.ended`, whose `data.reason` says how (`orphan_reaped` = terminated non-explicitly). |
+| `provenance`       | `ticket`                 | `recorded`: committed origin, root or parent assertion. |
+| `lineage`          | `ticket`                 | `updated`: committed coherent workspace cut. |
+| `start_decision`   | `ticket`                 | `recorded`: authority decision, distinct from provider outcome. |
+| `parent`           | `ticket`                 | `observed`: native parent assertion from activity evidence. |
+| `state`            | `ticket`                 | `observed`: native state transition from activity evidence. |
+| `binding`          | `crank`, `ticket`        | `crank`: live session crank binding; `ticket.binding.recorded`: append-only session-to-ticket assertion. |
 | `alert`            | `crank`, `genesis`       | `crank`: one line Wingman said to the operator about crank tabs (a tab waiting, finished, broken, waiting too long, or the focused tab's progress); the signals behind it live in data. `genesis`: one thing that needs the operator (a desk asked for help, a gateway failure, a private-content guard firing); `data.reason` and `data.severity` say which. |
 | `call`             | `telephony`              | One phone call on an operator line, from setup to hangup; recordings and voicemails are `call.recorded`. |
 | `tick`             | `cron`                   | One UTC minute boundary fired by the Candybar heartbeat publisher; `tick:<unix_epoch_minute>` is both the ordering bucket and `data.tick_id`. |
@@ -447,6 +453,24 @@ Segment 4 of `type` MUST be one of:
 | `device`         | `project`                | One Android phone in mobile-deploy-hub's device Registry (test target): the `enroll` command, and the facts `enrolled` (the Registry accepted the add), `verified` (its identity was read back over adb and compared) and `collision` (its serial, udid or model clashed with a device already enrolled). `data.device_name` is the bucket key. |
 | `concept_pool`     | `game`                   | Candidate: `breached` projects an existing complete low-water episode; never a competing threshold evaluator. |
 | `item`             | `game`                   | Candidate: `created` once per new ready Thing landed in content main; registry status remains explicit and separate. |
+
+The six r3 ticket routes are `bloodbank.evt.ticket.provenance.recorded`,
+`bloodbank.evt.ticket.lineage.updated`, `bloodbank.evt.ticket.binding.recorded`,
+`bloodbank.evt.ticket.start_decision.recorded`, `bloodbank.evt.ticket.parent.observed`,
+and `bloodbank.evt.ticket.state.observed`. The obsolete design name
+`bloodbank.session.ticket.bound` maps to `bloodbank.ticket.binding.recorded`; it
+is not an alias route. Krebs owns the first four outbox facts. BB-101 owns both
+native observations through signed Plane intake, using `actor_member_uuid` from
+activity, not the integration identity. BB-33 owns certified native session ID,
+incarnation, `turn_seq` and `submitted_at` (r3 §5.1–5.2). None of this allocates
+an estimate field: the missing r3 §4 estimate payload remains a reported defect.
+
+Ordering is `ticket:<ticket_key>` for provenance, start, parent and state;
+`workspace:<workspace_key>` for lineage; `binding:<binding_key>` for binding.
+Schema validation checks structure; `validate_envelope` also checks local
+cross-field relationships. Neither proves a complete authority snapshot or a
+provider event's authenticity. BB-101..107 remain gated until this allocation
+lands, and all other named owner holds remain in force.
 
 Entity additions follow the same PR-first rule as domains. A domain may not
 emit an entity not paired with it here.
