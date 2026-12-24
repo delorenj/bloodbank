@@ -9,4 +9,12 @@ Base: `bfbf1c81cd42b39712b02531290c5855de736619`, branch `feat-bb112-value-repor
 - Focused tests exercise `validate_envelope` with positive and negative schema/cross-field inputs; `assert_contract` is only a naming/base check. The offline model covers ordered/pending/unknown heads, duplicates and byte conflict, simulated lost-ack/readback uncertainty, reopen/missing history and value/noninterference expectations. It is not producer or consumer code and cannot prove deployment, persistence, retries, source evidence, deadline visibility or projection. Epoch continuity recovery remains an owner disposition, not an invented implementation.
 - `git diff --check` passed and the six settled BB-97 ticket schemas have no changes relative to the base.
 
-The earlier nonisolated full-gate attempt failed on the host's user-site NATS import; the successful isolated run supersedes that environment failure. Independent SPEC and QUALITY re-review of the repair and landing remain outstanding. Producer 33GOD-209, PX-59 and CANDYS-97 implementation obligations and all named holds remain unchanged.
+## Second fixture repair
+
+Independent SPEC and QUALITY re-reviews of `5aee8719cf3f7a01d102c6ff38e9af1fa073284c` both requested changes: the offline head model verified regressed or shifted occurrence histories, and the receipt model ignored a successful strict PubAck. The fixture now checks the report/occurrence association, immutable completion times and occurrence succession, and separately models broker acceptance, source-qualified committed readback and current visibility. Adversarial individually schema-valid histories and positive correction/reopen controls exercise those expectations; they do not test actual producer or projection behavior.
+
+- Focused `test_ticket*.py` discovery with isolated Python and `PYTHONNOUSERSITE=1`: **23 tests passed** (13 BB-97 and 10 BB-112).
+- The same isolated `mise run smoketest:schemas` environment described above, with `PYTHONDONTWRITEBYTECODE=1` and inherited `PYTHONPATH` removed: **passed**, exit 0. Captured output: local scratch `bb112-second-repair-schema-gate.log`.
+- Fresh independent SPEC and QUALITY review of this repair is pending; prior reviews apply only to their cited candidates. Parent will record final review results after they are available.
+
+The earlier nonisolated full-gate attempt failed on the host's user-site NATS import; the successful isolated run supersedes that environment failure. Landing remains outstanding. Producer 33GOD-209, PX-59 and CANDYS-97 implementation obligations and all named holds remain unchanged.

@@ -105,10 +105,21 @@ class OfflineHistory:
         epochs={e['data']['source_order']['incarnation'] for e in self.events}
         if len(epochs)!=1: return ('unknown',None)
         ordered=sorted(self.events,key=lambda e:e['data']['source_order']['revision'])
+        reports={}; occurrences={}; latest=None
         for n,e in enumerate(ordered,1):
-            o=e['data']['source_order']
+            d=e['data']; o=d['source_order']; c=d['completion']
             if o['revision']!=n: return ('pending',None)
             if n>1 and o['predecessor_event_id']!=ordered[n-2]['id']: return ('unknown',None)
+            coordinate=lambda ref: None if ref is None else (ref['source'],ref['workspace_key'],ref['root_key'],ref['activity_id'])
+            occurrence=coordinate(c['occurrence_ref']); prior=coordinate(c['predecessor_occurrence_ref'])
+            identity=(occurrence,c['completed_at'],c['due_at'],prior)
+            report=d['report_id']
+            if report in reports and reports[report]!=identity: return ('unknown',None)
+            if occurrence in occurrences and occurrences[occurrence]!=report: return ('unknown',None)
+            if occurrence != latest:
+                if occurrence in occurrences or prior != latest: return ('unknown',None)
+                latest=occurrence
+            reports[report]=identity; occurrences[occurrence]=report
         return ('verified',ordered[-1])
 
 def value(head_state, head, operator):
@@ -125,11 +136,14 @@ def apply_report_to_view(view, state, head):
     result['report_status']=head['data']['status'] if state=='verified' else 'unknown'
     return result
 
-def recover_publication(saved, readback, puback):
-    # Simulated receipt classifications, not a readback client.
-    if readback == saved: return ('committed',None)
-    if readback in (None,b''): return ('unknown',saved)
-    return ('conflict',None)
+def recover_publication(saved, readback, puback, source_qualified=True):
+    """Expected evidence states only; raw readback does not prove current projection."""
+    broker = 'accepted' if puback else 'unknown'
+    if readback in (None,b'') or not source_qualified:
+        return {'broker':broker, 'readback':'unknown', 'current':'unknown', 'retry':saved}
+    if readback == saved:
+        return {'broker':broker, 'readback':'committed', 'current':'unknown', 'retry':None}
+    return {'broker':broker, 'readback':'conflict', 'current':'unknown', 'retry':None}
 
 class OfflineVectors(unittest.TestCase):
     def test_vr04_vr05_lost_ack_and_conflict(self):
@@ -137,13 +151,15 @@ class OfflineVectors(unittest.TestCase):
         self.assertEqual(history.accept(saved),'accepted')
         for readback in (None,b''):
             for ack in (False,True):
-                publication,replay=recover_publication(saved,readback,ack)
-                self.assertEqual(publication,'unknown')
-                self.assertEqual(replay,saved)
+                receipt=recover_publication(saved,readback,ack)
+                self.assertEqual(receipt['broker'],'accepted' if ack else 'unknown')
+                self.assertEqual((receipt['readback'],receipt['current']),('unknown','unknown'))
+                replay=receipt['retry']; self.assertEqual(replay,saved)
                 self.assertEqual(history.accept(replay),'duplicate')
                 self.assertEqual(json.loads(replay)['id'],event_id); self.assertEqual(model_calls,1)
-        self.assertEqual(recover_publication(saved,saved,False),('committed',None))
-        self.assertEqual(recover_publication(saved,b'different',True),('conflict',None))
+        self.assertEqual(recover_publication(saved,saved,False),{'broker':'unknown','readback':'committed','current':'unknown','retry':None})
+        self.assertEqual(recover_publication(saved,saved,False,source_qualified=False),{'broker':'unknown','readback':'unknown','current':'unknown','retry':saved})
+        self.assertEqual(recover_publication(saved,b'different',True),{'broker':'accepted','readback':'conflict','current':'unknown','retry':None})
         self.assertEqual(history.accept(json.dumps(e,indent=2).encode()),'conflict')
         self.assertEqual(history.current(),('unknown',None))
         other=OfflineHistory(); other.accept(saved); altered=copy.deepcopy(e); altered['data']['assessment']['outcome']['positives']='changed content'
@@ -168,6 +184,35 @@ class OfflineVectors(unittest.TestCase):
         self.assertEqual(h.events[0]['data']['status'],'missing'); self.assertEqual(c['data']['completion']['predecessor_occurrence_ref'],a['data']['completion']['occurrence_ref'])
         self.assertEqual(h.accept(wire(a)),'duplicate'); self.assertEqual(h.current()[1]['id'],X)
         h.uncertain_occurrence=True; self.assertEqual(h.current(),('unknown',None)); self.assertEqual(len(h.events),3)
+    def test_occurrence_history_contradictions_and_recovery(self):
+        first=event(); correction=revision(first,V); reopened=revision(correction,X,reopen=True)
+        recovered=revision(reopened,Y)
+        valid=OfflineHistory()
+        for e in (reopened,recovered,first,correction): valid.accept(wire(e))
+        self.assertEqual(valid.current()[0], 'verified')
+        self.assertEqual(valid.current()[1]['id'],Y)
+        self.assertEqual(len(valid.events),4)
+
+        shifted=revision(first,V)
+        shifted['data']['completion'].update(completed_at='2026-12-25T00:00:00Z',due_at='2026-12-26T00:00:00Z')
+        changed_report=revision(first,V); changed_report['data']['report_id']=X
+        missing_link=revision(first,V,reopen=True); missing_link['data']['completion']['predecessor_occurrence_ref']=None
+        reused_report=revision(first,V,reopen=True); reused_report['data']['report_id']=first['data']['report_id']
+        for bad in (shifted,changed_report,missing_link,reused_report):
+            with self.subTest(bad=bad['data']):
+                validate_envelope(bad)  # Individually valid; the contradiction is historical.
+                history=OfflineHistory(); history.accept(wire(first)); history.accept(wire(bad))
+                self.assertEqual(history.current(),('unknown',None)); self.assertEqual(len(history.events),2)
+
+        second=revision(first,V,reopen=True); late=revision(second,X)
+        late['data']['report_id']=first['data']['report_id']
+        late['data']['completion']=copy.deepcopy(first['data']['completion'])
+        validate_envelope(late)
+        history=OfflineHistory()
+        for e in (first,second,late): history.accept(wire(e))
+        self.assertEqual(history.current(),('unknown',None))
+        self.assertEqual([e['id'] for e in history.events],[U,V,X])
+
     def test_vr09_vr10_value_and_noninterference(self):
         a=event(); h=OfflineHistory(); h.accept(wire(a)); state,head=h.current()
         self.assertEqual(value(state,head,None),(None,False)); self.assertEqual(value(state,head,4),(Fraction(10,3),True))
