@@ -112,7 +112,7 @@ ALLOWED_ENTITIES = frozenset({
     # genesis reuses alert (alert.raised) and approval (approval.requested|granted|denied|expired)
     "duty", "alert",
     # crank: one crank bound to one live interactive agent session (crank v2, BB-42)
-    "binding", "provenance", "lineage", "start_decision", "parent", "state",
+    "binding", "provenance", "lineage", "start_decision", "parent", "state", "value_report",
     # messaging: one entity per chat platform (messaging.<platform>.received|notified)
     "email", "telegram", "slack", "teams", "whatsapp", "google_chat",
     # messaging: a person submitting a form on one of our web pages (messaging.webform.received)
@@ -144,6 +144,7 @@ ENTITY_DOMAINS["device"] = frozenset({"project"})
 TICKET_ENTITY_ACTIONS = {
     "provenance": "recorded", "lineage": "updated", "binding": "recorded",
     "start_decision": "recorded", "parent": "observed", "state": "observed",
+    "value_report": "recorded",
 }
 ENTITY_DOMAINS.update({entity: frozenset({"ticket"}) for entity in TICKET_ENTITY_ACTIONS if entity != "binding"})
 ENTITY_DOMAINS["binding"] = frozenset({"ticket", "crank"})
@@ -2887,6 +2888,26 @@ def _validate_ticket_relationships(envelope: dict) -> None:
         raise EnvelopeInvalid(f"ticket contract: {message}")
 
     authority = entity in {"provenance", "lineage", "binding", "start_decision"}
+    if entity == "value_report":
+        from datetime import timedelta
+        completion = data["completion"]
+        completed = datetime.fromisoformat(completion["completed_at"].replace("Z", "+00:00"))
+        due = datetime.fromisoformat(completion["due_at"].replace("Z", "+00:00"))
+        try:
+            expected_due = completed + timedelta(hours=24)
+        except OverflowError:
+            refuse("completion cannot have a representable 24-hour deadline")
+        if due != expected_due:
+            refuse("due_at must equal original completion plus 24 hours")
+        if envelope["ordering_key"] != "value_report:" + data["root_key"]:
+            refuse("ordering_key does not match report root")
+        if not data["root_key"].startswith(data["lineage"]["workspace_key"] + ":"):
+            refuse("root and lineage workspace differ")
+        if data["status"] == "graded" and type(data["grade"]) is not int:
+            refuse("grade must use an integer JSON representation")
+        if data["status"] == "graded" and data["assessment"]["outcome"]["anchor"] != data["grade"]:
+            refuse("grade must match outcome anchor")
+        return
     workspace = data.get("workspace_key")
     if authority and envelope["correlationid"] != data["operation_id"]:
         refuse("correlationid must equal operation_id")
