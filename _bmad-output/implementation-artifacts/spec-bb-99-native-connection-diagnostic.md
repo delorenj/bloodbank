@@ -2,7 +2,7 @@
 title: 'BB-99 native connection diagnostic'
 type: 'feature'
 created: '2026-12-20'
-status: 'in-review'
+status: 'done'
 baseline_commit: 'c27dc63daf572208df4dcc8cee007f0d76209351'
 route: 'dispatch'
 review_loop_iteration: 1
@@ -37,7 +37,7 @@ context: []
 
 ## Owner Agreement and Remaining Acceptance
 
-The [Candybar owner disposition](https://s3.delo.sh/projects/candybar/2026-12-20/bb99-candybar-owner-response/disposition.md) accepts the narrow handoff for `dd2e008e9cb4e2a437c81534a7d65cbcfbdb3432` and the then-proposed documentation. It does not accept the whole ticket, establish a live result, or authorize a production run. Independent SPEC then QUALITY review of the final candidate remains pending. Scheduled-child representativeness remains unproven until supported by actual evidence; missing child identity does not block a separate authorized basic check.
+The [Candybar owner disposition](https://s3.delo.sh/projects/candybar/2026-12-20/bb99-candybar-owner-response/disposition.md) accepts the narrow handoff for `dd2e008e9cb4e2a437c81534a7d65cbcfbdb3432` and the then-proposed documentation. It does not accept the whole ticket, establish a live result, or authorize a production run. Independent SPEC then QUALITY passed on `d11090325b77669c2a148867ce5f9811f4a2b962`; parent will obtain sequential confirmation of the subsequent metadata-only revision. Scheduled-child representativeness remains unproven until supported by actual evidence; missing child identity does not block a separate authorized basic check.
 
 ## Code Map
 
@@ -52,7 +52,7 @@ The [Candybar owner disposition](https://s3.delo.sh/projects/candybar/2026-12-20
 - [x] `ops/diagnostics/native_connection.py` — standalone, non-publishing protocol check and stable allowlisted JSON output.
 - [x] `ops/diagnostics/test_native_connection.py` — stdlib disposable-fixture protocol/privacy tests and source-policy drift guard.
 - [x] `docs/native-connection-diagnostic.md` — command, limits, interpretation, and accepted Candybar handoff.
-- [ ] `_bmad-output/implementation-artifacts/spec-bb-99-native-connection-diagnostic.md` — exact-candidate independent review evidence is pending parent-supplied SPEC then QUALITY reviews.
+- [x] `_bmad-output/implementation-artifacts/spec-bb-99-native-connection-diagnostic.md` — parent-supplied independent SPEC then QUALITY receipts for reviewed candidate recorded below; sequential confirmation of the metadata-only revision remains with parent.
 
 **Acceptance Criteria:**
 - Given any controlled fixture, when the diagnostic runs, then captured outbound bytes are exclusively the exact CONNECT, one PING, and at most one PONG per received PING, with no SUB, PUB, HPUB, management request or message body.
@@ -70,7 +70,7 @@ The [Candybar owner disposition](https://s3.delo.sh/projects/candybar/2026-12-20
 
 ## Implementation Notes
 
-Parent approved isolated implementation and corrected the handoff gate: agreement is required for completion and scheduled-context acceptance, not local coding. The owner has now accepted the bounded handoff as described above. Implementation uses the exact CONNECT literal; duplicate INFO keys fail closed. Independent reviews of the revised candidate remain pending.
+Parent approved isolated implementation and corrected the handoff gate: agreement is required for completion and scheduled-context acceptance, not local coding. The owner has now accepted the bounded handoff as described above. Implementation uses the exact CONNECT literal; duplicate INFO keys fail closed. Independent SPEC and QUALITY passed on the reviewed candidate below; the parent will obtain confirmation for this later metadata-only revision.
 
 ## Spec Change Log
 
@@ -80,18 +80,29 @@ Parent approved isolated implementation and corrected the handoff gate: agreemen
 
 ## Review Triage Log
 
-Parent supplied the following verdicts for candidate `265e4d5609a7422a6c299802d95936958da7015d`; individual blind/edge/gap reviewer reports and their exact duplicate identities were not supplied, so no unprovided finding identities are invented. The SPEC receipt is retained outside this spec. Each listed finding routes to a narrow patch; duplicate edge reports, where applicable, carry the same verdict and disposition.
+Parent supplied verdicts for the review of `265e4d5609a7422a6c299802d95936958da7015d`. Each finding below was patched on `d11090325b77669c2a148867ce5f9811f4a2b962`; duplicate findings retain the same verdict and evidence.
 
 | Finding | Verdict | Evidence and disposition |
 |---|---|---|
-| Prebuffered PONG; independent SPEC | medium | Real CLI accepted INFO+PONG queued before handshake. Reject data already buffered with INFO; actual CLI regression and timely control. Kernel-queued data does not prove PING causality. |
-| Malformed server-error frame | low | Bare CR/LF or invalid UTF-8 accepted as `server_error`; validate frame and keep output private. |
-| Help with invalid arguments | low | Argparse exited at help before validating the rest; parse all arguments before rendering help. |
-| Error/TLS/protocol parse exceeds deadline | medium | Terminal parse outcomes could escape the deadline; check terminal outcomes against the absolute deadline. |
-| Native CONNECT drift guard | medium | Literal presence anywhere did not establish the written expression; inspect the actual write and prove a changed-write negative control. |
-| Missing diagnostic gate wiring | medium | Focused suite absent from loop verify and CI; wire discovery into both and add the gate guard. CI/driver not run here. |
-| Fixture could allocate default port | low | OS ephemeral allocation had no central 4222 rejection; bounded allocator rejects it before any connect. |
-| Overflowing JSON number | low | `1e999` decodes to infinity despite finite JSON policy; reject nonfinite float conversion. |
+| B1 — prebuffered PONG | medium | Actual CLI accepted INFO+PONG before handshake. Patched: reject already buffered bytes; real-CLI and mocked regressions plus timely control. Kernel-queued bytes do not prove causality. |
+| B2 — malformed ERR | low | Bare CR/LF and invalid UTF-8 were accepted. Patched frame validation with private error output and regressions. |
+| B3 — help and invalid arguments | low | Help exited before parsing the remaining arguments. Patched full validation before help, with both orders tested. |
+| B4 — late terminal result | medium | Error/TLS/protocol parsing could cross the deadline. Patched terminal deadline precedence with deterministic timely and late controls. |
+| B5 — native CONNECT drift guard | medium | Literal presence did not establish the written expression. Patched AST write inspection with changed-write negative control. |
+| B6 — missing CI discovery | medium | Diagnostic suite was absent from the gates. Patched CI and loop wiring with a wiring guard; no CI or driver executed. |
+| B7 — fixture port 4222 | low | An ephemeral bind could select the default port. Patched bounded allocator to reject 4222 before connecting. |
+| B8 — numeric overflow | low | `1e999` decoded to infinity. Patched finite float validation and regression. |
+| E1 — prebuffered PONG | medium | Carried duplicate of B1; same evidence and patched disposition. |
+| E2 — late terminal result | medium | Carried duplicate of B4; same evidence and patched disposition. |
+| E3 — help and invalid arguments | low | Carried duplicate of B3; same evidence and patched disposition. |
+| E4 — fixture port 4222 | low | Carried duplicate of B7; same evidence and patched disposition. |
+| V1 — missing automation | medium | Carried duplicate of B6; same evidence and patched disposition. |
+
+## Independent Review Evidence
+
+- Independent SPEC PASS: `d11090325b77669c2a148867ce5f9811f4a2b962`; private local receipt `agents/hermes/pm/runtime/workers/BB-99/spec-review-repaired-20261224.md`.
+- Separate independent QUALITY PASS after SPEC: same reviewed SHA; private local receipt `agents/hermes/pm/runtime/workers/BB-99/quality-review-20261224.md`.
+- These receipts review that exact source candidate, not the subsequent metadata-only commit. Parent will obtain bounded sequential confirmation against the latter. No production probe, push, or merge is implied; scheduled-route readiness remains unproven.
 
 ## Verification
 
