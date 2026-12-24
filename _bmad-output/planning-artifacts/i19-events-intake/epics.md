@@ -22,7 +22,7 @@ Root outcomes: [33GOD-193](https://plane.delo.sh/33god/browse/33GOD-193/) (I-19)
 
 ## Stories and acceptance
 
-Estimates are own-work Fibonacci points; existing XS/S/M/L/XL compatibility estimates are not a delivered numeric-estimate migration. The eleven scopes total 47 points. Existing work is reused, not re-created.
+Estimates are own-work Fibonacci points; existing XS/S/M/L/XL compatibility estimates are not a delivered numeric-estimate migration. The original eleven scopes total 47 points; the separate report allocation below adds 3 points, for 50. Existing work is reused, not re-created.
 
 ### 1.1 — BB-97: Allocate the settled ticket event contract (5 points)
 
@@ -98,6 +98,16 @@ Run an isolated matrix for Claude Code, Codex, OpenCode, Kimi, Gemini and Hermes
 [Ticket](https://plane.delo.sh/33god/browse/BB-107/)
 
 Inspect the real Pi extension hooks before mapping native start/prompt/session/child/order fields. Update the canonical master/adapter only, regenerate with `hooks:sync`, and pass `hooks:check`. Reuse the readiness matrix; no hand edits of generated projections or second recorder. Pi is not fully supported until its required native/gateway joins are proven. No install or paid calls are implied.
+
+### 1.12 — BB-112: Allocate the revisioned Grolf report fact (3 points)
+
+[Ticket](https://plane.delo.sh/33god/browse/BB-112/) · [Bounded contract answer](report-schema-allocation-r1.md)
+
+1. Add one provider-neutral value-report fact/schema and its naming/pairing tests, separately from the six settled r3 facts. Grolf/33GOD-209 remains producer; CANDYS-97 remains projection owner. Company-report lifecycle and legacy effort annotations are not substitutes.
+2. Preserve supported grade versus missing versus abstention, separate honesty/evidence/cross-project findings, original completion occurrence/time and fixed 24-hour deadline, stable report/event identity, append-only root-wide source revision/current ordering and reopen history.
+3. Pin duplicate-equality/conflict handling before archive dedup and uncertain publication reconciliation using the same retained envelope. Late/out-of-order/ambiguous inputs never reset the deadline or fabricate a current/operator grade. Record exact producer/consumer compatibility dispositions without another global contract or duplicate implementation.
+4. Cover the allocation's offline vectors, focused tests, `mise run smoketest:schemas`, independent specification/quality reviews and verified remote-main source delivery. No live reports, model spend, deployment, registry upload or new clock. Source-contract proof does not replace actual producer/projection acceptance.
+5. Follow BB-97 on shared naming/validator paths; do not lift its build-launcher hold or named downstream holds. The new allocation blocks 33GOD-209 and relates to the I-19 root and CANDYS-97; it does not wait on those consumers' full implementation or introduce a reverse dependency.
 
 ## Sequencing and delivery
 

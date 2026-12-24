@@ -61,4 +61,8 @@ BB-97's worker must implement the six schemas, focused positive/negative cases a
 
 After allocation is verified landed, close BB-97 with the source evidence and release BB-101..107 from **this** prerequisite only. Keep their real predecessor links and named owner holds. BB-101 produces both observation types; BB-102 verifies/carries the initial allocation; BB-103..107 use r3 and report unsupported interfaces honestly. Only Krebs dispatches implementation. This answer and the component plan are deliverable documentation, not completion evidence for the six-schema build.
 
+## Separate report allocation
+
+The six §4 facts above do not allocate Grolf's revisioned value report. The December 24 desk request is addressed separately by [BB-112](https://plane.delo.sh/33god/browse/BB-112/) and the [additive report allocation](report-schema-allocation-r1.md). Grolf remains producer through 33GOD-209, CANDYS-97 remains projection owner, and BB-97 keeps its original six-schema scope and named holds. This addendum neither amends r3 nor asserts an available report publishing route.
+
 Decision basis: Dogfood the Platform (§2), Build LEGO, Not Statues (§3), `belsky-doctrine`. A single registered ticket fact family serves all affected producers/consumers without another authority or approval loop.
