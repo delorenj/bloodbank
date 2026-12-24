@@ -80,3 +80,9 @@ Run the focused tests and schema smoke gate, reporting exact exits and limitatio
 - `env -u PYTHONPATH PYTHONNOUSERSITE=1 MISE_PYTHON_VERSION=system PATH="$VENV/bin:$PATH" mise run smoketest:ticket-i19-contracts`: exit 0 (11 tests), where `VENV=/home/delorenj/.hermes/profiles/bloodbank-pm/cache/scratch/bb97-test-venv`.
 - Same environment, `mise run smoketest:schemas`: first exit 1 at `plane-binding` because PyYAML was missing, after 476 artifact tests passed. Installed PyYAML in that venv and reran the full unmodified chain: exit 0, including 248 schemas, 12 focused tests, 237 consistency checks, 73 naming checks, 476 artifact tests, and 76 hook bindings.
 - Parent independent re-review and landing remain pending. Tests are wire fixtures, not proof of authority state, certification, native fencing or live delivery.
+
+### Incarnation end-guard review repair
+
+- Independent quality re-review of `37042e316992c98ee72dea78365c51fea7a4570f` found the `$`-anchored session incarnation accepted a final newline. The real CLI regression initially exited 1 with both `uncertified\n` and `12:start\n` incorrectly accepted; valid controls passed. Replace the anchor with the same true-end assertion used for qualified identities.
+- Audited BB-97's other introduced patterns: ticket/workspace identities already use true-end assertions; inherited parent binding uses `re.fullmatch`; ordering-key patterns deliberately check prefixes and local relationship validation compares complete keys. The shared nonblank text pattern is not intended as a full identity regex; global common types are unchanged.
+- In the same isolated venv/environment recorded above, `mise run smoketest:ticket-i19-contracts`: exit 0, 13 tests. `mise run smoketest:schemas`: exit 0, 248 schemas, 13 focused tests, 237 consistency checks, 73 naming checks, 476 artifact tests and 76 hook bindings. Parent independent re-review remains pending.

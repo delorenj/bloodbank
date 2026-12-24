@@ -151,6 +151,17 @@ class TicketContract(unittest.TestCase):
         e["data"]["binding"].update(source="correction", parent_binding_key=None, binding_key="claude:other:12:start")
         self.assert_cli(e, False)
 
+    def test_session_incarnation_full_string_cli(self):
+        for incarnation in ("uncertified", "12:start"):
+            for suffix, valid in (("", True), ("\n", False)):
+                with self.subTest(incarnation=incarnation, suffix=repr(suffix)):
+                    e = event("binding")
+                    binding = e["data"]["binding"]
+                    binding["session_incarnation"] = incarnation + suffix
+                    binding["binding_key"] = f"{binding['harness']}:{binding['native_session_id']}:{incarnation}{suffix}"
+                    e["ordering_key"] = "binding:" + binding["binding_key"]
+                    self.assert_cli(e, valid)
+
     def test_v26_history_cut_sequence_and_producer_actor_cli(self):
         e = event("lineage")
         row = e["data"]["history"][0]
