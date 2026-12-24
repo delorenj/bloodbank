@@ -15,6 +15,13 @@ Independent SPEC and QUALITY re-reviews of `5aee8719cf3f7a01d102c6ff38e9af1fa073
 
 - Focused `test_ticket*.py` discovery with isolated Python and `PYTHONNOUSERSITE=1`: **23 tests passed** (13 BB-97 and 10 BB-112).
 - The same isolated `mise run smoketest:schemas` environment described above, with `PYTHONDONTWRITEBYTECODE=1` and inherited `PYTHONPATH` removed: **passed**, exit 0. Captured output: local scratch `bb112-second-repair-schema-gate.log`.
-- Fresh independent SPEC and QUALITY review of this repair is pending; prior reviews apply only to their cited candidates. Parent will record final review results after they are available.
+- Independent SPEC review passed exact `9675ccaebbd8e5d1f22929ef59be2d4815cad360`; independent QUALITY review blocked it on the separate supersession defect below. The parent reports an independently passing full schema gate on that exact SHA. These results do not automatically apply to a later commit.
+
+## Supersession fixture repair
+
+The offline head oracle now requires each disposition to supersede the immediately preceding disposition for its own report, or null for that report's first disposition. Individually schema-valid fixtures cover an unrelated supersession, a second first disposition, cross-occurrence supersession on reopening and an older superseded revision; all retain history and return unknown. Valid correction and reopen controls remain verified. No runtime producer or consumer was changed.
+
+- Isolated `test_ticket*.py` discovery with `PYTHONNOUSERSITE=1`: **24 tests passed** (13 BB-97 and 11 BB-112).
+- Independent review of this supersession repair remains pending; the full schema gate was not rerun for this test-and-evidence-only delta.
 
 The earlier nonisolated full-gate attempt failed on the host's user-site NATS import; the successful isolated run supersedes that environment failure. Landing remains outstanding. Producer 33GOD-209, PX-59 and CANDYS-97 implementation obligations and all named holds remain unchanged.

@@ -105,7 +105,7 @@ class OfflineHistory:
         epochs={e['data']['source_order']['incarnation'] for e in self.events}
         if len(epochs)!=1: return ('unknown',None)
         ordered=sorted(self.events,key=lambda e:e['data']['source_order']['revision'])
-        reports={}; occurrences={}; latest=None
+        reports={}; occurrences={}; last_disposition={}; latest=None
         for n,e in enumerate(ordered,1):
             d=e['data']; o=d['source_order']; c=d['completion']
             if o['revision']!=n: return ('pending',None)
@@ -116,10 +116,11 @@ class OfflineHistory:
             report=d['report_id']
             if report in reports and reports[report]!=identity: return ('unknown',None)
             if occurrence in occurrences and occurrences[occurrence]!=report: return ('unknown',None)
+            if d['supersedes_event_id'] != last_disposition.get(report): return ('unknown',None)
             if occurrence != latest:
                 if occurrence in occurrences or prior != latest: return ('unknown',None)
                 latest=occurrence
-            reports[report]=identity; occurrences[occurrence]=report
+            reports[report]=identity; occurrences[occurrence]=report; last_disposition[report]=e['id']
         return ('verified',ordered[-1])
 
 def value(head_state, head, operator):
@@ -212,6 +213,31 @@ class OfflineVectors(unittest.TestCase):
         for e in (first,second,late): history.accept(wire(e))
         self.assertEqual(history.current(),('unknown',None))
         self.assertEqual([e['id'] for e in history.events],[U,V,X])
+
+    def test_per_occurrence_supersession_history(self):
+        first=event(); correction=revision(first,V); reopened=revision(correction,X,reopen=True)
+        history=OfflineHistory()
+        for e in (first,correction,reopened): history.accept(wire(e))
+        self.assertEqual(history.current(),('verified',reopened))
+        self.assertEqual([e['data']['supersedes_event_id'] for e in history.events],[None,U,None])
+
+        unrelated=revision(first,V); unrelated['data']['supersedes_event_id']=X
+        second_first=revision(first,V); second_first['data'].update(supersedes_event_id=None,correction_reason=None)
+        reopen_supersedes=revision(first,V,reopen=True)
+        reopen_supersedes['data'].update(supersedes_event_id=U,correction_reason='incorrect cross-occurrence')
+        for bad in (unrelated,second_first,reopen_supersedes):
+            with self.subTest(supersedes=bad['data']['supersedes_event_id'], report=bad['data']['report_id']):
+                validate_envelope(bad)
+                history=OfflineHistory(); history.accept(wire(first)); history.accept(wire(bad))
+                self.assertEqual(history.current(),('unknown',None))
+                self.assertEqual(history.events,[first,bad])
+
+        third=revision(correction,X); third['data']['supersedes_event_id']=U
+        validate_envelope(third)
+        history=OfflineHistory()
+        for e in (first,correction,third): history.accept(wire(e))
+        self.assertEqual(history.current(),('unknown',None))
+        self.assertEqual(history.events,[first,correction,third])
 
     def test_vr09_vr10_value_and_noninterference(self):
         a=event(); h=OfflineHistory(); h.accept(wire(a)); state,head=h.current()
