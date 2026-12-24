@@ -2891,11 +2891,11 @@ def _validate_ticket_relationships(envelope: dict) -> None:
     if entity == "value_report":
         from datetime import timedelta
         completion = data["completion"]
-        completed = datetime.fromisoformat(completion["completed_at"].replace("Z", "+00:00"))
-        due = datetime.fromisoformat(completion["due_at"].replace("Z", "+00:00"))
         try:
+            completed = datetime.fromisoformat(completion["completed_at"].replace("Z", "+00:00"))
+            due = datetime.fromisoformat(completion["due_at"].replace("Z", "+00:00"))
             expected_due = completed + timedelta(hours=24)
-        except OverflowError:
+        except (OverflowError, ValueError):
             refuse("completion cannot have a representable 24-hour deadline")
         if due != expected_due:
             refuse("due_at must equal original completion plus 24 hours")
@@ -2903,6 +2903,18 @@ def _validate_ticket_relationships(envelope: dict) -> None:
             refuse("ordering_key does not match report root")
         if not data["root_key"].startswith(data["lineage"]["workspace_key"] + ":"):
             refuse("root and lineage workspace differ")
+        occurrence = completion["occurrence_ref"]
+        previous_occurrence = completion["predecessor_occurrence_ref"]
+        for coordinate in (occurrence, previous_occurrence):
+            if coordinate is not None and (coordinate["root_key"] != data["root_key"] or coordinate["workspace_key"] != data["lineage"]["workspace_key"]):
+                refuse("completion coordinate does not match root and workspace")
+        if previous_occurrence == occurrence:
+            refuse("completion cannot precede itself")
+        order = data["source_order"]
+        if any(value is not None and uuid.UUID(value) == uuid.UUID(envelope["id"]) for value in (order["predecessor_event_id"], data["supersedes_event_id"])):
+            refuse("event cannot precede or supersede itself")
+        if order["revision"] == 1 and data["supersedes_event_id"] is not None:
+            refuse("first source revision cannot supersede a disposition")
         if data["status"] == "graded" and type(data["grade"]) is not int:
             refuse("grade must use an integer JSON representation")
         if data["status"] == "graded" and data["assessment"]["outcome"]["anchor"] != data["grade"]:
