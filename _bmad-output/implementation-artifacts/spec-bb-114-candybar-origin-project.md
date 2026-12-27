@@ -2,7 +2,7 @@
 title: 'BB-114 Candybar lifecycle origin project'
 type: 'feature'
 created: '2026-12-27'
-status: 'in-progress'
+status: 'in-review'
 route: 'dispatch'
 baseline_commit: 'b5900493ce42fafcdafaa4280a71079e89782a92'
 review_loop_iteration: 0
@@ -66,6 +66,11 @@ Fix origin attribution for project-bound Candybar jobs; cover all three invocati
 ## Spec Change Log
 
 ## Review Triage Log
+
+- Blind review: **medium / patch** — focused compatibility tests were not selected by CI patterns or `smoketest:schemas`. Added the exact focused task and chained it into the schema gate.
+- Verification-gap review: **medium / patch** — independently identified the same gate-selection gap; resolved by the same task wiring.
+- Parent reports independent spec review **PASS** and quality review **PASS** on implementation commit `8ad4a53628a3140ec49a18a9dd2378a4b6eb1e04`; quality found no additional issues. Parent reports focused and full schema-gate checks exited 0 in an isolated environment. Parent will review and gate this wiring delta separately.
+- Worker follow-up: `mise run smoketest:candybar-origin-project` exited 0 (4 tests). Full gate intentionally left to parent.
 
 ## Verification
 
