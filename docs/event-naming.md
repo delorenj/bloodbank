@@ -476,6 +476,20 @@ lands, and all other named owner holds remain in force.
 Entity additions follow the same PR-first rule as domains. A domain may not
 emit an entity not paired with it here.
 
+**Candybar invocation origin (BB-114).** The existing `cron.candybar.invoked`,
+`completed` and `failed` payloads may carry `data.project`, a nonempty string
+containing the canonical PJangler project ID. This additive revision-1 field
+changes neither type nor subject. Omission means unknown or legacy, not an
+explicit global classification; unknown is omitted, never encoded as null.
+The producer may set it only from exactly one explicit registered
+`project:<id>` tag whose ID PJangler validates against its canonical registry.
+JSON Schema checks string shape, not registry membership. Never infer origin
+from target, working directory, job name, steward, or an alias. Candybar owns
+durable capture of known or unknown once per invocation, including retries and
+terminal reconstruction. Before emitting the field, coordinate its typed models
+and schema copies with the canonical schema and verify compatibility. This
+source contract does not activate emission or change ticks or registration.
+
 **`messaging` entities are platforms, on purpose.** In `messaging` the entity
 segment names the chat platform (`messaging.email.received`,
 `messaging.telegram.notified`, …) rather than generic `message` /
