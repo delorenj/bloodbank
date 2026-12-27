@@ -13,4 +13,8 @@ Checks:
 - `docker compose -f compose/docker-compose.yml config --quiet`: exit 0.
 - `mise run smoketest:schemas`: exit 1, baseline unrelated failure: `services/artifact-sidecar/test_sidecar.py::RendererTests.test_interpreter_without_nats_fails_loudly` returned 0 instead of nonzero; 476 tests ran. No repair outside scope.
 
+## Review fixes
+
+The review candidate now requires the actual rendered Download schema anchor to point to the expected target, resolves the Git common directory independently of cwd, and corrects the Apicurio ownership note. `python3 -m unittest -v test_catalog.CatalogTests.test_rendered_tamper_is_rejected test_catalog.CatalogTests.test_rendered_download_href_cli_on_private_build test_catalog.CatalogTests.test_default_external_path_in_normal_checkout_from_other_cwd` from `compose/eventcatalog`: exit 0, three tests. The CLI regression copied the existing real build privately, refreshed its manifest to match current generated inputs, confirmed an untampered pass, then rejected changed/removed href and missing anchor. The fresh-checkout regression used temporary initialized repositories and a different cwd without `GIB_REPO`. As requested, no wider gate, new build, live change, or push was performed; the parent will re-review and rebuild.
+
 Remaining: independent source/quality review, landing and operator rollout; confirm served revision and current GIB inventory after rollout. HOLYF-2 owner notification is the parent's task. The current npm dependency release emits deprecation and peer-resolution warnings; assess updates separately.

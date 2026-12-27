@@ -2,10 +2,10 @@
 title: 'BB-73: Inventory-driven EventCatalog'
 type: feature
 created: '2026-12-27'
-status: in-progress
+status: in-review
 route: dispatch
 baseline_commit: 31e747782efe32d81c45c056f39e8a0ce8c8c4a6
-review_loop_iteration: 0
+review_loop_iteration: 1
 context:
   - '{project-root}/docs/event-naming.md'
 ---
@@ -75,6 +75,10 @@ Current image `quay.io/eventcatalog/eventcatalog:2.11.1` was absent locally, and
 Implementation completed for independent review. Actual results and deployment boundary are recorded in `bb-73-execution.md`; the earlier investigation note above describes the pre-implementation checkpoint.
 
 ## Review Triage Log
+
+- Accepted: rendered validation must parse the real Download schema anchor and require its expected href, not merely validate an independently located file. Added CLI tamper coverage against a private copy of an actual build, including changed href, removed href and missing anchor.
+- Accepted: resolve Git's common directory absolutely for normal checkouts invoked from another cwd; added an isolated normal-checkout CLI regression without `GIB_REPO`.
+- Accepted: correct Apicurio README schema ownership and distinguish the separately tracked registry sync pipeline.
 
 ## Verification
 

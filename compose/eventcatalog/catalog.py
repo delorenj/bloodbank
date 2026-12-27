@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -194,7 +195,7 @@ def expected() -> tuple[dict[str, bytes], dict]:
         if name in sources:
             raise ValueError(f"duplicate inventory source: {name}")
         # Resolve default against the primary repository parent, not this worktree's nesting.
-        common = Path(subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "--git-common-dir"], text=True).strip()).resolve()
+        common = Path(subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip())
         default = (common.parent / item["default_path"]).resolve()
         repo = Path(os.environ.get(item["path_env"], str(default))).resolve()
         inventory = inside(repo, item["inventory"])
@@ -274,6 +275,28 @@ def check(site: Path, files: dict[str, bytes], manifest: dict) -> None:
     print(json.dumps({"revision": manifest["revision"], "coverage": {s: sum(r["source"] == s for r in manifest["rows"]) for s in manifest["sources"]}, "site": str(site)}, sort_keys=True))
 
 
+class SchemaLinks(HTMLParser):
+    """Collect actual anchors whose visible text identifies the schema download."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[tuple[str | None, str]] = []
+        self.anchor: tuple[str | None, list[str]] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "a":
+            self.anchor = (dict(attrs).get("href"), [])
+
+    def handle_data(self, data: str) -> None:
+        if self.anchor is not None:
+            self.anchor[1].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self.anchor is not None:
+            self.links.append((self.anchor[0], "".join(self.anchor[1]).strip()))
+            self.anchor = None
+
+
 def check_rendered(site: Path, manifest: dict) -> None:
     dist = site / "dist"
     rendered_manifest = dist / MANIFEST
@@ -288,7 +311,12 @@ def check_rendered(site: Path, manifest: dict) -> None:
         for ref in row["schemarefs"]:
             if ref not in text:
                 raise ValueError(f"rendered schema revision missing: {ref}")
-        target = dist / Path(row["schema"]).relative_to("public")
+        schema_path = Path(row["schema"]).relative_to("public")
+        links = SchemaLinks()
+        links.feed(text)
+        if ("/" + schema_path.as_posix(), "Download schema") not in links.links:
+            raise ValueError(f"rendered schema download link missing or incorrect: {row['type']}")
+        target = dist / schema_path
         if not target.is_file() or digest(target.read_bytes()) != row["schema_sha256"]:
             raise ValueError(f"rendered schema missing or different: {row['schema']}")
     for rel, expected_hash in manifest["files"].items():
