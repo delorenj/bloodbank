@@ -24,10 +24,35 @@ INFO = b'INFO {"server_id":"SECRET_SENTINEL"}\r\n'
 EXPECTED = diag.CONNECT + diag.PING
 
 
+def bound_socket():
+    for _ in range(16):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("127.0.0.1", 0))
+            if sock.getsockname()[1] != 4222:
+                return sock
+        except BaseException:
+            sock.close()
+            raise
+        sock.close()
+    raise RuntimeError("could not allocate a non-default ephemeral port")
+
+
+def assert_native_connect_write(test, source):
+    tree = ast.parse(source)
+    ack = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_nats_publish_acked")
+    writes = [n for n in ast.walk(ack) if isinstance(n, ast.Call)
+              and isinstance(n.func, ast.Attribute) and n.func.attr == "write"
+              and isinstance(n.func.value, ast.Name) and n.func.value.id == "f"
+              and n.args and isinstance(n.args[0], ast.Constant)
+              and isinstance(n.args[0].value, bytes) and n.args[0].value.startswith(b"CONNECT ")]
+    test.assertEqual(len(writes), 1)
+    test.assertEqual(ast.literal_eval(writes[0].args[0]), diag.CONNECT)
+
+
 class Fixture:
     def __init__(self, handler):
-        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.listener.bind(("127.0.0.1", 0))
+        self.listener = bound_socket()
         self.listener.listen(1)
         self.listener.settimeout(4)
         self.port = self.listener.getsockname()[1]
@@ -95,6 +120,82 @@ class DiagnosticTests(unittest.TestCase):
         self.assertNotIn("SECRET_SENTINEL", json.dumps(output))
         self.assertTrue(outbound in (b"", EXPECTED, EXPECTED + diag.PONG), outbound)
         return outbound
+
+    @unittest.skipUnless(hasattr(signal, "SIGSTOP") and hasattr(os, "WUNTRACED"), "requires POSIX process control")
+    def test_prebuffered_pong_actual_cli(self):
+        with bound_socket() as listener:
+            listener.listen(1)
+            listener.settimeout(5)
+            proc = subprocess.Popen([sys.executable, str(SCRIPT), "--port", str(listener.getsockname()[1])],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            stopped = False
+            try:
+                with listener.accept()[0] as peer:
+                    peer.settimeout(5)
+                    os.kill(proc.pid, signal.SIGSTOP)
+                    stopped = True
+                    _, status = os.waitpid(proc.pid, os.WUNTRACED)
+                    self.assertTrue(os.WIFSTOPPED(status))
+                    peer.sendall(b"INFO {}\r\nPONG\r\n")
+                    os.kill(proc.pid, signal.SIGCONT)
+                    stopped = False
+                    stdout, stderr = proc.communicate(timeout=5)
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertEqual(json.loads(stdout)["result"], "protocol_error")
+                    self.assertEqual(stderr, "")
+                    self.assertEqual(peer.recv(4096), b"")
+            finally:
+                if proc.poll() is None:
+                    if stopped:
+                        os.kill(proc.pid, signal.SIGCONT)
+                    proc.kill()
+                    proc.communicate(timeout=5)
+
+    def test_prebuffered_pong_mocked_single_receive(self):
+        with mock.patch.object(diag.socket, "socket") as factory:
+            sock = factory.return_value.__enter__.return_value
+            sock.recv.return_value = b"INFO {}\r\nPONG\r\n"
+            self.assertEqual(diag.check(12345), "protocol_error")
+            sock.send.assert_not_called()
+
+    def test_malformed_server_error_and_overflow(self):
+        for frame in (b'-ERR bad\nSECRET_SENTINEL\r\n', b'-ERR bad\rSECRET_SENTINEL\r\n',
+                      b'-ERR \xffSECRET_SENTINEL\r\n', b'INFO {"nested":[1e999]}\r\n',
+                      b'INFO {"nested":-1e999}\r\n'):
+            with self.subTest(frame=frame):
+                def handler(conn, fixture):
+                    conn.sendall(frame)
+                self.assertEqual(self.assert_result(run_fixture(handler), "protocol_error"), b"")
+
+    def test_terminal_parse_deadline_precedence(self):
+        for kind, result in (("server_error", "server_error"), ("protocol", "protocol_error"),
+                             ("tls", "unsupported_tls"), ("eof", "eof")):
+            for instant in (1.0, 3.0):
+                with self.subTest(kind=kind, instant=instant):
+                    clock = [0.0]
+                    def delayed(_line):
+                        clock[0] = instant
+                        if kind == "server_error":
+                            return True
+                        raise {"protocol": diag.ProtocolError, "tls": diag.UnsupportedTLS,
+                               "eof": diag.EndOfStream}[kind]()
+                    with mock.patch.object(diag.time, "monotonic", side_effect=lambda: clock[0]), \
+                         mock.patch.object(diag.socket, "socket"), \
+                         mock.patch.object(diag.Reader, "line", return_value=b"-ERR x\r\n"), \
+                         mock.patch.object(diag, "_server_error", side_effect=delayed):
+                        self.assertEqual(diag.check(12345), result if instant < 3 else "timeout")
+
+    def test_ephemeral_allocator_skips_default_and_is_bounded(self):
+        blocked, allowed = mock.Mock(), mock.Mock()
+        blocked.getsockname.return_value = ("127.0.0.1", 4222)
+        allowed.getsockname.return_value = ("127.0.0.1", 12345)
+        with mock.patch.object(diag.socket, "socket", side_effect=[blocked, allowed]):
+            self.assertIs(bound_socket(), allowed)
+        blocked.close.assert_called_once()
+        with mock.patch.object(diag.socket, "socket", side_effect=lambda *args: blocked):
+            with self.assertRaises(RuntimeError):
+                bound_socket()
+        self.assertEqual(blocked.close.call_count, 17)
 
     def test_success_exact_outbound(self):
         def handler(conn, fixture):
@@ -254,8 +355,7 @@ class DiagnosticTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(signal, "SIGSTOP") and hasattr(os, "WUNTRACED"), "requires POSIX process control")
     def test_real_cli_timely_and_paused_late_pong(self):
         for late in (False, True):
-            with self.subTest(late=late), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-                listener.bind(("127.0.0.1", 0))
+            with self.subTest(late=late), bound_socket() as listener:
                 listener.listen(1)
                 listener.settimeout(5)
                 port = listener.getsockname()[1]
@@ -318,8 +418,7 @@ class DiagnosticTests(unittest.TestCase):
                         self.assertNotIn("SECRET_SENTINEL", output.getvalue())
 
     def test_tcp_refusal_controlled_endpoint(self):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserved:
-            reserved.bind(("127.0.0.1", 0))
+        with bound_socket() as reserved:
             port = reserved.getsockname()[1]
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(diag.main(["--port", str(port)]), 1)
@@ -345,7 +444,8 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_invalid_arguments_do_not_connect_or_echo(self):
         for args in (["--host", "SECRET_SENTINEL"], ["--port", "0"], ["--port", "65536"],
-                     ["--port", "SECRET_SENTINEL"], ["--port", "9" * 5000], ["--po", "123"], ["--port"]):
+                     ["--port", "SECRET_SENTINEL"], ["--port", "9" * 5000], ["--po", "123"], ["--port"],
+                     ["--help", "--bad", "SECRET_SENTINEL"], ["--bad", "SECRET_SENTINEL", "--help"]):
             with self.subTest(args=args), mock.patch.object(diag.socket, "socket") as factory:
                 stdout, stderr = io.StringIO(), io.StringIO()
                 with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
@@ -356,9 +456,7 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_help_never_opens_socket(self):
         with mock.patch.object(diag.socket, "socket") as factory, contextlib.redirect_stdout(io.StringIO()) as out:
-            with self.assertRaises(SystemExit) as exit_:
-                diag.main(["--help"])
-            self.assertEqual(exit_.exception.code, 0)
+            self.assertEqual(diag.main(["--help"]), 0)
             factory.assert_not_called()
             self.assertIn("--port", out.getvalue())
 
@@ -392,9 +490,13 @@ class DiagnosticTests(unittest.TestCase):
                     if kw.arg == "default" and isinstance(kw.value, ast.Constant):
                         defaults[node.args[0].value] = kw.value.value
         self.assertEqual((defaults["--host"], defaults["--port"]), (diag.HOST, diag.DEFAULT_PORT))
-        ack = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_nats_publish_acked")
-        literals = [n.value for n in ast.walk(ack) if isinstance(n, ast.Constant) and isinstance(n.value, bytes)]
-        self.assertIn(diag.CONNECT, literals)
+        source = (ROOT / "bin/bb-emit").read_text()
+        assert_native_connect_write(self, source)
+        changed = source.replace("f.write(" + repr(diag.CONNECT) + ")",
+                                 "unused = " + repr(diag.CONNECT) + "\n        f.write(b'CONNECT changed\\r\\n')", 1)
+        self.assertNotEqual(changed, source)
+        with self.assertRaises(AssertionError):
+            assert_native_connect_write(self, changed)
 
 
 if __name__ == "__main__":

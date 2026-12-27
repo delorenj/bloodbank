@@ -4,6 +4,7 @@
 import argparse
 import errno
 import json
+import math
 import socket
 import sys
 import time
@@ -103,6 +104,13 @@ def _reject_constant(_value):
     raise ValueError
 
 
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError
+    return number
+
+
 def _object(pairs):
     result = {}
     for key, value in pairs:
@@ -117,7 +125,7 @@ def _info(line):
         raise ProtocolError
     try:
         info = json.loads(line[5:-2].decode("utf-8"), parse_constant=_reject_constant,
-                          object_pairs_hook=_object)
+                          parse_float=_finite_float, object_pairs_hook=_object)
     except (UnicodeError, ValueError, RecursionError):
         raise ProtocolError from None
     if not isinstance(info, dict):
@@ -130,7 +138,20 @@ def _info(line):
 
 
 def _server_error(line):
-    return line.startswith(b"-ERR ") and len(line) > len(b"-ERR \r\n")
+    if not line.startswith(b"-ERR "):
+        return False
+    message = line[5:-2]
+    if not line.endswith(b"\r\n") or not message or b"\r" in message or b"\n" in message:
+        raise ProtocolError
+    try:
+        message.decode("utf-8")
+    except UnicodeError:
+        raise ProtocolError from None
+    return True
+
+
+def _terminal(deadline, result):
+    return "timeout" if time.monotonic() >= deadline else result
 
 
 def check(port):
@@ -144,8 +165,10 @@ def check(port):
             reader = Reader(sock, deadline)
             first = reader.line()
             if _server_error(first):
-                return "server_error"
+                return _terminal(deadline, "server_error")
             _info(first)
+            if reader.buffer:
+                raise ProtocolError
             _send(sock, CONNECT + PING, deadline)
             while True:
                 line = reader.line()
@@ -159,15 +182,15 @@ def check(port):
                 elif line.startswith(b"INFO "):
                     _info(line)
                 elif _server_error(line):
-                    return "server_error"
+                    return _terminal(deadline, "server_error")
                 else:
                     raise ProtocolError
     except UnsupportedTLS:
-        return "unsupported_tls"
+        return _terminal(deadline, "unsupported_tls")
     except ProtocolError:
-        return "protocol_error"
+        return _terminal(deadline, "protocol_error")
     except EndOfStream:
-        return "eof"
+        return _terminal(deadline, "eof")
     except (TimeoutError, socket.timeout):
         return "timeout"
     except OSError as exc:
@@ -177,13 +200,17 @@ def check(port):
 
 
 def main(argv=None):
-    parser = Parser(description="Connection-only native bb-emit endpoint diagnostic.", allow_abbrev=False)
+    parser = Parser(description="Connection-only native bb-emit endpoint diagnostic.", allow_abbrev=False, add_help=False)
+    parser.add_argument("-h", "--help", action="store_true", help="show this help message and exit")
     parser.add_argument("--port", type=_port, default=None, help="loopback port (default: 4222)")
     try:
         args = parser.parse_args(argv)
     except InvalidArguments:
         result, endpoint = "invalid_arguments", None
     else:
+        if args.help:
+            parser.print_help()
+            return 0
         port = DEFAULT_PORT if args.port is None else args.port
         endpoint = {"host": HOST, "port": port,
                     "source": "native_default" if args.port is None else "port_override"}

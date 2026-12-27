@@ -84,6 +84,12 @@ def ci_job(name: str) -> str:
 
 
 class Ci(unittest.TestCase):
+    def test_native_connection_suite_is_in_loop_and_ci(self):
+        command = "unittest discover -s ops/diagnostics -p 'test_native_connection.py'"
+        self.assertEqual(sum(command in item for item in VERIFY), 1)
+        self.assertIn(command, ci_job("ops-gate-tests"))
+        self.assertTrue((ROOT / "ops/diagnostics/test_native_connection.py").is_file())
+
     def test_ci_runs_the_service_suites_on_python_312_or_newer(self):
         # services/artifact-service/pyproject.toml requires >=3.12; the static-checks job pins 3.11 (DW-8).
         self.assertIn("services/artifact-service", CI)
