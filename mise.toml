@@ -51,6 +51,22 @@ docker compose --project-name $COMPOSE_PROJECT -f $COMPOSE_FILE \
   down -v
 """
 
+[tasks."eventcatalog:generate"]
+description = "Generate and verify EventCatalog source resources"
+run = "python3 compose/eventcatalog/catalog.py generate"
+
+[tasks."eventcatalog:check"]
+description = "Compare actual EventCatalog source resources against inventories"
+run = "python3 compose/eventcatalog/catalog.py check"
+
+[tasks."eventcatalog:build"]
+description = "Verify and build the real EventCatalog static site"
+run = "python3 compose/eventcatalog/catalog.py check && npm ci --prefix compose/eventcatalog/site --no-audit --no-fund && npm run build --prefix compose/eventcatalog/site && python3 compose/eventcatalog/catalog.py check-rendered"
+
+[tasks."eventcatalog:test"]
+description = "Exercise EventCatalog generation and tamper checks"
+run = "python3 -m unittest discover -s compose/eventcatalog -p 'test_*.py'"
+
 [tasks.doctor]
 description = "Manifest-driven scaffold check (no Docker, no network)"
 run = "python3 cli/bb.py doctor"

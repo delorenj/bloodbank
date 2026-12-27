@@ -25,8 +25,10 @@ workflows (bootstrap, smoketest, replay, trace).
   over. Re-extraction into a neutral registry repo becomes appropriate
   once two or more serious consumers live outside Bloodbank. No envelope
   is ever invented outside the schema tree.
-- **Discovery:** EventCatalog. The mount point at `compose/eventcatalog/site` is
-  populated from the local schema tree.
+- **Discovery:** Bloodbank generates EventCatalog resources from local schemas
+  and declared external inventories; owners retain their own contracts. See
+  [`compose/eventcatalog/README.md`](compose/eventcatalog/README.md) for build
+  and serving prerequisites.
 - **Durable audit trail:** Candystore lives in the sibling
   `../candystore` repository and is run by the `candystore` compose profile.
   See [`docs/candystore-integration.md`](docs/candystore-integration.md) for the

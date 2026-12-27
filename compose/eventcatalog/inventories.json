@@ -1,0 +1,12 @@
+{
+  "inventories": [
+    {
+      "id": "gib",
+      "repository": "green-in-between",
+      "path_env": "GIB_REPO",
+      "default_path": "../../green-in-between",
+      "inventory": "server/schemas/gib/catalog.json",
+      "schema_base": "server"
+    }
+  ]
+}

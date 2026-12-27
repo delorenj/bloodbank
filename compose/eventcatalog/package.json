@@ -1,0 +1,7 @@
+{
+  "name": "bloodbank-eventcatalog",
+  "private": true,
+  "type": "module",
+  "scripts": {"build": "eventcatalog build"},
+  "dependencies": {"@eventcatalog/core": "2.11.1"}
+}
