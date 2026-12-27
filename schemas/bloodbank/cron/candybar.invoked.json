@@ -42,6 +42,11 @@
         "schema_version": {
           "const": 1
         },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical PJangler project ID from exactly one explicit registered project:<id> tag validated against PJangler. Omitted when unknown or legacy; string shape alone does not prove registry membership."
+        },
         "candybar_id": {
           "$ref": "../../_common/types.v1.json#/$defs/uuid"
         },
