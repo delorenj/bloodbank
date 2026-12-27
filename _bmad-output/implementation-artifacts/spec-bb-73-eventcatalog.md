@@ -2,7 +2,7 @@
 title: 'BB-73: Inventory-driven EventCatalog'
 type: feature
 created: '2026-12-27'
-status: in-review
+status: done
 route: dispatch
 baseline_commit: 31e747782efe32d81c45c056f39e8a0ce8c8c4a6
 review_loop_iteration: 1
@@ -64,15 +64,15 @@ context:
 
 ## Implementation Notes
 
-Investigation only; implementation has not started. Baseline clean at the stated commit. GIB input is at `/home/delorenj/code/green-in-between`, HEAD `18a13664e0f5bd945e5cc23988f6abe1ad428d72`; its schema tree had no `git status --short` changes when inspected, while unrelated work is dirty. Inventory SHA-256 `5b5f7bd400b45c109fa05393da4ca4e8e0974ab0360e5e1cf2e902579cd49ca4`; 32 distinct pairs (23 event, 9 command), 25 declared refs, all 32 row target files existed. These numbers are evidence, not acceptance constants. Each declared ref and transitive schema target remains to be independently checked.
+Historical pre-implementation investigation (superseded by execution evidence below): baseline was clean at the stated commit. GIB input was at `/home/delorenj/code/green-in-between`, HEAD `18a13664e0f5bd945e5cc23988f6abe1ad428d72`; its schema tree had no `git status --short` changes when inspected, while unrelated work is dirty. Inventory SHA-256 `5b5f7bd400b45c109fa05393da4ca4e8e0974ab0360e5e1cf2e902579cd49ca4`; 32 distinct pairs (23 event, 9 command), 25 declared refs, all 32 row target files existed. These numbers are evidence, not acceptance constants; subsequent artifact verification is recorded in the execution evidence.
 
-Current image `quay.io/eventcatalog/eventcatalog:2.11.1` was absent locally, and `docker pull` returned unauthorized. Upstream `@eventcatalog/core@2.11.1` installed successfully and a single fabricated probe (not GIB source or delivery) built and served through its actual static output; crucially this release maps `index.md`, while `index.mdx` silently produced no event page. With `index.md`, `/docs/events/gib.game.session.opened/1.0.0/` and `/generated/events/gib.game.session.opened/schema.json` both returned 200 from isolated Python static server; the schema was a minimal probe, not the GIB schema. Source of the mapping: `scripts/map-catalog-to-astro.js` in the npm package. EventCatalog `version` is required documentation metadata; it must not be presented as a schema revision where none is declared. Full inventory rendering, packaging and deployment remain unimplemented.
+Current image `quay.io/eventcatalog/eventcatalog:2.11.1` was absent locally, and `docker pull` returned unauthorized. Upstream `@eventcatalog/core@2.11.1` installed successfully and a single fabricated probe (not GIB source or delivery) built and served through its actual static output; crucially this release maps `index.md`, while `index.mdx` silently produced no event page. With `index.md`, `/docs/events/gib.game.session.opened/1.0.0/` and `/generated/events/gib.game.session.opened/schema.json` both returned 200 from isolated Python static server; the schema was a minimal probe, not the GIB schema. Source of the mapping: `scripts/map-catalog-to-astro.js` in the npm package. EventCatalog `version` is required documentation metadata; it must not be presented as a schema revision where none is declared. At that investigation checkpoint full inventory rendering and packaging remained unimplemented; the subsequent actual build is documented in the execution evidence. Live deployment remains pending.
 
 `mise run smoketest:schemas` exited 1 in an unrelated pre-existing `services/artifact-sidecar/test_sidecar.py::RendererTests.test_interpreter_without_nats_fails_loudly`: expected nonzero return, got 0 (476 tests run). `docker compose -f compose/docker-compose.yml config --quiet` exited 0 on unchanged baseline. No hooks disabled, no live containers changed, no push, no board writes.
 
 ## Spec Change Log
 
-Implementation completed for independent review. Actual results and deployment boundary are recorded in `bb-73-execution.md`; the earlier investigation note above describes the pre-implementation checkpoint.
+Source implementation and independent review are complete: SPEC PASS and QUALITY PASS for `5afa7a4dde7e0c2f81756d7263cdf61250984c25`. Results and deployment boundary are recorded in `bb-73-execution.md`; live rollout remains a parent-owned gate.
 
 ## Review Triage Log
 
