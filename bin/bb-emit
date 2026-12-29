@@ -370,7 +370,8 @@ def main():
             super().error(message)
 
     ap = EvidenceParser(description="Publish a Bloodbank v3 event to NATS.")
-    ap.add_argument("--type", required=True,
+    ap.add_argument("--replay-envelope", metavar="PATH", help="publish exactly the bytes of a previously frozen incident event envelope")
+    ap.add_argument("--type", required=False,
                     help="bloodbank.<domain>.<entity>.<action> (4 tokens), or the "
                          "5-token subject form bloodbank.<evt|cmd|rpy>.<domain>."
                          "<entity>.<action> (kind is then taken from the marker)")
@@ -443,6 +444,36 @@ def main():
     # and reports success while nothing was ever published.
     fail_rc = 1 if a.strict else 0   # bus-boundary failures only
     usage_rc = 1                     # caller-side errors, always loud
+
+    if a.replay_envelope:
+        if (a.type is not None or a.data is not None or a.kind is not None or a.check or
+                a.feedback_submission or a.feedback_evidence or not a.ack or not a.strict):
+            print("bb-emit: replay requires --ack --strict and no type/data/check overrides", file=sys.stderr)
+            return usage_rc
+        try:
+            body = Path(a.replay_envelope).read_bytes()
+            envelope = json.loads(body)
+            if not isinstance(envelope, dict) or envelope.get("type") not in {
+                "bloodbank.system.incident.opened", "bloodbank.system.incident.recorded",
+                "bloodbank.system.incident.resolved", "bloodbank.system.incident.reopened",
+                "bloodbank.system.incident.corrected", "bloodbank.system.incident.report_linked",
+            } or envelope.get("kind") != "event":
+                raise ValueError("not an incident event")
+            if _ASSERT_CONTRACT is None or _VALIDATE_ENVELOPE is None:
+                raise ValueError("validation unavailable")
+            _ASSERT_CONTRACT(envelope)
+            _VALIDATE_ENVELOPE(envelope)
+            event_type = envelope["type"]
+            subject = "bloodbank.evt." + event_type[len("bloodbank."):]
+            receipt = _nats_publish_acked(subject, body, a.host, a.port, envelope["id"], _ACK_STREAMS["event"])
+        except Exception as exc:
+            print(f"bb-emit: incident replay unconfirmed ({type(exc).__name__})", file=sys.stderr)
+            return usage_rc
+        print(json.dumps({"id": envelope["id"], "type": event_type, "subject": subject, **receipt}, separators=(",", ":")))
+        return 0
+    if not a.type:
+        print("bb-emit: --type is required unless replaying an envelope", file=sys.stderr)
+        return usage_rc
 
     if a.feedback_evidence:
         # This branch precedes generic stdin parsing and both publish paths.

@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/_common/incident.v1.json",
+  "title": "Source-linked incident fact payloads",
+  "$defs": {
+    "id": {"$ref": "types.v1.json#/$defs/uuid"},
+    "text": {"type": "string", "minLength": 1, "maxLength": 65536},
+    "short_text": {"type": "string", "minLength": 1, "maxLength": 512},
+    "source_ref": {
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string", "minLength": 1, "maxLength": 64},
+        "event_id": {"$ref": "#/$defs/id"},
+        "session_id": {"type": "string", "minLength": 1, "maxLength": 512},
+        "turn_id": {"type": "string", "minLength": 1, "maxLength": 512},
+        "uri": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "occurred_at": {"$ref": "types.v1.json#/$defs/timestamp"},
+        "availability": {"enum": ["available", "missing", "redacted"]},
+        "note": {"$ref": "#/$defs/short_text"}
+      },
+      "required": ["kind", "availability"],
+      "additionalProperties": false
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "incident_id": {"$ref": "#/$defs/id"},
+        "project_id": {"$ref": "#/$defs/short_text"},
+        "occurred_at": {"$ref": "types.v1.json#/$defs/timestamp"},
+        "summary": {"$ref": "#/$defs/short_text"},
+        "body": {"$ref": "#/$defs/text"},
+        "source_refs": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/source_ref"}},
+        "title": {"$ref": "#/$defs/short_text"},
+        "severity": {"$ref": "#/$defs/short_text"},
+        "hosts": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/short_text"}},
+        "components": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/short_text"}},
+        "symptoms": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/short_text"}},
+        "source_prompt": {"$ref": "#/$defs/source_ref"},
+        "entry_kind": {"enum": ["investigation_started", "finding", "action", "check", "note"]},
+        "result": {"$ref": "#/$defs/text"},
+        "action_event_id": {"$ref": "#/$defs/id"},
+        "previous_state_event_id": {"$ref": "#/$defs/id"},
+        "occurrence_id": {"$ref": "#/$defs/id"},
+        "supersedes_event_id": {"$ref": "#/$defs/id"},
+        "publication_event_id": {"$ref": "#/$defs/id"},
+        "artifact_id": {"$ref": "#/$defs/short_text"},
+        "revision": {"type": "integer", "minimum": 1},
+        "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "entry_url": {"type": "string", "format": "uri", "pattern": "^https://", "maxLength": 2048}
+      },
+      "required": ["incident_id", "project_id", "occurred_at", "summary", "body", "source_refs"],
+      "additionalProperties": false
+    }
+  }
+}

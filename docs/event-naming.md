@@ -136,6 +136,14 @@ event routes:
 | `bloodbank.reporting.report.failed`    | `bloodbank.evt.reporting.report.failed`      |
 | `bloodbank.reporting.journal.received`  | `bloodbank.evt.reporting.journal.received`   |
 | `bloodbank.reporting.incident.observed` | `bloodbank.evt.reporting.incident.observed`  |
+| `bloodbank.system.incident.opened` | `bloodbank.evt.system.incident.opened` |
+| `bloodbank.system.incident.recorded` | `bloodbank.evt.system.incident.recorded` |
+| `bloodbank.system.incident.resolved` | `bloodbank.evt.system.incident.resolved` |
+| `bloodbank.system.incident.reopened` | `bloodbank.evt.system.incident.reopened` |
+| `bloodbank.system.incident.corrected` | `bloodbank.evt.system.incident.corrected` |
+| `bloodbank.system.incident.report_linked` | `bloodbank.evt.system.incident.report_linked` |
+
+The `system.incident` facts are a separate source-linked operational incident lifecycle; they do not change `reporting.incident.observed`. `opened` establishes the source prompt and initial state; `recorded` captures investigations, findings, applied actions and checks; `resolved` names the applied action and prior state; `reopened` names the prior resolution and recurrence; `corrected` supersedes a fact without erasing it; `report_linked` identifies a verified publication and its input manifest. Consumers must preserve all facts, detect missing or competing predecessor links, and never infer source content. Source references retain native IDs and explicit availability. Producers can freeze a complete valid envelope to a durable file before first send and call `bb-emit --replay-envelope <file> --ack --strict`; the exact file bytes and event ID are reused. This mode validates the envelope and fails closed on validation or absent PubAck.
 
 These lifecycle events use strict, privacy-preserving telemetry. Maintenance
 failures identify a structured phase and code. Setup and preflight failures
@@ -524,7 +532,7 @@ covers every inbound human message, texts included.
 `created`, `resumed`, `started`, `ended`, `completed`, `failed`, `canceled`,
 `generated`, `appended`, `received`, `sent`, `granted`, `denied`, `opened`,
 `closed`, `spawned`, `exited`, `checked_out`, `requested`, `invoked`,
-`recorded`, `triaged`, `updated`, `reached`, `resolved`, `detected`,
+`recorded`, `triaged`, `updated`, `reached`, `resolved`, `reopened`, `corrected`, `report_linked`, `detected`,
 `flagged`, `routed`, `breached`, `observed`, `clocked_in`, `clocked_out`, `enrolled`, `verified`,
 `collision` and `mismatch` (the only nouns here, registered for `project.device` alone: `project.device.collision`,
 an enrollment clashed with an enrolled device; `project.device.mismatch`, an enroll command's device identity

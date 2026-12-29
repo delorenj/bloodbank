@@ -156,7 +156,7 @@ EVENT_ACTIONS = frozenset({
     "generated", "appended", "received", "sent", "granted", "denied",
     "opened", "closed", "spawned", "exited", "checked_out",
     "requested", "invoked", "recorded", "triaged",
-    "updated", "reached", "resolved",
+    "updated", "reached", "resolved", "reopened", "corrected", "report_linked",
     "detected", "flagged", "routed", "breached", "observed", "clocked_in", "clocked_out", "enrolled", "verified",
     "delegated", "raised", "released", "expired", "exhausted",
     "skipped", "annotated", "notified",
