@@ -2994,6 +2994,35 @@ def _validate_ticket_relationships(envelope: dict) -> None:
                     refuse("history root missing from cut vector")
 
 
+def _validate_incident_sources(envelope: dict) -> None:
+    """Check source relationships that JSON Schema cannot express."""
+    if not envelope.get("type", "").startswith("bloodbank.system.incident."):
+        return
+    import hashlib
+
+    data = envelope["data"]
+    if envelope.get("ordering_key") != "incident:" + data["incident_id"]:
+        raise EnvelopeInvalid("incident ordering_key does not match incident_id")
+    references = list(data.get("source_refs", []))
+    if data.get("source_prompt"):
+        references.append(data["source_prompt"])
+    for ref in references:
+        text = ref.get("text")
+        if text is not None:
+            expected = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            if ref.get("text_sha256") != expected:
+                raise EnvelopeInvalid("incident source text_sha256 does not match stored UTF-8 text")
+        private = ref.get("private_ref")
+        if private is not None:
+            if (not re.fullmatch(r"(?:git|artifact):[a-zA-Z0-9][a-zA-Z0-9._/@:%+-]*", private)
+                    or "://" in private or private.split(":", 1)[1].startswith(("/", "~"))):
+                raise EnvelopeInvalid("incident private_ref must be an opaque source locator")
+        if ref.get("uri") is not None:
+            # Reference metadata is not a place for bearer links or presigned URLs.
+            if re.search(r"[?#]|://[^/]*@|/share/|X-Amz-|signature=|token=", ref["uri"], re.IGNORECASE):
+                raise EnvelopeInvalid("incident source uri must not contain bearer or presigned parameters")
+
+
 def validate_envelope(envelope: dict) -> None:
     """Stdlib contract assertions + optional JSON Schema validation.
 
@@ -3035,6 +3064,7 @@ def validate_envelope(envelope: dict) -> None:
             f"at {loc}: {first.message}"
         )
     _validate_ticket_relationships(envelope)
+    _validate_incident_sources(envelope)
 
 
 def load_schema_for(ce_type: str) -> dict:

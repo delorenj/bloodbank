@@ -20,7 +20,7 @@
         "relation": {"enum": ["reported_by", "derived_from", "supports", "contradicts", "caused_by", "supersedes", "related_to", "publication_of"]},
         "text": {"type": "string", "minLength": 1, "maxLength": 32768},
         "text_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "private_ref": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(git|artifact):[^\\s?#]+$"}
+        "private_ref": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(git|artifact):[a-zA-Z0-9][a-zA-Z0-9._/@:%+-]*$"}
       },
       "required": ["kind", "availability"],
       "additionalProperties": false

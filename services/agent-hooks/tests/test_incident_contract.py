@@ -34,7 +34,7 @@ def event(action):
             "time": "2026-12-28T00:00:00Z", "correlationid": ID, "producer": "incident",
             "service": "incident", "domain": "system", "kind": "event",
             "data": {"incident_id": ID, "project_id": "infra", "occurred_at": "2026-12-28T00:00:00Z",
-                     "summary": "summary", "body": "body", "source_refs": [], **EXTRAS[action]}}
+                     "summary": "summary", "body": "body", "source_refs": [], **copy.deepcopy(EXTRAS[action])}}
 
 
 class IncidentContract(unittest.TestCase):
@@ -88,7 +88,8 @@ class IncidentContract(unittest.TestCase):
         valid = json.dumps(envelope).encode()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "event.json"
-            for raw, expected in [(valid, 0), (b" " * 65537, 1),
+            for raw, expected in [(valid, 0), (valid.decode().encode('utf-16'), 1),
+                                  (valid.decode().encode('utf-32'), 1), (b" " * 65537, 1),
                                   (valid.replace(b'"data":', b'"bad":NaN,"data":'), 1),
                                   (valid.replace(b'"data":', b'"extra":1,"extra":2,"data":'), 1)]:
                 path.write_bytes(raw)
@@ -107,6 +108,26 @@ class IncidentContract(unittest.TestCase):
         opened["data"]["source_prompt"].update(text="exact available prompt", text_sha256="a" * 64,
                                                  private_ref="artifact:opaque-source-revision", relation="reported_by")
         self.assertEqual(list(self.validators["opened"].iter_errors(opened)), [])
+
+    def test_canonical_source_digest_and_private_locator(self):
+        import hashlib
+        sys.path.insert(0, str(ROOT / "services" / "agent-hooks"))
+        from core.validate import validate_envelope, EnvelopeInvalid
+        opened = event("opened")
+        opened.update(actor={"type": "service", "agent_id": "incident"},
+                      ordering_key=f"incident:{ID}", subject="bloodbank.evt.system.incident.opened")
+        prompt = opened["data"]["source_prompt"]
+        prompt.update(text="verified text", text_sha256=hashlib.sha256(b"verified text").hexdigest(),
+                      private_ref="git:owner/repo@abcdef:Notes/source.json")
+        validate_envelope(opened)
+        prompt["text_sha256"] = "0" * 64
+        with self.assertRaises(EnvelopeInvalid):
+            validate_envelope(opened)
+        prompt["text_sha256"] = hashlib.sha256(b"verified text").hexdigest()
+        for bad in ["artifact:https://example.com/share/token", "git:/home/operator/private", "git:~/private"]:
+            prompt["private_ref"] = bad
+            with self.subTest(locator=bad), self.assertRaises(EnvelopeInvalid):
+                validate_envelope(opened)
 
     def test_predecessors_restricted_and_digest_validated(self):
         for action in ("opened", "recorded", "corrected", "report_linked"):
