@@ -263,7 +263,8 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
 
     ce_type, bucket_prefix = mapping
     native_id = adapter.native_session_id(payload)
-    session = SessionState(path=adapter.get_session_path(payload), native_id=native_id)
+    session = SessionState(path=adapter.get_session_path(payload), native_id=native_id,
+                           archive_dir=adapter.sessions_dir)
 
     resume = isinstance(payload, dict) and payload.get("source") == "resume"
     if adapter.should_reset_session(ce_type, hook_name) and not (resume and native_id == session.session_id):

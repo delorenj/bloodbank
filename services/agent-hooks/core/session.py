@@ -76,8 +76,9 @@ class SessionState:
     """
 
     def __init__(self, path: Path, *, working_directory: str | None = None,
-                 native_id: str | None = None):
+                 native_id: str | None = None, archive_dir: Path | None = None):
         self.path = path
+        self.archive_dir = archive_dir
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._cwd = working_directory or os.getcwd()
         self._native_id = native_id
@@ -99,11 +100,35 @@ class SessionState:
 
     def _load(self) -> dict[str, Any]:
         if not self.path.exists():
-            return self._fresh()
+            return self._keep_turns(self._fresh(), self._archived())
         try:
             return json.loads(self.path.read_text())
         except (OSError, json.JSONDecodeError):
             return self._fresh()
+
+    def _archived(self) -> dict[str, Any] | None:
+        """The state a previous end of this same native session left behind, if any."""
+        if not self.archive_dir or not self._native_id:
+            return None
+        name = hashlib.sha256(self._native_id.encode("utf-8")).hexdigest()
+        try:
+            value = json.loads((self.archive_dir / f"{name}.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    @staticmethod
+    def _keep_turns(fresh: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
+        """Carry turn identity across a restart of the SAME native session.
+
+        Compaction and resume fire SessionStart again without a new session id. Restarting the counter there
+        reissued `<session>:turn:1`, so every consumer that pairs a prompt with its reply by turn id saw one turn
+        with many prompts, and a reply that finished after a mid-turn compaction landed on the wrong turn."""
+        if previous and previous.get("session_id") == fresh["session_id"]:
+            for key in ("conversation_turn_number", "current_turn_id"):
+                if key in previous:
+                    fresh[key] = previous[key]
+        return fresh
 
     def _save(self) -> None:
         temporary = None
@@ -193,7 +218,7 @@ class SessionState:
     def reset(self, native_id: str | None = None) -> None:
         """Initialize state while preserving an authoritative native id."""
         self._native_id = native_id or self._native_id
-        self._data = self._fresh()
+        self._data = self._keep_turns(self._fresh(), self._data)
         self._save()
 
     def record_event(self, event_id: str) -> None:
