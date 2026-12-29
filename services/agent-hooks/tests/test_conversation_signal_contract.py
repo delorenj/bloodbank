@@ -77,6 +77,8 @@ class ConversationSignalContract(unittest.TestCase):
 
     def test_closed_envelope_and_required_cause(self):
         for mutate in (lambda e: e.update(private_transcript="private"),
+                       lambda e: e.update(idempotency_key="private transcript"),
+                       lambda e: e.update(ephemeral={"worktree": {"path": "/private/source"}}),
                        lambda e: e["actor"].update(raw_text="private"),
                        lambda e: e.update(causationid=None)):
             event = sample()
