@@ -112,7 +112,7 @@ ALLOWED_ENTITIES = frozenset({
     "call", "slop",
     # crank: a Wingman duty session and the lines it says to the operator;
     # genesis reuses alert (alert.raised) and approval (approval.requested|granted|denied|expired)
-    "duty", "alert",
+    "duty", "alert", "flag",
     # crank: one crank bound to one live interactive agent session (crank v2, BB-42)
     "binding", "provenance", "lineage", "start_decision", "parent", "state", "value_report",
     # messaging: one entity per chat platform (messaging.<platform>.received|notified)
@@ -154,6 +154,7 @@ TICKET_ENTITY_ACTIONS = {
 }
 ENTITY_DOMAINS.update({entity: frozenset({"ticket"}) for entity in TICKET_ENTITY_ACTIONS if entity != "binding"})
 ENTITY_DOMAINS["binding"] = frozenset({"ticket", "crank"})
+ENTITY_DOMAINS["flag"] = frozenset({"crank"})
 APP_LAUNCH_TYPE = "bloodbank.project.app_launch.recorded"
 GAME_EVENT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://33god.dev/bloodbank/game")
 
