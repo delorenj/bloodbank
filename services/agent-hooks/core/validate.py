@@ -3046,8 +3046,9 @@ def _validate_conversation_signal(envelope: dict) -> None:
         raise EnvelopeInvalid("conversation signal probability and threshold must be finite probabilities")
     if data["probability"] < data["threshold"]:
         raise EnvelopeInvalid("conversation signal may be emitted only for a positive match")
-    seed = "|".join((data["target_event_id"], data["bucket_id"], data["bucket_sha256"],
-                     data["excerpt_sha256"], data["classifier_version"], data["classifier_model"]))
+    seed = json.dumps([str(uuid.UUID(data["target_event_id"])), data["bucket_id"], data["bucket_sha256"],
+                       data["excerpt_sha256"], data["classifier_version"], data["classifier_model"]],
+                      ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     expected = str(uuid.uuid5(uuid.uuid5(uuid.NAMESPACE_URL, "https://33god.dev/conversation-signals/v1"), seed))
     if data["signal_id"] != expected:
         raise EnvelopeInvalid("conversation signal id does not match frozen source/bucket fingerprint")

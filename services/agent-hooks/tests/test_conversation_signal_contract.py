@@ -19,7 +19,7 @@ NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://33god.dev/conversation-signa
 
 
 def sample():
-    seed = "|".join((SOURCE, "pushback", BUCKET, EXCERPT, VERSION, MODEL))
+    seed = json.dumps([SOURCE, "pushback", BUCKET, EXCERPT, VERSION, MODEL], separators=(",", ":"))
     signal_id = str(uuid.uuid5(NAMESPACE, seed))
     ce_type = "bloodbank.conversation.signal.detected"
     return {
@@ -74,6 +74,37 @@ class ConversationSignalContract(unittest.TestCase):
             event["data"]["probability"] = probability
             with self.subTest(probability=probability), self.assertRaises((ContractViolation, EnvelopeInvalid)):
                 validate_envelope(event)
+
+    def test_closed_envelope_and_required_cause(self):
+        for mutate in (lambda e: e.update(private_transcript="private"),
+                       lambda e: e["actor"].update(raw_text="private"),
+                       lambda e: e.update(causationid=None)):
+            event = sample()
+            mutate(event)
+            with self.assertRaises((ContractViolation, EnvelopeInvalid)):
+                validate_envelope(event)
+
+    def test_identity_tuple_and_uuid_spelling_are_canonical(self):
+        ids = []
+        for version, model in (("a|b", "c"), ("a", "b|c")):
+            event = sample()
+            event["data"].update(classifier_version=version, classifier_model=model)
+            seed = json.dumps([SOURCE, "pushback", BUCKET, EXCERPT, version, model], separators=(",", ":"))
+            new_id = str(uuid.uuid5(NAMESPACE, seed))
+            event["id"] = event["data"]["signal_id"] = new_id
+            validate_envelope(event)
+            ids.append(new_id)
+        self.assertNotEqual(*ids)
+        event = sample()
+        target = "abcdefab-cdef-4abc-8abc-abcdefabcdef"
+        event["data"].update(target_event_id=target, source_event_ids=[target])
+        event["causationid"] = target
+        seed = json.dumps([target, "pushback", BUCKET, EXCERPT, VERSION, MODEL], separators=(",", ":"))
+        event["id"] = event["data"]["signal_id"] = str(uuid.uuid5(NAMESPACE, seed))
+        validate_envelope(event)
+        event["data"].update(target_event_id=target.upper(), source_event_ids=[target.upper()])
+        event["causationid"] = target.upper()
+        validate_envelope(event)
 
     def test_signal_entity_cannot_claim_another_domain(self):
         event = sample()
