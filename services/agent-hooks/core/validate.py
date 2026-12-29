@@ -65,6 +65,8 @@ ALLOWED_DOMAINS = frozenset({
     "cron",
     # watch: target-focused alerts over inbound messages of any provider
     "watch",
+    # evaluation: automated classifier cycles (one run per trigger) and the operator's judgment of them
+    "evaluation",
     "game",
     # reserved (registered but not yet emitted)
     "approval", "workspace", "memory",
@@ -128,6 +130,8 @@ ALLOWED_ENTITIES = frozenset({
     "implementation", "pack", "concept_pool", "item", "app_launch",
     # audio: one transcript harvest (wax note -> px harvest -> review form -> published tickets)
     "harvest", "feedback",
+    # evaluation: one classifier cycle, and one operator judgment of it
+    "run", "assessment",
 })
 
 GAME_ENTITY_ACTIONS = {
@@ -141,6 +145,7 @@ ENTITY_DOMAINS = {entity: frozenset({"game"}) for entity in GAME_ENTITY_ACTIONS}
 ENTITY_DOMAINS["app_launch"] = frozenset({"project"})
 ENTITY_DOMAINS["feedback"] = frozenset({"review"})
 ENTITY_DOMAINS["signal"] = frozenset({"conversation"})
+ENTITY_DOMAINS["run"] = ENTITY_DOMAINS["assessment"] = frozenset({"evaluation"})
 ENTITY_DOMAINS["device"] = frozenset({"project"})
 TICKET_ENTITY_ACTIONS = {
     "provenance": "recorded", "lineage": "updated", "binding": "recorded",
@@ -311,6 +316,8 @@ def assert_type_shape(ce_type: str) -> tuple[str, str, str]:
         raise ContractViolation("unregistered project.app_launch action (§11.5)")
     if entity == "feedback" and action != "send":
         raise ContractViolation("review.feedback registers only the send command")
+    if domain == "evaluation" and (entity not in ("run", "assessment") or action != "recorded"):
+        raise ContractViolation(f"unregistered evaluation entity/action pair {entity}.{action}")
     if entity == "device" and action not in PROJECT_DEVICE_ACTIONS:
         raise ContractViolation(
             f"unregistered project.device action {action!r} (registered: {sorted(PROJECT_DEVICE_ACTIONS)})"
@@ -3054,6 +3061,98 @@ def _validate_conversation_signal(envelope: dict) -> None:
         raise EnvelopeInvalid("conversation signal id does not match frozen source/bucket fingerprint")
 
 
+EVALUATION_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://33god.dev/evaluations/v1")
+
+
+def _evaluation_uuid(*parts: Any) -> str:
+    return str(uuid.uuid5(EVALUATION_NAMESPACE, json.dumps(list(parts), ensure_ascii=False, separators=(",", ":"))))
+
+
+def _validate_evaluation(envelope: dict) -> None:
+    """Identity, disposition and accounting rules of evaluation.* that JSON Schema cannot express."""
+    kind = envelope.get("type")
+    if kind not in ("bloodbank.evaluation.run.recorded", "bloodbank.evaluation.assessment.recorded"):
+        return
+
+    def refuse(message: str) -> None:
+        raise EnvelopeInvalid("evaluation " + message)
+
+    data = envelope["data"]
+    if envelope["ordering_key"] != "evaluation:" + data["evaluation_id"]:
+        refuse("ordering_key must name its evaluation_id")
+    if kind.endswith("assessment.recorded"):
+        if envelope["id"] != data["assessment_id"]:
+            refuse("assessment_id must equal the event id")
+        if envelope["causationid"] != _evaluation_uuid(data["evaluation_id"], data["evaluation_revision"]):
+            refuse("assessment cause must be the judged run revision")
+        if (data["bucket_id"] is None) != (data["bucket_sha256"] is None):
+            refuse("assessment names a bucket and its fingerprint together")
+        if data["has_rationale"] != (data["rationale_sha256"] is not None):
+            refuse("assessment rationale marker and digest disagree")
+        if data["supersedes"] == data["assessment_id"]:
+            refuse("assessment cannot supersede itself")
+        return
+
+    evaluator, trigger, status = data["evaluator"]["id"], data["trigger"], data["status"]
+    if data["evaluation_id"] != _evaluation_uuid(evaluator, trigger["key"]):
+        refuse("evaluation_id does not match its evaluator and trigger")
+    if envelope["id"] != _evaluation_uuid(data["evaluation_id"], data["revision"]):
+        refuse("event id does not match its revision")
+    if (envelope["source"], envelope["producer"], envelope["service"], envelope["actor"]["agent_id"]) != (
+            "urn:33god:service:" + evaluator, evaluator, evaluator, "bloodbank.service." + evaluator):
+        refuse("producer identity must be its evaluator")
+    if envelope["causationid"] != trigger["event_id"]:
+        refuse("cause must be its trigger event")
+    if trigger["event_id"] is not None and trigger["key"] != trigger["event_id"]:
+        refuse("trigger key must be its event id when there is one")
+    if (data["source"]["project_state"] == "resolved") != (data["source"]["project_id"] is not None):
+        refuse("project_state and project_id disagree")
+    results = data["results"]
+    if len({row["bucket_id"] for row in results}) != len(results):
+        refuse("lists a bucket twice")
+    taxonomy = data["taxonomy"]
+    if taxonomy is None:
+        if results:
+            refuse("has bucket results without a taxonomy")
+    elif (len(results) != taxonomy["bucket_count"]
+          or sum(row["disposition"] != "disabled" for row in results) != taxonomy["enabled_count"]):
+        refuse("must dispose of every configured bucket exactly once")
+    for row in results:
+        disposition, probability = row["disposition"], row["probability"]
+        if (disposition in ("matched", "no_match")) != (probability is not None):
+            refuse("probability belongs to an evaluated bucket and to no other")
+        if probability is not None and (probability >= row["threshold"]) != (disposition == "matched"):
+            refuse("disposition contradicts its probability and threshold")
+        if disposition in ("not_evaluated", "failed") and row["reason"] is None:
+            refuse("unevaluated bucket must say why")
+        if row["signal_id"] is not None and disposition != "matched":
+            refuse("only a matched bucket carries a signal")
+    open_rows = any(row["disposition"] in ("pending", "failed") for row in results)
+    scored = any(row["probability"] is not None for row in results)
+    if status == "completed" and (open_rows or data["retrying"]):
+        refuse("completed run still has unfinished buckets")
+    if status == "partial" and not (open_rows and scored):
+        refuse("partial run needs both scored and unfinished buckets")
+    if status in ("excluded", "gap", "rejected", "waiting") and scored:
+        refuse(f"{status} run cannot carry scores")
+    if status in ("failed", "excluded", "gap", "rejected", "invalidated", "partial") and data["reason"] is None:
+        refuse(f"{status} run must say why")
+    usage, attempts = data["usage"], data["attempts"]
+    if usage["attempts"] != usage["succeeded"] + usage["failed"] + usage["unknown"]:
+        refuse("attempt outcomes do not add up")
+    if len(attempts) != min(usage["attempts"], 64):
+        refuse("must carry its newest attempts, up to 64")
+    sequences = [row["sequence"] for row in attempts]
+    if sequences != sorted(set(sequences)) or (sequences and sequences[-1] != usage["attempts"]):
+        refuse("attempts must be in sequence and end at the newest")
+    if any((row["outcome"] == "succeeded") == (row["error_code"] is not None) and row["outcome"] != "unknown"
+           for row in attempts):
+        refuse("a failed attempt needs an error code and a successful one has none")
+    for known, fields in (("attempts_with_tokens", ("input_tokens", "output_tokens")), ("attempts_with_cost", ("cost_usd",))):
+        if usage[known] > usage["attempts"] or any((usage[known] == 0) != (usage[field] is None) for field in fields):
+            refuse("unreported usage must stay null, never zero")
+
+
 def validate_envelope(envelope: dict) -> None:
     """Stdlib contract assertions + optional JSON Schema validation.
 
@@ -3097,6 +3196,7 @@ def validate_envelope(envelope: dict) -> None:
     _validate_ticket_relationships(envelope)
     _validate_incident_sources(envelope)
     _validate_conversation_signal(envelope)
+    _validate_evaluation(envelope)
 
 
 def load_schema_for(ce_type: str) -> dict:
