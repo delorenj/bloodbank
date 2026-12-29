@@ -77,6 +77,37 @@ class IncidentContract(unittest.TestCase):
                 self.assertEqual(publish.call_args.args[1], raw)
                 self.assertEqual(publish.call_args.args[4], ID)
 
+    def test_replay_check_is_read_only_and_limits_json(self):
+        loader = importlib.machinery.SourceFileLoader("bb_emit_incident_check", str(ROOT / "bin" / "bb-emit"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        envelope = event("opened")
+        envelope.update(actor={"type": "service", "agent_id": "incident"},
+                        ordering_key=f"incident:{ID}", subject="bloodbank.evt.system.incident.opened")
+        valid = json.dumps(envelope).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "event.json"
+            for raw, expected in [(valid, 0), (b" " * 65537, 1),
+                                  (valid.replace(b'"data":', b'"bad":NaN,"data":'), 1),
+                                  (valid.replace(b'"data":', b'"extra":1,"extra":2,"data":'), 1)]:
+                path.write_bytes(raw)
+                with patch.object(sys, "argv", ["bb-emit", "--replay-envelope", str(path), "--ack", "--strict", "--check"]), \
+                        patch.object(module, "_nats_publish_acked") as publish:
+                    self.assertEqual(module.main(), expected)
+                    publish.assert_not_called()
+
+    def test_investigation_predecessor_and_preserved_source(self):
+        changed = event("recorded")
+        changed["data"].update(entry_kind="investigation_started", previous_state_event_id=ID)
+        self.assertEqual(list(self.validators["recorded"].iter_errors(changed)), [])
+        del changed["data"]["previous_state_event_id"]
+        self.assertTrue(list(self.validators["recorded"].iter_errors(changed)))
+        opened = event("opened")
+        opened["data"]["source_prompt"].update(text="exact available prompt", text_sha256="a" * 64,
+                                                 private_ref="artifact:opaque-source-revision", relation="reported_by")
+        self.assertEqual(list(self.validators["opened"].iter_errors(opened)), [])
+
     def test_predecessors_restricted_and_digest_validated(self):
         for action in ("opened", "recorded", "corrected", "report_linked"):
             changed = event(action)

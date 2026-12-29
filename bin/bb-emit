@@ -446,13 +446,25 @@ def main():
     usage_rc = 1                     # caller-side errors, always loud
 
     if a.replay_envelope:
-        if (a.type is not None or a.data is not None or a.kind is not None or a.check or
+        if (a.type is not None or a.data is not None or a.kind is not None or
                 a.feedback_submission or a.feedback_evidence or not a.ack or not a.strict):
-            print("bb-emit: replay requires --ack --strict and no type/data/check overrides", file=sys.stderr)
+            print("bb-emit: replay requires --ack --strict and no type/data overrides", file=sys.stderr)
             return usage_rc
         try:
-            body = Path(a.replay_envelope).read_bytes()
-            envelope = json.loads(body)
+            with Path(a.replay_envelope).open('rb') as replay_file:
+                body = replay_file.read(65537)
+            if len(body) > 65536:
+                raise ValueError("incident envelope exceeds 64KiB")
+            def reject_constant(value):
+                raise ValueError("non-finite JSON number")
+            def reject_duplicate(pairs):
+                value = {}
+                for key, item in pairs:
+                    if key in value:
+                        raise ValueError("duplicate JSON key")
+                    value[key] = item
+                return value
+            envelope = json.loads(body, parse_constant=reject_constant, object_pairs_hook=reject_duplicate)
             if not isinstance(envelope, dict) or envelope.get("type") not in {
                 "bloodbank.system.incident.opened", "bloodbank.system.incident.recorded",
                 "bloodbank.system.incident.resolved", "bloodbank.system.incident.reopened",
@@ -465,6 +477,9 @@ def main():
             _VALIDATE_ENVELOPE(envelope)
             event_type = envelope["type"]
             subject = "bloodbank.evt." + event_type[len("bloodbank."):]
+            if a.check:
+                print(json.dumps({"id": envelope["id"], "type": event_type, "subject": subject, "state": "validated"}, separators=(",", ":")))
+                return 0
             receipt = _nats_publish_acked(subject, body, a.host, a.port, envelope["id"], _ACK_STREAMS["event"])
         except Exception as exc:
             print(f"bb-emit: incident replay unconfirmed ({type(exc).__name__})", file=sys.stderr)

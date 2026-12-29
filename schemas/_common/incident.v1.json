@@ -15,8 +15,12 @@
         "turn_id": {"type": "string", "minLength": 1, "maxLength": 512},
         "uri": {"type": "string", "minLength": 1, "maxLength": 2048},
         "occurred_at": {"$ref": "types.v1.json#/$defs/timestamp"},
-        "availability": {"enum": ["available", "missing", "redacted"]},
-        "note": {"$ref": "#/$defs/short_text"}
+        "availability": {"enum": ["available", "missing", "redacted", "archived"]},
+        "note": {"$ref": "#/$defs/short_text"},
+        "relation": {"enum": ["reported_by", "derived_from", "supports", "contradicts", "caused_by", "supersedes", "related_to", "publication_of"]},
+        "text": {"type": "string", "minLength": 1, "maxLength": 32768},
+        "text_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "private_ref": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(git|artifact):[^\\s?#]+$"}
       },
       "required": ["kind", "availability"],
       "additionalProperties": false
@@ -36,7 +40,7 @@
         "components": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/short_text"}},
         "symptoms": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/short_text"}},
         "source_prompt": {"$ref": "#/$defs/source_ref"},
-        "entry_kind": {"enum": ["investigation_started", "finding", "action", "check", "note"]},
+        "entry_kind": {"enum": ["investigation_started", "finding", "hypothesis", "action", "check", "occurrence", "note"]},
         "result": {"$ref": "#/$defs/text"},
         "action_event_id": {"$ref": "#/$defs/id"},
         "previous_state_event_id": {"$ref": "#/$defs/id"},
