@@ -505,7 +505,7 @@ loads a library by hand. Python helpers: `connect`, `redis_url`,
 
 1. **ASM**: `core/asm.lua`, run as `asm._SCRIPT = Script(...)`.
 2. **crank**: `delorenj/crank bin/crank.lua`, Library `crank`
-   (`crank_apply`, `crank_resolve`, `crank_scan`).
+   (`crank_attach`, `crank_fire`, `crank_end`, `crank_get`).
 
 An outside consumer imports it by path:
 
@@ -514,7 +514,7 @@ import sys; sys.path.insert(0, "<bloodbank>/services/agent-hooks")
 from core.statekit import Library, connect
 lib = Library("crank", "/path/to/crank.lua")
 with connect() as conn:
-    lib.call(conn, "crank_resolve", [], [payload_json], ro=True)
+    lib.call(conn, "crank_get", [], [zellij_session, "terminal_3"], ro=True)
 ```
 
 ### The prelude (`sk`)
