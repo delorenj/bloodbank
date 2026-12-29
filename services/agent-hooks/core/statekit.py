@@ -1,7 +1,7 @@
 """statekit -- the shared kit for 33GOD Redis state machines (stdlib only).
 
 Extracted from the ASM (consumer 1) so the next machine does not rediscover
-its plumbing; crank (consumer 2, ~/.agents/tools/jev-clairic/bin/crank.lua) is
+its plumbing; crank (consumer 2, delorenj/crank bin/crank.lua) is
 the first to be built on it. A machine is:
 
   * a Lua ARBITER, the only writer of its keys. Proposers (hooks, CLIs, UIs,

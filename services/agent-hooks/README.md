@@ -504,7 +504,7 @@ loads a library by hand. Python helpers: `connect`, `redis_url`,
 ### Consumers
 
 1. **ASM**: `core/asm.lua`, run as `asm._SCRIPT = Script(...)`.
-2. **crank**: `~/.agents/tools/jev-clairic/bin/crank.lua`, Library `crank`
+2. **crank**: `delorenj/crank bin/crank.lua`, Library `crank`
    (`crank_apply`, `crank_resolve`, `crank_scan`).
 
 An outside consumer imports it by path:
