@@ -71,7 +71,7 @@ ALLOWED_DOMAINS = frozenset({
 })
 
 ALLOWED_ENTITIES = frozenset({
-    "thread", "turn", "message",
+    "thread", "turn", "message", "signal",
     "invocation",
     "session", "process", "stdout", "stderr",
     "request", "response", "usage", "allowance",
@@ -140,6 +140,7 @@ GAME_ENTITY_ACTIONS = {
 ENTITY_DOMAINS = {entity: frozenset({"game"}) for entity in GAME_ENTITY_ACTIONS}
 ENTITY_DOMAINS["app_launch"] = frozenset({"project"})
 ENTITY_DOMAINS["feedback"] = frozenset({"review"})
+ENTITY_DOMAINS["signal"] = frozenset({"conversation"})
 ENTITY_DOMAINS["device"] = frozenset({"project"})
 TICKET_ENTITY_ACTIONS = {
     "provenance": "recorded", "lineage": "updated", "binding": "recorded",
@@ -3023,6 +3024,35 @@ def _validate_incident_sources(envelope: dict) -> None:
                 raise EnvelopeInvalid("incident source uri must not contain bearer or presigned parameters")
 
 
+def _validate_conversation_signal(envelope: dict) -> None:
+    """Bind a detected classification to its source and deterministic identity."""
+    if envelope.get("type") != "bloodbank.conversation.signal.detected":
+        return
+    import hashlib
+
+    data = envelope["data"]
+    if str(uuid.UUID(envelope["id"])) != str(uuid.UUID(data["signal_id"])):
+        raise EnvelopeInvalid("conversation signal_id must equal event id")
+    if str(uuid.UUID(envelope["causationid"])) != str(uuid.UUID(data["target_event_id"])):
+        raise EnvelopeInvalid("conversation signal cause must be its completed turn")
+    if str(uuid.UUID(data["target_event_id"])) not in {str(uuid.UUID(ref)) for ref in data["source_event_ids"]}:
+        raise EnvelopeInvalid("conversation signal sources omit completed turn")
+    if envelope["ordering_key"] != "conversation_signal:" + data["thread_id"]:
+        raise EnvelopeInvalid("conversation signal ordering key must name source thread")
+    import math
+
+    if any(type(data[name]) not in (float, int) or not math.isfinite(data[name])
+           or not 0 <= data[name] <= 1 for name in ("probability", "threshold")):
+        raise EnvelopeInvalid("conversation signal probability and threshold must be finite probabilities")
+    if data["probability"] < data["threshold"]:
+        raise EnvelopeInvalid("conversation signal may be emitted only for a positive match")
+    seed = "|".join((data["target_event_id"], data["bucket_id"], data["bucket_sha256"],
+                     data["excerpt_sha256"], data["classifier_version"], data["classifier_model"]))
+    expected = str(uuid.uuid5(uuid.uuid5(uuid.NAMESPACE_URL, "https://33god.dev/conversation-signals/v1"), seed))
+    if data["signal_id"] != expected:
+        raise EnvelopeInvalid("conversation signal id does not match frozen source/bucket fingerprint")
+
+
 def validate_envelope(envelope: dict) -> None:
     """Stdlib contract assertions + optional JSON Schema validation.
 
@@ -3065,6 +3095,7 @@ def validate_envelope(envelope: dict) -> None:
         )
     _validate_ticket_relationships(envelope)
     _validate_incident_sources(envelope)
+    _validate_conversation_signal(envelope)
 
 
 def load_schema_for(ce_type: str) -> dict:
