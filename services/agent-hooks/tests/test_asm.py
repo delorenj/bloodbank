@@ -1097,6 +1097,54 @@ class RecordFailOpenTest(RedisTestCase):
                 with Connection(URL) as conn:
                     self.assertEqual(conn.command("EXISTS", f"{self.prefix}asm:a:{scope}"), 0)
 
+    def test_live_owner_session_end_retires_metadata_without_killing_owner(self):
+        env = {"BLOODBANK_ASM": "true", "ASM_REDIS_URL": URL, "BB_HOOK_PARENT_PID": "42"}
+        table = {42: ("claude", 1, 123)}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(asm, "proc_stat", side_effect=table.get), mock.patch.object(asm, "dispatch"):
+            payload = {"session_id": "one"}
+            asm.record("claude", "bloodbank.conversation.turn.started", None, payload, prefix=self.prefix, native_session_id="one", correlationid="corr")
+            asm.record("claude", "bloodbank.conversation.turn.completed", None, payload, prefix=self.prefix, native_session_id="one", correlationid="corr", hook_name="Stop")
+            with Connection(URL) as c:
+                self.assertEqual(c.command("HGET", f"{self.prefix}asm:a:claude:p:42.123", "session_id"), "one")
+            asm.record("claude", "bloodbank.agent.session.ended", None, payload, prefix=self.prefix, native_session_id="one", correlationid="corr", hook_name="SessionEnd")
+            with Connection(URL) as c:
+                key = f"{self.prefix}asm:a:claude:p:42.123"
+                self.assertEqual(c.command("HGET", key, "session_id"), "")
+                self.assertEqual(c.command("HGET", key, "correlationid"), "")
+                self.assertEqual(c.command("HGET", key, "state"), "unknown")
+                asm.fire(c, "claude:p:42.123", "discover", {"cli": "claude", "pid": 42, "starttime": 123, "basis": "discovered"}, prefix=self.prefix)
+                self.assertEqual(c.command("HGET", key, "session_id"), "")
+
+    def test_profile_end_and_late_old_session_preserve_new_session(self):
+        env = {"BLOODBANK_ASM": "true", "ASM_REDIS_URL": URL,
+               "HERMES_HOME": "/profiles/example-pm", "BB_HOOK_PARENT_PID": "42"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(asm, "dispatch"):
+            scope = "hermes:a:example-pm"
+            for sid in ("one", "two"):
+                asm.record("hermes", "bloodbank.conversation.turn.started", None, {"session_id": sid}, prefix=self.prefix, native_session_id=sid, correlationid=sid)
+            asm.record("hermes", "bloodbank.agent.session.ended", None, {"session_id": "one"}, prefix=self.prefix, native_session_id="one", correlationid="one", hook_name="on_session_finalize")
+            with Connection(URL) as c:
+                key = f"{self.prefix}asm:a:{scope}"
+                self.assertEqual(c.command("HGET", key, "session_id"), "two")
+                self.assertEqual(c.command("HGET", key, "state"), "working")
+            asm.record("hermes", "bloodbank.agent.session.ended", None, {"session_id": "two"}, prefix=self.prefix, native_session_id="two", correlationid="two", hook_name="on_session_finalize")
+            with Connection(URL) as c:
+                self.assertEqual(c.command("HGET", key, "session_id"), "")
+                self.assertEqual(c.command("HGET", key, "state"), "unknown")
+
+    def test_distinct_long_and_digest_literal_sessions_do_not_collide(self):
+        import hashlib
+        long_id = "x" * 100
+        literal = "sha256:" + hashlib.sha256(long_id.encode()).hexdigest()
+        self.assertNotEqual(asm.session_scope("claude", long_id), asm.session_scope("claude", literal))
+        env = {"BLOODBANK_ASM": "true", "ASM_REDIS_URL": URL, "BB_HOOK_PARENT_PID": "99999999"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(asm, "proc_stat", return_value=None), mock.patch.object(asm, "dispatch"):
+            for sid in (long_id, literal):
+                asm.record("claude", "bloodbank.conversation.turn.started", None, {"session_id": sid}, prefix=self.prefix, native_session_id=sid)
+            asm.record("claude", "bloodbank.agent.session.ended", None, {"session_id": long_id}, prefix=self.prefix, native_session_id=long_id, hook_name="SessionEnd")
+            with Connection(URL) as c:
+                self.assertEqual(c.command("HGET", f"{self.prefix}asm:a:{asm.session_scope('claude', literal)}", "session_id"), literal)
+
     def test_record_ignores_an_unmapped_event_type(self):
         with mock.patch.dict(os.environ, {"BLOODBANK_ASM": "true",
                                           "ASM_REDIS_URL": URL}):

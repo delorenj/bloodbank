@@ -80,6 +80,10 @@ local function s(v)
 end
 
 local prev          = cur['state']
+-- Refuse an unmatched or identity-less end before any writes, including the
+-- main-lane initialization below.
+if sig == 'session_end' and
+   (s(meta.session_id) == '' or s(meta.session_id) ~= (cur['session_id'] or '')) then return nil end
 local turn          = num('turn')
 local tools         = num('tools')
 local blocked_until = num('blocked_until')   -- a BELL: answered by being seen
@@ -122,6 +126,13 @@ local is_sub = (lane ~= '' and lane ~= 'main' and lane ~= main_lane)
 -- next turn boundary always repairs it.
 
 local gate_ms = tonumber(meta.gate_ms) or (12 * 3600 * 1000)
+
+-- A late end for session A must not clear session B that already took over
+-- the same live process/profile row. Session end is not process death.
+if sig == 'session_end' then
+  turn, tools, blocked_until, err_ms, gated_until = 0, 0, 0, 0, 0
+  redis.call('DEL', lkey)
+end
 
 if sig == 'start' then
   turn, tools, blocked_until, err_ms, gated_until = 0, 0, 0, 0, 0
@@ -241,6 +252,9 @@ if sig == 'discover' then
   -- does nothing but refresh the TTL and the liveness index, which is the
   -- entire point.
   if prev == nil or prev == '' then level = 'unknown' else level = prev end
+elseif sig == 'session_end' then
+  -- The owner may still host other work; represent a live, sessionless owner.
+  level = 'unknown'
 elseif sig == 'gone' then
   -- A DIRECT OBSERVATION that the process is no longer in /proc, which is the
   -- one fact no bus consumer can ever learn. Terminal.
@@ -292,8 +306,8 @@ redis.call('HSET', hkey,
   'zellij_session', s(meta.zellij_session),
   'zellij_pane',    s(meta.zellij_pane),
   -- Never replace previously observed identity with an empty sweep update.
-  'correlationid',  (s(meta.correlationid) ~= '' and s(meta.correlationid)) or cur['correlationid'] or '',
-  'session_id',     (s(meta.session_id) ~= '' and s(meta.session_id)) or cur['session_id'] or '',
+  'correlationid',  (sig == 'session_end' and '') or (s(meta.correlationid) ~= '' and s(meta.correlationid)) or cur['correlationid'] or '',
+  'session_id',     (sig == 'session_end' and '') or (s(meta.session_id) ~= '' and s(meta.session_id)) or cur['session_id'] or '',
   'last_role',      s(meta.last_role),
   'profile',        s(meta.profile))
 

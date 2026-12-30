@@ -170,10 +170,12 @@ def _matches(comm: str, cli: str) -> bool:
 
 
 def session_scope(cli: str, native_id: str) -> str:
-    # Preserve familiar short scopes while avoiding prefix collisions and
-    # unbounded Redis key names for arbitrary native IDs.
-    if len(native_id.encode("utf-8")) <= 96:
+    # Escape the reserved digest namespace for *all* literal IDs in that
+    # namespace. Existing ordinary short IDs keep their historical keys.
+    if len(native_id.encode("utf-8")) <= 96 and not native_id.startswith(("sha256:", "raw:")):
         return f"{cli}:s:{native_id}"
+    if len(native_id.encode("utf-8")) <= 96:
+        return f"{cli}:s:raw:{native_id}"
     return f"{cli}:s:sha256:{hashlib.sha256(native_id.encode('utf-8')).hexdigest()}"
 
 
@@ -457,8 +459,8 @@ def record(cli: str, ce_type: str | None, alert_kind: str | None,
         # Only explicitly terminal native hooks delete session-keyed rows.
         # Stop is a turn boundary on interactive harnesses, never proof of exit.
         terminal_hooks = {"SessionEnd", "sessionEnd", "on_session_finalize", "session.deleted", "session.end"}
-        if hook_name in terminal_hooks and basis == "sid":
-            signal = "gone"
+        if hook_name in terminal_hooks:
+            signal = "gone" if basis == "sid" else "session_end"
         cwd = os.getcwd()
         zsess = os.environ.get("ZELLIJ_SESSION_NAME", "")
         zpane = os.environ.get("ZELLIJ_PANE_ID", "")

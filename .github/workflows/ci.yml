@@ -48,7 +48,7 @@ jobs:
           python -m pip install --upgrade pip
           # Minimal deps for the static checks; avoids pulling the full
           # project requirements until we actually need them.
-          pip install pyyaml jsonschema==4.25.1
+          pip install pyyaml jsonschema==4.25.1 pytest
 
       - name: Cost contract and durable bridge tests
         run: python -m unittest discover -s services/cost-bridge -p 'test_*.py'
@@ -86,6 +86,12 @@ jobs:
           TOOLING_REDIS_URL: redis://127.0.0.1:6379
           REDIS_URL: redis://127.0.0.1:6379
         run: python -m unittest discover -s services/agent-hooks/tests -p 'test_asm.py' -v
+
+      - name: Validate binding turn producer regressions
+        env:
+          BLOODBANK_ASM: "false"
+          BB_HOOK_HUB: "off"
+        run: python -m pytest services/agent-hooks/tests/test_binding_turns.py -q
 
       - name: Validate statekit and daemon hot-reload against owned disposable Redis
         # statekit is the shared kit under the ASM (and crank); hotreload is
