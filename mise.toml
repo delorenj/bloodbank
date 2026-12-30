@@ -363,9 +363,13 @@ run = "PYTHONPATH=services/agent-hooks python3 -m unittest discover -s services/
 description = "Full-envelope compatibility tests for Candybar invocation origin projects"
 run = "python3 -m unittest discover -s services/agent-hooks/tests -p 'test_candybar_origin_project.py' -v"
 
+[tasks."smoketest:agent-project-envelope"]
+description = "Agent project attribution envelope compatibility"
+run = "python3 -m unittest discover -s services/agent-hooks/tests -p 'test_agent_project_envelope.py' -v"
+
 [tasks."smoketest:schemas"]
 description = "Schema tree validation + drift detector + contract verifier + agent-hooks SSOT (no Docker)"
-run = "mise run validate:schemas && mise run smoketest:ticket-i19-contracts && mise run smoketest:candybar-origin-project && mise run smoketest:schema-contract-consistency && mise run smoketest:bloodbank-naming && mise run smoketest:maintenance-reporting-contracts && mise run smoketest:multiplexer-contracts && mise run smoketest:project-contracts && mise run smoketest:project-artifact-contracts && mise run smoketest:llm-contracts && mise run smoketest:watch-contracts && mise run smoketest:plane-binding && mise run smoketest:agent-hooks-ssot"
+run = "mise run validate:schemas && mise run smoketest:agent-project-envelope && mise run smoketest:ticket-i19-contracts && mise run smoketest:candybar-origin-project && mise run smoketest:schema-contract-consistency && mise run smoketest:bloodbank-naming && mise run smoketest:maintenance-reporting-contracts && mise run smoketest:multiplexer-contracts && mise run smoketest:project-contracts && mise run smoketest:project-artifact-contracts && mise run smoketest:llm-contracts && mise run smoketest:watch-contracts && mise run smoketest:plane-binding && mise run smoketest:agent-hooks-ssot"
 
 [tasks."smoketest:repo-health-cleanup"]
 description = "Local smoke test for cleanup helper + strict worktree mode"

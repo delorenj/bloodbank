@@ -695,6 +695,29 @@ Schema validation enforces JSON Schema `date` and `date-time` formats. Invalid
 calendar dates and non-RFC 3339 timestamps fail validation; the `format`
 keyword is not documentation-only.
 
+### Optional agent event project attribution (BB-117)
+
+For every `bloodbank.agent.*` **event**, `project` is an optional top-level
+CloudEvents extension, not a member of `data` or `actor`. When populated it is
+the registered PJangler `project_id` as a canonical lowercase string of 1–128
+ASCII letters, digits and internal hyphens (no leading or trailing hyphen).
+It is not a board identifier, path, display name or provider UUID. PJangler owns
+project identity; schema validation checks representation, **not registry
+membership**. Producers must obtain a registered ID from its owner rather than
+invent one; this contract does not implement resolution.
+
+- Omitted: legacy or unupdated producer; attribution is unknown.
+- `"project": null`: producer explicitly reports unknown attribution.
+- `"project": "bb"`: producer asserts that registered project ID.
+
+Consumers must preserve the distinction between omitted and null when retaining
+or forwarding events, but treat both as unknown for attribution. Do not infer a
+project from actor, cwd or a missing field, or reject/dead-letter an otherwise
+valid legacy event solely for absence. All other envelope and payload checks
+remain in force. This additive transition does not change commands or other
+domains' contracts. Defer any strict presence requirement until producers have
+migrated and legacy-event handling is established; do not rewrite history.
+
 ### 11.1 `ordering_key` rules
 
 `ordering_key` is a deterministic string that places this event into a total
