@@ -287,25 +287,13 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     actor = adapter.get_actor(payload)
 
     occurred_at = observed_time()
-    try:
-        from core import asm
-        from core.binding_turns import account
-        _, basis, owner_pid, owner_start = asm.resolve_scope(adapter.name, payload)
-        incarnation = (f"{owner_pid}:{owner_start}" if basis in {"proc-captured", "proc-env", "proc-walk"}
-                       and owner_pid > 0 and owner_start > 0 and adapter.name != "hermes" else "uncertified")
-        turn_binding = (account(adapter.name, native_id or "", incarnation, pinned, occurred_at,
-                                ce_type == "bloodbank.conversation.turn.started")
-                        if ce_type in {"bloodbank.agent.session.started", "bloodbank.agent.session.ended",
-                                       "bloodbank.conversation.turn.started", "bloodbank.conversation.turn.completed"}
-                        else None)
-    except Exception as exc:
-        adapter.log(f"binding accounting unavailable: {exc!r}")
-        incarnation, turn_binding = "uncertified", None
-    if turn_binding:
-        incarnation = turn_binding[2]
-        if ce_type == "bloodbank.conversation.turn.started":
-            # A delayed replay keeps the original prompt occurrence time.
-            occurred_at = turn_binding[1]
+    # A prompt lost before it reaches SQLite cannot be distinguished from a
+    # clean restart. Until the producer journals every submit durably before
+    # acknowledgement, a later counter would falsely certify an interval with
+    # a missing turn. Do not mutate the old ledger or issue certified cuts.
+    # Likewise a shared Hermes router and an exited captured PID do not prove
+    # the identity or order of this particular native turn.
+    incarnation, turn_binding = "uncertified", None
 
     try:
         data = adapter.shape_data(session, ce_type, hook_name, payload, argv)

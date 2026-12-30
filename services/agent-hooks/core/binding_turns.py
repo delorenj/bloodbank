@@ -17,6 +17,14 @@ def account(harness: str, native_id: str, incarnation: str, event_id: str | None
     """
     if not native_id:
         return None
+    if not event_id:
+        raise ValueError("pinned event ID required")
+    try:
+        capacity = int(os.environ.get("BB_BINDING_LEDGER_CAPACITY", "100000"))
+    except ValueError:
+        raise ValueError("invalid ledger capacity") from None
+    if capacity < 1:
+        raise ValueError("ledger capacity must be positive")
     state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
     root = state / "33god/agent-hooks" / harness
     root.mkdir(parents=True, exist_ok=True)
@@ -37,6 +45,8 @@ def account(harness: str, native_id: str, incarnation: str, event_id: str | None
                 if prior[0] != native_key:
                     raise ValueError("invocation reused for a different native session")
                 return int(prior[2]), str(prior[3]), str(prior[1])
+        if con.execute("SELECT COUNT(*) FROM invocation").fetchone()[0] >= capacity:
+            raise RuntimeError("binding ledger capacity exhausted")
         current = con.execute("SELECT seq, submitted_at FROM binding WHERE id=?", (key,)).fetchone()
         if prompt:
             seq = (int(current[0]) if current else 0) + 1
