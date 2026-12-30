@@ -265,7 +265,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
         return 1 if os.environ.get("BLOODBANK_HOOK_STRICT") == "1" else 0
 
     ce_type, bucket_prefix = mapping
-    native_id = adapter.native_session_id(payload)
+    native_id = adapter.native_session_id(payload) or os.environ.get("BB_HOOK_SESSION_ID")
     session = SessionState(path=adapter.get_session_path(payload), native_id=native_id,
                            archive_dir=adapter.sessions_dir)
 
@@ -286,8 +286,36 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     event_id = adapter.get_event_id(session, ce_type, correlation_id) or pinned
     actor = adapter.get_actor(payload)
 
+    occurred_at = observed_time()
+    try:
+        from core import asm
+        from core.binding_turns import account
+        _, basis, owner_pid, owner_start = asm.resolve_scope(adapter.name, payload)
+        incarnation = (f"{owner_pid}:{owner_start}" if basis in {"proc-captured", "proc-env", "proc-walk"}
+                       and owner_pid > 0 and owner_start > 0 and adapter.name != "hermes" else "uncertified")
+        turn_binding = (account(adapter.name, native_id or "", incarnation, pinned, occurred_at,
+                                ce_type == "bloodbank.conversation.turn.started")
+                        if ce_type in {"bloodbank.agent.session.started", "bloodbank.agent.session.ended",
+                                       "bloodbank.conversation.turn.started", "bloodbank.conversation.turn.completed"}
+                        else None)
+    except Exception as exc:
+        adapter.log(f"binding accounting unavailable: {exc!r}")
+        incarnation, turn_binding = "uncertified", None
+    if turn_binding:
+        incarnation = turn_binding[2]
+        if ce_type == "bloodbank.conversation.turn.started":
+            # A delayed replay keeps the original prompt occurrence time.
+            occurred_at = turn_binding[1]
+
     try:
         data = adapter.shape_data(session, ce_type, hook_name, payload, argv)
+        if isinstance(data, dict):
+            data["harness"] = adapter.name
+            if native_id:
+                data["native_session_id"] = native_id
+            data["session_incarnation"] = incarnation
+            if turn_binding:
+                data["turn_seq"], data["submitted_at"] = turn_binding[:2]
         # Protected client work (`.no-operator-memory`): keep the lifecycle, drop the words.
         data = redact(data, session.working_directory,
                       payload.get("cwd") if isinstance(payload, dict) else None, os.getcwd())
@@ -308,7 +336,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
             causation_id=causation_id,
             ordering_key=f"{bucket_prefix}:{correlation_id}",
             event_id=event_id,
-            occurred_at=observed_time(),
+            occurred_at=occurred_at,
             ephemeral=ephemeral_context(
                 cwd=session.working_directory,
                 harness=adapter.name,

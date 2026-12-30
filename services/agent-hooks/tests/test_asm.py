@@ -502,6 +502,10 @@ class IdentityLadderTest(unittest.TestCase):
                                           "BB_HOOK_AGENT_START": "100"}, clear=True), \
              mock.patch.object(asm, "proc_stat", side_effect=table.get):
             self.assertEqual(asm.resolve_scope("claude", {}),
+                             ("", "unobservable", 0, 0))
+        with mock.patch.dict(os.environ, {"BB_HOOK_PARENT_PID": "20"}, clear=True), \
+             mock.patch.object(asm, "proc_stat", side_effect=table.get):
+            self.assertEqual(asm.resolve_scope("claude", {}),
                              ("claude:p:21.123", "proc-walk", 21, 123))
 
     def test_hub_missing_caller_is_not_hub_fallback(self):
@@ -628,20 +632,15 @@ class SweeperTest(RedisTestCase):
         self.assertEqual(summary["gone"], 0)
         self.assertEqual(self.state(), "working")
 
-    def test_a_hermes_profile_is_gone_when_its_gateway_unit_is_stopped(self):
-        """The per-profile gateway IS the pid for a Hermes agent. A unit that
-        exists with MainPID 0 is an observation, so the PM is reportably down --
-        unlike a profile with no unit, which is merely unobservable."""
+    def test_a_stopped_shared_gateway_does_not_prove_profile_exit(self):
         self.seed("prompt", pid=0, starttime=0)
         with Connection(URL) as conn:
             conn.command("HSET", self.keys[0], "basis", "agent-env",
                          "profile", "stopped-pm")
-            with mock.patch.object(sweep, "gateway_pids",
-                                   return_value={"stopped-pm": (0, 0)}):
-                summary = sweep.sweep_once(conn, live_key=self.live, discover=False, prefix=self.prefix)
-        self.assertEqual(summary["gone"], 1)
+            summary = sweep.sweep_once(conn, live_key=self.live, discover=False, prefix=self.prefix)
+        self.assertEqual(summary["gone"], 0)
         with Connection(URL) as conn:
-            self.assertEqual(conn.command("EXISTS", self.keys[0]), 0)
+            self.assertEqual(conn.command("EXISTS", self.keys[0]), 1)
 
     def test_a_hermes_profile_with_no_gateway_unit_is_only_unobservable(self):
         """Never claim `gone` for something you merely cannot see."""
@@ -649,8 +648,7 @@ class SweeperTest(RedisTestCase):
         with Connection(URL) as conn:
             conn.command("HSET", self.keys[0], "basis", "agent-env",
                          "profile", "never-deployed-pm")
-            with mock.patch.object(sweep, "gateway_pids", return_value={}):
-                summary = sweep.sweep_once(conn, live_key=self.live, discover=False, prefix=self.prefix)
+            summary = sweep.sweep_once(conn, live_key=self.live, discover=False, prefix=self.prefix)
         self.assertEqual(summary["gone"], 0)
         with Connection(URL) as conn:
             self.assertEqual(conn.command("EXISTS", self.keys[0]), 1)
@@ -661,11 +659,11 @@ class SweeperTest(RedisTestCase):
         with Connection(URL) as conn:
             conn.command("HSET", self.keys[0], "basis", "agent-env",
                          "profile", "live-pm")
-            with mock.patch.object(
-                sweep, "gateway_pids",
-                return_value={"live-pm": (me, asm.proc_stat(me)[2])},
-            ):
-                summary = sweep.sweep_once(conn, live_key=self.live, discover=False, prefix=self.prefix)
+            found = {"scope": self.scope, "cli": "hermes", "pid": me,
+                     "starttime": asm.proc_stat(me)[2], "cwd": "/", "profile": "live-pm",
+                     "session": "", "pane": ""}
+            with mock.patch.object(sweep.agent_discovery, "discover", return_value=[found]):
+                summary = sweep.sweep_once(conn, live_key=self.live, discover=True, prefix=self.prefix)
         self.assertEqual(summary["gone"], 0)
         self.assertEqual(self.state(), "working")
 
@@ -853,62 +851,22 @@ class HermesIdentityTest(unittest.TestCase):
         self.assertNotIn(":a:", scope)
 
 
-class GatewayPidParseTest(unittest.TestCase):
-    """The off-by-one that reported live PMs as gone."""
-
-    SHOW_OUTPUT = (
-        "MainPID=772171\n"
-        "Id=hermes-keepy-money-pm-gateway.service\n"
-        "\n"
-        "MainPID=1892314\n"
-        "Id=hermes-fleet-bloodbank-gateway.service\n"
-        "\n"
-        "MainPID=749200\n"
-        "Id=hermes-bloodbank-pm-gateway.service\n"
-        "\n"
-        "MainPID=0\n"
-        "Id=hermes-tonnybox-pm-gateway.service\n"
-    )
-
-    def test_properties_are_matched_by_block_not_by_order(self):
-        """systemd emits MainPID BEFORE Id here and guarantees no ordering.
-        Assuming Id-then-MainPID paired every unit with the NEXT unit's pid."""
-        with mock.patch("core.sweep.subprocess.run") as run:
-            run.return_value = mock.Mock(stdout=self.SHOW_OUTPUT)
-            with mock.patch.object(asm, "proc_stat", return_value=("hermes", 1, 42)):
-                got = sweep.gateway_pids()
-
-        self.assertEqual(got["keepy-money-pm"][0], 772171)
-        self.assertEqual(got["bloodbank-pm"][0], 749200)
-
-    def test_the_fleet_router_is_excluded_under_its_UNIT_derived_name(self):
-        """Regression: the first version asserted "fleet-bloodbank-gateway" was
-        absent from a map whose keys are unit-derived ("fleet-bloodbank"). That
-        can never fail, so it verified nothing while the router sat in the map.
-        """
-        with mock.patch("core.sweep.subprocess.run") as run:
-            run.return_value = mock.Mock(stdout=self.SHOW_OUTPUT)
-            got = sweep.gateway_pids()
-        self.assertNotIn("fleet-bloodbank", got,
-                         "the fleet router is one unit for the whole fleet, "
-                         "not an agent")
-        self.assertNotIn("fleet-bloodbank-gateway", got)
-        self.assertIn("fleet-bloodbank", asm.NOT_AN_AGENT_PROFILE)
-        self.assertIn("fleet-bloodbank-gateway", asm.NOT_AN_AGENT_PROFILE)
-
-    def test_a_stopped_gateway_is_an_observation_not_an_absence(self):
-        """MainPID 0 on a unit that EXISTS means the agent is down -- reportable
-        as gone. A profile with no unit at all is merely unobservable."""
-        with mock.patch("core.sweep.subprocess.run") as run:
-            run.return_value = mock.Mock(stdout=self.SHOW_OUTPUT)
-            got = sweep.gateway_pids()
-        self.assertIn("tonnybox-pm", got)
-        self.assertEqual(got["tonnybox-pm"], (0, 0))
-        self.assertNotIn("never-deployed-pm", got)
-
-    def test_systemctl_failure_degrades_to_unobservable(self):
-        with mock.patch("core.sweep.subprocess.run", side_effect=OSError):
-            self.assertEqual(sweep.gateway_pids(), {})
+class GhostInventoryTest(RedisTestCase):
+    def test_inventory_scans_exact_scopes_without_mutation(self):
+        import asm_ghost_inventory as ghosts
+        target = ghosts.SCOPES[0]
+        with Connection(URL) as conn:
+            conn.command("HSET", f"{self.prefix}asm:a:{target}", "cli", "claude", "zellij_session", "s", "zellij_pane", "1")
+            conn.command("ZADD", self.live, "123", target)
+            conn.command("SET", f"{self.prefix}asm:idx:pane:s:1", "other")
+            conn.command("HSET", f"{self.prefix}asm:a:claude:x:22822.110150", "cli", "other")
+            before = conn.command("DBSIZE")
+            report = ghosts.inventory(conn, prefix=self.prefix)
+            self.assertEqual(conn.command("DBSIZE"), before)
+            self.assertEqual(report["rows"][0]["hash"]["cli"], "claude")
+            self.assertEqual(report["rows"][0]["pane_value"], "other")
+            self.assertEqual(report["rows"][0]["live_score"], "123")
+            self.assertEqual(len(report["rows"][0]["present_keys"]), 1)
 
 
 class BoardWalkUpTest(unittest.TestCase):
@@ -1119,6 +1077,25 @@ class RecordFailOpenTest(RedisTestCase):
                        prefix=self.prefix, native_session_id="native-end", correlationid="corr", hook_name="SessionEnd")
             with Connection(URL) as conn:
                 self.assertEqual(conn.command("EXISTS", f"{self.prefix}asm:a:{scope}"), 0)
+
+    def test_all_supported_terminal_hooks_reap_sid_and_keep_full_metadata(self):
+        env = {"BLOODBANK_ASM": "true", "ASM_REDIS_URL": URL, "BB_HOOK_PARENT_PID": "99999999"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(asm, "dispatch"), \
+                mock.patch.object(asm, "proc_stat", return_value=None):
+            for cli, hook in (("claude", "SessionEnd"), ("codex", "SessionEnd"),
+                              ("copilot", "sessionEnd"), ("gemini", "SessionEnd"),
+                              ("hermes", "on_session_finalize"), ("opencode", "session.deleted")):
+                sid = "n" * 110 + cli
+                scope = asm.session_scope(cli, sid)
+                payload = {"session_id": sid}
+                asm.record(cli, "bloodbank.conversation.turn.started", None, payload,
+                           prefix=self.prefix, native_session_id=sid, correlationid="corr")
+                with Connection(URL) as conn:
+                    self.assertEqual(conn.command("HGET", f"{self.prefix}asm:a:{scope}", "session_id"), sid)
+                asm.record(cli, "bloodbank.agent.session.ended", None, payload, hook_name=hook,
+                           prefix=self.prefix, native_session_id=sid, correlationid="corr")
+                with Connection(URL) as conn:
+                    self.assertEqual(conn.command("EXISTS", f"{self.prefix}asm:a:{scope}"), 0)
 
     def test_record_ignores_an_unmapped_event_type(self):
         with mock.patch.dict(os.environ, {"BLOODBANK_ASM": "true",

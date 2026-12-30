@@ -23,6 +23,11 @@
       "type": "object",
       "description": "Payload for bloodbank.agent.session.ended.",
       "properties": {
+        "harness": {"type": "string", "minLength": 1},
+        "native_session_id": {"type": "string", "minLength": 1},
+        "session_incarnation": {"type": "string", "pattern": "^(uncertified|[0-9]+:[0-9]+)$"},
+        "turn_seq": {"type": "integer", "minimum": 1},
+        "submitted_at": {"type": "string", "format": "date-time"},
         "session_id": {
           "type": "string",
           "minLength": 1

@@ -214,7 +214,7 @@ class ClientAdapter:
                     value = candidate.get(key)
                     if isinstance(value, str) and value:
                         return value
-        return None
+        return os.environ.get("BB_HOOK_SESSION_ID") or None
 
     def get_session_path(self, payload: Any) -> Path:
         native_id = self.native_session_id(payload)
