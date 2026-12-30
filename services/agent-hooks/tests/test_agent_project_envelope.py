@@ -7,8 +7,6 @@ import sys
 import unittest
 from pathlib import Path
 
-from jsonschema import Draft202012Validator
-
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "services" / "agent-hooks"))
 from core.envelope import build_envelope  # noqa: E402
@@ -41,26 +39,44 @@ class AgentProjectEnvelopeTests(unittest.TestCase):
                               [item.get("$ref") for item in schema.get("allOf", [])])
         self.assertGreater(len(event_paths), 1)
 
-    def test_legacy_null_and_populated_in_real_validator(self):
+    def test_legacy_and_all_kinds_in_real_validator(self):
         cases = (("bloodbank.agent.session.started", {"session_id": "session-1"}),
                  ("bloodbank.agent.tool.invoked", {"invocation_id": "inv-1", "tool_call_id": "call-1", "tool_name": "read"}))
+        pairs = (("project", "bb"), ("domain", "3d-art"), ("agent", "penny"),
+                 ("service", "hook-hub"), ("directory", "/"),
+                 ("directory", "/tmp/work"), ("directory", r"C:\work"),
+                 ("directory", r"\\server\share\work"), ("project", "a" * 128))
         for ce_type, data in cases:
             original = event(ce_type, data)
-            for value in (None, "bb", "a", "a--9", "a" * 128):
-                with self.subTest(ce_type=ce_type, project=value):
-                    candidate = copy.deepcopy(original)
-                    candidate["project"] = value
-                    validate_envelope(candidate)
-                    self.assertEqual(json.loads(json.dumps(candidate))["project"], value)
-            self.assertNotIn("project", original)
             validate_envelope(original)
             self.assertNotIn("project", json.loads(json.dumps(original)))
+            for kind, value in pairs:
+                with self.subTest(ce_type=ce_type, kind=kind, project=value):
+                    candidate = copy.deepcopy(original)
+                    candidate.update(project=value, project_kind=kind)
+                    validate_envelope(candidate)
+                    self.assertEqual(json.loads(json.dumps(candidate))["project"], value)
 
-    def test_malformed_ids_rejected_by_real_validator(self):
+    def test_invalid_pairs_rejected_by_real_validator(self):
+        invalid = [
+            {"project": "bb"}, {"project_kind": "project"},
+            {"project": None, "project_kind": "project"},
+            {"project": "bb", "project_kind": None},
+            {"project": "", "project_kind": "project"},
+            {"project": "bb", "project_kind": ""},
+            {"project": "bb", "project_kind": "unknown"},
+            {"project": "relative/path", "project_kind": "directory"},
+            {"project": "C:relative", "project_kind": "directory"},
+            {"project": "/tmp/work", "project_kind": "project"},
+            {"project": "/tmp/\x00bad", "project_kind": "directory"},
+            {"project": "C:\\work\\\x00bad", "project_kind": "directory"},
+        ]
         for value in ("", "-a", "a-", "A", "a.b", "a_b", "a b", "a\n", "é", "a" * 129, 42, True, {}, []):
-            with self.subTest(project=value):
+            invalid.append({"project": value, "project_kind": "agent"})
+        for fields in invalid:
+            with self.subTest(fields=fields):
                 candidate = event()
-                candidate["project"] = value
+                candidate.update(fields)
                 with self.assertRaises(EnvelopeInvalid):
                     validate_envelope(candidate)
 
@@ -70,25 +86,40 @@ class AgentProjectEnvelopeTests(unittest.TestCase):
                 with self.subTest(populated=populated, missing=field):
                     candidate = event()
                     if populated:
-                        candidate["project"] = "bloodbank"
+                        candidate.update(project="bloodbank", project_kind="project")
                     del candidate[field]
                     with self.assertRaises(ContractViolation):
                         validate_envelope(candidate)
             candidate = event()
             if populated:
-                candidate["project"] = "bloodbank"
+                candidate.update(project="bloodbank", project_kind="project")
             del candidate["data"]["session_id"]
             with self.assertRaises(EnvelopeInvalid):
                 validate_envelope(candidate)
 
     def test_non_agent_and_commands_are_not_constrained_by_this_slice(self):
-        base = json.loads((ROOT / "schemas/_common/cloudevent_base.v1.json").read_text())
-        # Exercise just the new conditional: the rest of the base has unrelated required fields.
-        conditional = Draft202012Validator(base["allOf"][1])
-        for ce_type, kind in (("bloodbank.agent.invocation.start", "command"),
-                              ("bloodbank.cron.candybar.invoked", "event")):
-            with self.subTest(ce_type=ce_type):
-                self.assertTrue(conditional.is_valid({"type": ce_type, "kind": kind, "project": {"legacy": True}}))
+        cases = (
+            ("bloodbank.agent.invocation.start", "command",
+             {"target_agent_id": "test-agent", "prompt": "test"}),
+            ("bloodbank.system.heartbeat.received", "event", {"source_id": "test"}),
+        )
+        for ce_type, kind, data in cases:
+            original = build_envelope(
+                ce_type=ce_type, kind=kind, source="urn:33god:test:bb117",
+                producer="bb117-test", service="bb117-test",
+                actor={"type": "service", "agent_id": "test-agent"}, data=data,
+                correlation_id=UUID, causation_id=UUID, ordering_key="test:1",
+                command_id=UUID if kind == "command" else None,
+                idempotency_key="test:1" if kind == "command" else None,
+                validate=True,
+            )
+            for fields in ({"project": {"legacy": True}},
+                           {"project_kind": "legacy-kind"},
+                           {"project": None, "project_kind": None}):
+                with self.subTest(ce_type=ce_type, fields=fields):
+                    candidate = copy.deepcopy(original)
+                    candidate.update(fields)
+                    validate_envelope(candidate)
 
 
 if __name__ == "__main__":

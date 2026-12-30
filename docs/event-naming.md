@@ -697,26 +697,13 @@ keyword is not documentation-only.
 
 ### Optional agent event project attribution (BB-117)
 
-For every `bloodbank.agent.*` **event**, `project` is an optional top-level
-CloudEvents extension, not a member of `data` or `actor`. When populated it is
-the registered PJangler `project_id` as a canonical lowercase string of 1–128
-ASCII letters, digits and internal hyphens (no leading or trailing hyphen).
-It is not a board identifier, path, display name or provider UUID. PJangler owns
-project identity; schema validation checks representation, **not registry
-membership**. Producers must obtain a registered ID from its owner rather than
-invent one; this contract does not implement resolution.
+For every `bloodbank.agent.*` **event**, `project` and `project_kind` are paired top-level CloudEvents extensions, not members of `data` or `actor`. Both may be omitted for legacy or unmigrated producers; if either appears, both must appear and neither may be null or blank.
 
-- Omitted: legacy or unupdated producer; attribution is unknown.
-- `"project": null`: producer explicitly reports unknown attribution.
-- `"project": "bb"`: producer asserts that registered project ID.
+`project_kind` is one of `project`, `domain`, `agent`, `directory`, or `service`. For the first three and `service`, `project` is a canonical lowercase ID of 1–128 ASCII letters, digits and internal hyphens (no leading or trailing hyphen). For `directory`, it is an absolute path (POSIX, Windows drive-rooted or UNC). Schema validation checks representation, not registry membership or path existence.
 
-Consumers must preserve the distinction between omitted and null when retaining
-or forwarding events, but treat both as unknown for attribution. Do not infer a
-project from actor, cwd or a missing field, or reject/dead-letter an otherwise
-valid legacy event solely for absence. All other envelope and payload checks
-remain in force. This additive transition does not change commands or other
-domains' contracts. Defer any strict presence requirement until producers have
-migrated and legacy-event handling is established; do not rewrite history.
+Examples: `{"project":"bb","project_kind":"project"}` and `{"project":"/tmp/work","project_kind":"directory"}`. Omission means legacy attribution is unavailable, not an assertion that no identity exists. Consumers must not reject or dead-letter an otherwise valid legacy event solely for omission; all other checks remain in force. Paths, agent names and service names must not become Prometheus labels.
+
+Resolution and producer population belong to BB-118/BB-119. Strict presence enforcement is deferred until producer migration and legacy handling are established; do not rewrite historical events. Commands and other domains are unchanged.
 
 ### 11.1 `ordering_key` rules
 

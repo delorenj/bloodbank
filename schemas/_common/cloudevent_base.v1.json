@@ -8,13 +8,19 @@
     {"if": {"properties": {"kind": {"const": "command"}}, "required": ["kind"]},
      "then": {"$ref": "command-secret-guard.v1.json"}},
     {"if": {"properties": {"kind": {"const": "event"}, "type": {"pattern": "^bloodbank\\.agent\\."}}, "required": ["kind", "type"]},
-     "then": {"properties": {"project": {
-       "description": "Optional registered PJangler project_id; null means attribution is unknown. Absence permits legacy events. Schema validation checks syntax, not registry membership.",
-       "anyOf": [
-         {"type": "null"},
-         {"type": "string", "maxLength": 128, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", "not": {"pattern": "[^a-z0-9-]"}}
+     "then": {
+       "dependentRequired": {"project": ["project_kind"], "project_kind": ["project"]},
+       "properties": {
+         "project": {"type": "string", "minLength": 1, "not": {"pattern": "\u0000"}},
+         "project_kind": {"enum": ["project", "domain", "agent", "directory", "service"]}
+       },
+       "allOf": [
+         {"if": {"properties": {"project_kind": {"enum": ["project", "domain", "agent", "service"]}}, "required": ["project_kind"]},
+          "then": {"properties": {"project": {"maxLength": 128, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", "not": {"pattern": "[^a-z0-9-]"}}}}},
+         {"if": {"properties": {"project_kind": {"const": "directory"}}, "required": ["project_kind"]},
+          "then": {"properties": {"project": {"pattern": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\[^\\\\/\\s]+[\\\\/][^\\\\/\\s]+)"}}}}
        ]
-     }}}}
+     }}
   ],
   "properties": {
     "specversion": {
