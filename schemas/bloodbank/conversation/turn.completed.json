@@ -40,6 +40,10 @@
           ],
           "description": "Terminal disposition of the turn."
         },
+        "unprompted": {
+          "type": "boolean",
+          "description": "True when the agent replied without a new prompt: a teammate's message or a hook woke it after the previous turn had ended. Its turn_id is that of the previous turn plus `:reply:<n>`, and it has no turn.started. Absent means the producer did not see this."
+        },
         "delivered": {
           "type": "boolean",
           "description": "Producer assertion that reply_text ITSELF is a user-facing deliverable (a report, not conversation). The artifact sidecar's conversation_reply_delivered gate reads it. Set only from explicit native truth; Hermes no longer sets it on every reply (policy 2026-12-04)."

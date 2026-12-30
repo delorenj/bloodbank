@@ -72,6 +72,7 @@ class SessionState:
         working_directory, git_branch
         turn_number     — bumped on each tool-use event
         conversation_turn_number, current_turn_id — prompt/response identity
+        turn_replies    — replies the current turn has had
         tools_used      — name → count
     """
 
@@ -125,7 +126,7 @@ class SessionState:
         reissued `<session>:turn:1`, so every consumer that pairs a prompt with its reply by turn id saw one turn
         with many prompts, and a reply that finished after a mid-turn compaction landed on the wrong turn."""
         if previous and previous.get("session_id") == fresh["session_id"]:
-            for key in ("conversation_turn_number", "current_turn_id"):
+            for key in ("conversation_turn_number", "current_turn_id", "turn_replies"):
                 if key in previous:
                     fresh[key] = previous[key]
         return fresh
@@ -179,9 +180,29 @@ class SessionState:
         a replay of this publication finds it already counted."""
         self._data["conversation_turn_number"] = self.conversation_turn_number + 1
         self._data["current_turn_id"] = native_turn_id or f"{self.session_id}:turn:{self.conversation_turn_number}"
+        self._data["turn_replies"] = 0
         self._note_step(event_id, "turn")
         self._save()
         return self.current_turn_id
+
+    def end_turn(self, native_turn_id: str | None = None, *, event_id: str | None = None) -> bool:
+        """Count the reply being published. True when it had no prompt: the current turn already had its reply.
+
+        A CLI wakes itself for a teammate's message or a hook that says "go on", without a prompt event, and then
+        replies again. Under the same id one turn looked like many, so a further reply is `<turn>:reply:2` and on.
+        Prompts keep counting 1, 2, 3, which readers that number turns by prompt rely on. A session that never
+        reported a prompt cannot tell the difference and is left alone."""
+        steps = self.replay_steps(event_id)
+        if "reply" not in steps:
+            replies = int(self._data.get("turn_replies") or 0) + 1
+            self._data["turn_replies"] = replies
+            self._note_step(event_id, "reply")
+            if replies > 1 and native_turn_id is None and self.conversation_turn_number > 0:
+                self._data["current_turn_id"] = f"{self.session_id}:turn:{self.conversation_turn_number}:reply:{replies}"
+                self._note_step(event_id, "unprompted")
+            self._save()
+        return "unprompted" in self.replay_steps(event_id) if event_id else (
+            native_turn_id is None and self.conversation_turn_number > 0 and self._data["turn_replies"] > 1)
 
     # Replay ledger (DW-55): which steps of ONE publication (its pinned event id) already ran. A session's hooks
     # are serialized by the hub, so only the latest id matters; a new id starts a new ledger.

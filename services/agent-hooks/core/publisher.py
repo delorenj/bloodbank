@@ -274,6 +274,8 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     done = session.replay_steps(pinned)
     if ce_type == "bloodbank.conversation.turn.started" and "turn" not in done:
         session.begin_turn(adapter.native_turn_id(payload), event_id=pinned)
+    unprompted = (ce_type == "bloodbank.conversation.turn.completed"
+                  and session.end_turn(adapter.native_turn_id(payload), event_id=pinned))
 
     correlation_id = adapter.get_correlation_id(session, payload)
     causation_id = adapter.get_causation_id(
@@ -293,6 +295,8 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
         if isinstance(data, dict):
             for key, value in zellij_origin().items():
                 data.setdefault(key, value)
+            if unprompted:
+                data["unprompted"] = True
         envelope = build_envelope(
             ce_type=ce_type,
             kind="event",
