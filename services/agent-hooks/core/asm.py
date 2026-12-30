@@ -192,7 +192,7 @@ def resolve_scope(cli: str, payload: object) -> tuple[str, str, int, int]:
         raw = os.environ.get(var, "")
         if raw.isdigit():
             st = proc_stat(int(raw))
-            if st is not None:
+            if st is not None and _matches(st[0], cli):
                 return f"{cli}:p:{raw}.{st[2]}", "proc-env", int(raw), st[2]
 
     # Rung 2 -- an env var that names the agent. Ahead of the ancestry walk on
@@ -205,8 +205,18 @@ def resolve_scope(cli: str, payload: object) -> tuple[str, str, int, int]:
         if profile and profile not in NOT_AN_AGENT_PROFILE:
             return f"{cli}:a:{profile[:96]}", "agent-env", 0, 0
 
+    # Captured synchronously by bb-hook, before its launcher can disappear.
+    raw = os.environ.get("BB_HOOK_AGENT_PID", "")
+    captured_start = os.environ.get("BB_HOOK_AGENT_START", "")
+    if raw.isdigit() and captured_start.isdigit():
+        st = proc_stat(int(raw))
+        if st and st[2] == int(captured_start) and _matches(st[0], cli):
+            return f"{cli}:p:{raw}.{st[2]}", "proc-captured", int(raw), st[2]
+
     # Rung 3 -- walk up the ancestry to the first process that IS the CLI.
-    pid = os.getpid()
+    # A hub child must walk the hook caller, not the hub's ancestry.
+    caller = os.environ.get("BB_HOOK_PARENT_PID")
+    pid = int(caller) if caller and caller.isdigit() else (0 if caller is not None else os.getpid())
     for _ in range(12):
         st = proc_stat(pid)
         if st is None:
@@ -226,6 +236,9 @@ def resolve_scope(cli: str, payload: object) -> tuple[str, str, int, int]:
                 return f"{cli}:s:{val[:96]}", "sid", 0, 0
 
     # Rung 5 -- the floor. Always available.
+    if caller is not None:
+        # Hub ancestry is never evidence of the originating agent.
+        return "", "unobservable", 0, 0
     ppid = os.getppid()
     st = proc_stat(ppid)
     starttime = st[2] if st else 0
@@ -411,7 +424,8 @@ def fire(conn: Connection, scope: str, signal: str, h: dict,
 
 def record(cli: str, ce_type: str | None, alert_kind: str | None,
            payload: object, log=None, attention_kind: str | None = None, *,
-           prefix: str = "") -> None:
+           prefix: str = "", native_session_id: str = "", correlationid: str = "",
+           hook_name: str = "") -> None:
     """Fold one hook into the state machine. Never raises. Never blocks."""
     if os.environ.get("BLOODBANK_ASM", "true") != "true":
         return
@@ -428,6 +442,12 @@ def record(cli: str, ce_type: str | None, alert_kind: str | None,
             return
 
         scope, basis, pid, starttime = resolve_scope(cli, payload)
+        if not scope and native_session_id:
+            scope, basis = f"{cli}:s:{native_session_id[:96]}", "sid"
+        if not scope:
+            return
+        if hook_name == "SessionEnd" and basis == "sid":
+            signal = "gone"
         cwd = os.getcwd()
         zsess = os.environ.get("ZELLIJ_SESSION_NAME", "")
         zpane = os.environ.get("ZELLIJ_PANE_ID", "")
@@ -435,7 +455,7 @@ def record(cli: str, ce_type: str | None, alert_kind: str | None,
         meta = {
             "cli": cli, "pid": pid, "starttime": starttime, "cwd": cwd,
             "basis": basis, "zellij_session": zsess, "zellij_pane": zpane,
-            "correlationid": "", "session_id": "",
+            "correlationid": correlationid, "session_id": native_session_id,
             "last_role": ce_type or alert_kind or "",
             # Which kind of attention, straight from the SSOT. A bell is answered
             # by being seen; a gate is answered only by a keypress, so a surface

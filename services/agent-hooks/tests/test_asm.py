@@ -460,6 +460,24 @@ class LuaArbiterTest(RedisTestCase):
         self.fire("attention")
         self.assertEqual(self.state()["state"], "awaiting_human")
 
+    def test_discovery_retains_session_and_correlation(self):
+        meta = {"cli": "claude", "pid": 123, "starttime": 456,
+                "session_id": "native", "correlationid": "correlation"}
+        self.fire("attention", meta=meta)
+        self.fire("discover", meta={"cli": "claude", "pid": 123, "starttime": 456})
+        state = self.state()
+        self.assertEqual((state["session_id"], state["correlationid"], state["state"]),
+                         ("native", "correlation", "awaiting_human"))
+
+    def test_gone_does_not_remove_foreign_pane_pointer(self):
+        self.keys[4] = f"{self.prefix}pane"
+        self.fire("prompt")
+        with Connection(URL) as conn:
+            conn.command("SET", self.keys[4], "other-scope")
+        self.fire("gone")
+        with Connection(URL) as conn:
+            self.assertEqual(conn.command("GET", self.keys[4]), "other-scope")
+
     def test_every_key_is_bounded(self):
         """maxmemory-policy is noeviction on the box's ONLY Redis, shared with
         the nanoleaf wall and Holocene. An unbounded key is an OOM, not a leak.
@@ -475,6 +493,29 @@ class LuaArbiterTest(RedisTestCase):
 
 class IdentityLadderTest(unittest.TestCase):
     """Identity must never fall back to the pane; measured, not assumed."""
+
+    def test_hub_uses_caller_not_hub_ancestry_and_rejects_reuse(self):
+        table = {20: ("sh", 21, 2), 21: ("claude", 1, 123),
+                 30: ("claude", 1, 999)}
+        with mock.patch.dict(os.environ, {"BB_HOOK_PARENT_PID": "20",
+                                          "BB_HOOK_AGENT_PID": "30",
+                                          "BB_HOOK_AGENT_START": "100"}, clear=True), \
+             mock.patch.object(asm, "proc_stat", side_effect=table.get):
+            self.assertEqual(asm.resolve_scope("claude", {}),
+                             ("claude:p:21.123", "proc-walk", 21, 123))
+
+    def test_hub_missing_caller_is_not_hub_fallback(self):
+        with mock.patch.dict(os.environ, {"BB_HOOK_PARENT_PID": "900"}, clear=True), \
+             mock.patch.object(asm, "proc_stat", return_value=None):
+            self.assertEqual(asm.resolve_scope("claude", {}), ("", "unobservable", 0, 0))
+
+    def test_captured_identity_requires_matching_starttime(self):
+        with mock.patch.dict(os.environ, {"BB_HOOK_PARENT_PID": "900",
+                                          "BB_HOOK_AGENT_PID": "20",
+                                          "BB_HOOK_AGENT_START": "42"}, clear=True), \
+             mock.patch.object(asm, "proc_stat", side_effect=lambda pid: ("claude", 1, 42) if pid == 20 else None):
+            self.assertEqual(asm.resolve_scope("claude", {}),
+                             ("claude:p:20.42", "proc-captured", 20, 42))
 
     def test_proc_stat_parses_a_comm_containing_spaces_and_parens(self):
         got = asm.proc_stat(os.getpid())
@@ -1024,7 +1065,7 @@ class ScriptShaTest(unittest.TestCase):
                             "an edited script must not reuse the old sha")
 
 
-class RecordFailOpenTest(unittest.TestCase):
+class RecordFailOpenTest(RedisTestCase):
     """A hook may never be blocked or slowed by telemetry.
 
     conftest.py disables the ASM for the whole suite so no test deposits a
@@ -1040,6 +1081,44 @@ class RecordFailOpenTest(unittest.TestCase):
             asm.record("claude", "bloodbank.conversation.turn.started",
                        None, {"prompt": "x"}, prefix=PREFIX)
             connect.assert_called_once_with(URL, timeout=asm.TIMEOUT)
+
+    def test_hook_and_discovery_join_one_claude_attention_row(self):
+        found = {"scope": "claude:p:21.123", "cli": "claude", "pid": 21,
+                 "starttime": 123, "cwd": "/", "pane": "", "session": "", "profile": ""}
+        env = {"BLOODBANK_ASM": "true", "ASM_REDIS_URL": URL, "BB_HOOK_PARENT_PID": "20"}
+        table = {20: ("sh", 21, 2), 21: ("claude", 1, 123)}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(asm, "proc_stat", side_effect=table.get), \
+             mock.patch.object(asm, "dispatch"), \
+             mock.patch.object(agents, "discover", return_value=[found]):
+            asm.record("claude", None, "attention", {"session_id": "native"},
+                       prefix=self.prefix, native_session_id="native", correlationid="corr")
+            with Connection(URL) as conn:
+                sweep.sweep_once(conn, prefix=self.prefix)
+                self.assertEqual(conn.command("ZRANGE", self.live, 0, -1), [found["scope"]])
+                raw = conn.command("HGETALL", f"{self.prefix}asm:a:{found['scope']}")
+                h = dict(zip(raw[::2], raw[1::2]))
+                self.assertEqual((h["state"], h["session_id"], h["correlationid"]),
+                                 ("awaiting_human", "native", "corr"))
+
+    def test_native_end_reaps_only_session_scope_while_stop_quiesces(self):
+        env = {"BLOODBANK_ASM": "true", "ASM_REDIS_URL": URL,
+               "BB_HOOK_PARENT_PID": "99999999"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(asm, "dispatch"), \
+             mock.patch.object(asm, "proc_stat", return_value=None):
+            payload = {"session_id": "native-end"}
+            scope = "claude:s:native-end"
+            asm.record("claude", "bloodbank.conversation.turn.started", None, payload,
+                       prefix=self.prefix, native_session_id="native-end", correlationid="corr")
+            asm.record("claude", "bloodbank.conversation.turn.completed", None, payload,
+                       prefix=self.prefix, native_session_id="native-end", correlationid="corr", hook_name="Stop")
+            with Connection(URL) as conn:
+                self.assertEqual(conn.command("HGET", f"{self.prefix}asm:a:{scope}", "state"), "idle")
+            asm.record("claude", "bloodbank.agent.session.ended", None, payload,
+                       prefix=self.prefix, native_session_id="native-end", correlationid="corr", hook_name="SessionEnd")
+            with Connection(URL) as conn:
+                self.assertEqual(conn.command("EXISTS", f"{self.prefix}asm:a:{scope}"), 0)
 
     def test_record_ignores_an_unmapped_event_type(self):
         with mock.patch.dict(os.environ, {"BLOODBANK_ASM": "true",

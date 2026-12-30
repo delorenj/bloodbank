@@ -358,6 +358,9 @@ def handler_path(environment: dict[str, str] | None = None) -> str:
 
 def _child_env(req: dict[str, Any], role: str | None, handler_id: str = "") -> dict[str, str]:
     env = dict(os.environ)
+    # Caller identity must not be inherited from the long-lived hub itself.
+    for key in ("CLAUDE_PID", "CODEX_PID", "HERMES_HOME"):
+        env.pop(key, None)
     for key, value in (req.get("env") or {}).items():
         if isinstance(key, str) and isinstance(value, str) and key != "PATH":
             env[key] = value

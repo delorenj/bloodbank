@@ -291,8 +291,9 @@ redis.call('HSET', hkey,
   'basis',          basis_out,
   'zellij_session', s(meta.zellij_session),
   'zellij_pane',    s(meta.zellij_pane),
-  'correlationid',  s(meta.correlationid),
-  'session_id',     s(meta.session_id),
+  -- Never replace previously observed identity with an empty sweep update.
+  'correlationid',  (s(meta.correlationid) ~= '' and s(meta.correlationid)) or cur['correlationid'] or '',
+  'session_id',     (s(meta.session_id) ~= '' and s(meta.session_id)) or cur['session_id'] or '',
   'last_role',      s(meta.last_role),
   'profile',        s(meta.profile))
 
@@ -350,12 +351,12 @@ if seen_key ~= nil and seen_key ~= ''
   end
   redis.call('EXPIRE', seen_key, 2592000)   -- 30d, refreshed on every write
 end
-if pidx ~= '' then redis.call('SET', pidx, scope, 'EX', ttl) end
+if pidx ~= '' and level ~= 'gone' then redis.call('SET', pidx, scope, 'EX', ttl) end
 
 local function reap()
   redis.call('DEL', hkey, tkey, lkey)
   redis.call('ZREM', live, scope)
-  if pidx ~= '' then redis.call('DEL', pidx) end
+  if pidx ~= '' and redis.call('GET', pidx) == scope then redis.call('DEL', pidx) end
 end
 
 if prev == level then

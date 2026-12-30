@@ -210,8 +210,11 @@ def _asm_observe(adapter: ClientAdapter, hook_name: str, payload: Any) -> None:
             # would empty the alert map and take BOTH the Deckard bell and
             # awaiting_human with it, without an error anywhere.
             attention_kind = resolve_alert_kind_map(adapter.agent_dir).get(hook_name)
+        native_id = adapter.native_session_id(payload) or os.environ.get("BB_HOOK_SESSION_ID", "")
+        correlation = adapter.correlation_for_native(native_id) if native_id else ""
         asm.record(adapter.name, ce_type, alert_kind, payload, log=adapter.log,
-                   attention_kind=attention_kind)
+                   attention_kind=attention_kind, native_session_id=native_id,
+                   correlationid=correlation, hook_name=hook_name)
     except Exception:
         return
 
