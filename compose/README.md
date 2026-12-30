@@ -65,12 +65,10 @@ component name.
 
 ## Image version caveat
 
-The versions pinned above are conservative choices compatible with the ADR
-decisions. They have **not** been pulled or runtime-verified from this
-scaffold; V3-011 and the first smoke test ticket will validate them. If a
-pull fails, bump to the nearest maintained patch of the same minor line
-(`2.10.x` for NATS, `1.13.x` for Dapr, `3.0.x` for Apicurio, `2.11.x` for
-EventCatalog) and note the change in the verification log.
+Other sandbox images are independently versioned. EventCatalog is built from
+its npm lockfile and served by nginx; see `eventcatalog/README.md` for the
+prerequisites and verification. Do not treat an image pull or a running
+container as proof that its generated content is current.
 
 ## Starting the sandbox
 
@@ -176,9 +174,11 @@ docker compose \
 
 ## Apicurio + EventCatalog
 
-See `apicurio/README.md` and `eventcatalog/README.md`. Holyfields (tracked
-under V3-010 → HOLYF-2) is the write side; these services are read/display
-surfaces.
+See `apicurio/README.md` and `eventcatalog/README.md`. Bloodbank generates
+EventCatalog resources from its schema tree and explicitly declared external
+inventories; external owners retain their schemas. The catalog requires a real
+static build before the nginx consumer serves it. Apicurio registration is a
+separate runtime concern; the catalog build does not register schemas there.
 
 ## Scope guard
 

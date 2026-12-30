@@ -5,11 +5,14 @@ consumers fetch schemas from Apicurio at publish/consume time; Apicurio
 answers "what is the current shape of `artifact.created.v1`?" for any
 service.
 
-Apicurio is **not** the authoring surface. **Holyfields** is the write side:
-schemas are authored in Holyfields, validated there, and synchronized into
-Apicurio by a Holyfields-owned job. That work is tracked under HOLYF-2
-(linked from HOLYF-2 (Holyfields contract tracker) once
-V3-010 lands).
+Apicurio is **not** the authoring surface. Bloodbank's `schemas/` tree is
+its canonical schema source of truth; external domains own their schemas and
+inventories in their respective repositories. Holyfields holds a transitional
+copy for downstream consumers, not the canonical Bloodbank schema tree.
+
+Synchronizing schemas into Apicurio is a separate runtime registry pipeline,
+tracked by HOLYF-2. EventCatalog generation and publication do not implement
+or prove that registry synchronization.
 
 This directory currently holds only this README. The registry service
 itself is defined in `../docker-compose.yml` (service `apicurio-registry`,

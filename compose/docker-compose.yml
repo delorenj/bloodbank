@@ -408,8 +408,8 @@ services:
   # references `nats://nats:4222` via the service name on this network.
 
   apicurio-registry:
-    # Apicurio is the runtime-side schema registry. Holyfields is the write
-    # side; producers/consumers pull schemas from Apicurio at runtime.
+    # Apicurio is the runtime-side schema registry. Its registration pipeline
+    # is separate from Bloodbank's EventCatalog generation.
     image: apicurio/apicurio-registry:3.0.6
     container_name: bloodbank-apicurio-registry
     environment:
@@ -433,27 +433,14 @@ services:
     restart: unless-stopped
 
   eventcatalog:
-    # EventCatalog consumes generated artifacts (AsyncAPI, schemas, SDKs)
-    # produced by Holyfields. The mount point convention for this sandbox
-    # is ./eventcatalog/site on the host, which later tickets will populate
-    # via Holyfields generation output. Empty until then.
-    image: quay.io/eventcatalog/eventcatalog:2.11.1
+    # Serve the real EventCatalog static build, not its uncompiled source.
+    # Generate, check and build first; see eventcatalog/README.md.
+    image: nginx:alpine
     container_name: bloodbank-eventcatalog
-    environment:
-      BLOODBANK_EVENTCATALOG_PORT: "3000"
-      PORT: "3000"
-      NODE_ENV: "production"
     ports:
-      - "${BLOODBANK_EVENTCATALOG_PORT:-3000}:3000"
+      - "${BLOODBANK_EVENTCATALOG_PORT:-3000}:80"
     volumes:
-      - ./eventcatalog/site:/app/site:ro
+      - ./eventcatalog/site/dist:/usr/share/nginx/html:ro
     networks:
       - bloodbank-network
-    depends_on:
-      apicurio-registry:
-        # Wait for Apicurio's healthcheck to report ready before starting
-        # EventCatalog. `service_started` races with Apicurio's boot time
-        # and produces flaky startup when EventCatalog eagerly queries the
-        # registry at launch.
-        condition: service_healthy
     restart: unless-stopped
