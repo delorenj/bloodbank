@@ -990,7 +990,11 @@ def cancel_rejected_event(
         "domain": "agent",
         "schemaref": f"{event_type}.v1",
         "kind": "event",
-        **_agent_attribution(data.get("target_agent_id")),
+        # Transient rejections are not journaled, so use stable service identity
+        # rather than consulting a mutable registry again on redelivery.
+        **(_agent_attribution(data.get("target_agent_id"))
+           if reason == "already_terminal"
+           else {"project": "bloodbank-hermes-gateway", "project_kind": "service"}),
         "actor": {
             "type": "service",
             "agent_id": "bloodbank-hermes-gateway",
