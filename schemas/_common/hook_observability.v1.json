@@ -163,6 +163,13 @@
           ],
           "maxLength": 4096
         },
+        "project": {
+          "type": ["string", "null"],
+          "maxLength": 4096
+        },
+        "project_kind": {
+          "enum": ["project", "domain", "agent", "directory", "service", null]
+        },
         "identity_kind": {
           "type": "string",
           "maxLength": 4096

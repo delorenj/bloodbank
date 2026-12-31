@@ -63,6 +63,8 @@ def envelope(hub_id: str, sequence: int, ce_type: str, data: dict,
         event_id=event_id, correlation_id=stable_uuid(iid),
         causation_id=stable_uuid(iid),
         ordering_key=f"hook:{hub_id}:{iid}",
+        attribution=(invocation["project"], invocation["project_kind"])
+                    if invocation and invocation.get("project") and invocation.get("project_kind") else None,
         validate=False,
     )
     result["time"] = observed_at

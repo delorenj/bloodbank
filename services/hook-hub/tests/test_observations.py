@@ -39,6 +39,47 @@ def snapshot():
             "installed_inventory": {"generated_at": now_iso(), "status": "healthy", "clis": []}}
 
 
+def test_pending_attribution_is_pinned_before_first_observation_and_retries(tmp_path):
+    store = ReceiptStore(tmp_path / "receipts.sqlite3")
+    row = invocation()
+    row.update(project=None, project_kind=None, attribution_pending=1)
+    assert store.claim(row)
+    store.select("receipt-one", "handler", "async")
+    assert facts(store) == []
+    assert store.pin_attribution("receipt-one", "midi", "domain")
+    first = facts(store)[0]
+    assert (first["project"], first["project_kind"]) == ("midi", "domain")
+    assert first["data"]["invocation"]["project"] == "midi"
+    validate_envelope(first)
+    assert not store.pin_attribution("receipt-one", "another", "agent")
+    store.update("receipt-one", "handler", "succeeded")
+    latest = facts(store)[0]
+    assert (latest["project"], latest["project_kind"]) == ("midi", "domain")
+    assert not store.claim(row)
+    assert facts(store)[0]["project"] == "midi"
+    validate_envelope(facts(store)[0])
+
+
+def test_pending_receipt_recovery_uses_service_fallback_preserves_old_outbox(tmp_path):
+    path = tmp_path / "receipts.sqlite3"
+    store = ReceiptStore(path)
+    store.claim(invocation("old"))
+    old = store.pending_observations()[0]["envelope"]
+    row = invocation("pending")
+    row.update(project=None, project_kind=None, attribution_pending=1)
+    store.claim(row)
+    store.close()
+    reopened = ReceiptStore(path)
+    assert reopened.pending_observations()[0]["envelope"] == old
+    reopened.recover()
+    saved = [json.loads(row["envelope"]) for row in reopened.pending_observations(200)]
+    recovered = next(event for event in saved if event["data"]["invocation"]["invocation_id"] == "pending")
+    assert (recovered["project"], recovered["project_kind"]) == ("hook-hub", "service")
+    validate_envelope(recovered)
+    # Old outbox bytes untouched on opening, before any receipt mutation.
+    assert json.loads(old)["data"]["invocation"]["invocation_id"] == "old"
+
+
 def test_receipt_burst_coalesces_into_one_immutable_latest_revision(tmp_path):
     """Consumers keep only the newest revision per invocation; the bus carries
     only that. Each mutation still gets a new, higher revision and identity."""
@@ -428,6 +469,9 @@ def test_offline_observation_worker_does_not_block_or_repeat_native_hook(tmp_pat
         assert time.monotonic() - started < 1.0
         assert reply["stdout"] == "CONTEXT"
         store = ReceiptStore(tmp_path / "receipts.sqlite3")
+        deadline = time.monotonic() + 3
+        while not store.observation_status()["pending"] and time.monotonic() < deadline:
+            time.sleep(0.01)  # Attribution completes after the native response.
         assert store.observation_status()["pending"] > 0
         assert "PRIVATE-PROMPT" not in json.dumps(facts(store))
         receipt = store.detail(reply["invocation_id"])

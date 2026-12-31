@@ -1053,6 +1053,34 @@ class Server:
             "timeout_ms": 10000,
         })
 
+    async def resolve_receipt_attribution(self, iid: str, req: dict[str, Any]) -> None:
+        """Resolve a receipt once after claim, without delaying the native reply."""
+        try:
+            from core.attribution import native_context, resolve_attribution
+            payload = req.get("payload")
+            cwd, agent = native_context(payload, cli=None)
+            if not cwd:
+                # bb-hook derives this from native input, with process cwd as a
+                # fallback; Hermes runs under systemd so its cwd is not evidence.
+                if req.get("cli") != "hermes":
+                    cwd = req.get("cwd")
+            env = req.get("env") if isinstance(req.get("env"), dict) else {}
+            if not agent and req.get("cli") == "hermes":
+                home = env.get("HERMES_HOME", "")
+                if isinstance(home, str) and Path(home).parent.name == "profiles":
+                    agent = Path(home).name
+            value, kind = await asyncio.to_thread(resolve_attribution, cwd=cwd, agent=agent,
+                                                   service="hook-hub")
+        except Exception as exc:
+            warn(f"receipt attribution unavailable: {error_name(exc)}")
+            value, kind = "hook-hub", "service"
+        try:
+            await self.journal("pin_attribution", iid, value, kind)
+            self.observations.wake.set()
+        except Exception as exc:
+            # No partially attributed fact: startup recovery will pin fallback.
+            warn(f"receipt attribution journal failed: invocation={iid} error={error_name(exc)}")
+
     async def dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
         if req.get("op") == "status":
             return await self.status()
@@ -1077,6 +1105,7 @@ class Server:
                 "event_type": binding.get("event_type") if binding else None,
                 "session_id": native_session_id(req) or None,
                 "identity_kind": identity_kind, "received_at": received_at,
+                "project": None, "project_kind": None, "attribution_pending": 1,
             }, selection_open=True)
         except Exception as exc:
             # The claim only suppresses redelivery (0 of 67,201 invocations on
@@ -1103,6 +1132,10 @@ class Server:
                 reply = self.replies.get(iid, base)
             return {**reply, "deduplicated": True}
 
+        if journaled:
+            # Resolution is deliberately background-only; hook response and
+            # handler execution never wait for the registry or git subprocess.
+            self.task(self.resolve_receipt_attribution(iid, req))
         future = asyncio.get_running_loop().create_future()
         self.pending[iid] = future
         req = {**req, "cli": cli, "native": native, "env": env, "invocation_id": iid,

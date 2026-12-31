@@ -191,6 +191,16 @@ class ReceiptStore:
                     except sqlite3.OperationalError as exc:
                         if "duplicate column" not in str(exc):
                             raise
+            # Attribution is pinned once, off the native response path. NULL/NULL
+            # preserves old rows and identifies a new row awaiting resolution.
+            for name, sql_type in (("project", "TEXT"), ("project_kind", "TEXT"),
+                                   ("attribution_pending", "INTEGER NOT NULL DEFAULT 0")):
+                if name not in columns:
+                    try:
+                        db.execute(f"ALTER TABLE invocations ADD COLUMN {name} {sql_type}")
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc):
+                            raise
             # Additive v3 outbox columns. A pending row that carries a
             # coalesce key is replaced by the next revision of the same thing
             # instead of queueing behind it; due_at defers unsettled work.
@@ -310,6 +320,10 @@ class ReceiptStore:
         at = now_iso()
         kept = {tuple(key) for key in keep}
         with self.connect() as db:
+            # A crash before background resolution must not strand the receipt.
+            # No native context was persisted, so pin the honest service fallback.
+            db.execute("""UPDATE invocations SET project='hook-hub', project_kind='service',
+                       attribution_pending=0 WHERE attribution_pending=1""")
             # Reconstruct durable holds before any recovery settlement. A spool
             # can precede the child's first successful journal write, or outlive
             # its terminal write. Never manufacture or overwrite an outcome.
@@ -350,15 +364,29 @@ class ReceiptStore:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             cur = db.execute("""INSERT OR IGNORE INTO invocations
-                (invocation_id,cli,native,role,event_type,session_id,identity_kind,received_at,updated_at,selection_open)
-                VALUES(:invocation_id,:cli,:native,:role,:event_type,:session_id,:identity_kind,:received_at,:received_at,:selection_open)""",
-                {**invocation, "selection_open": int(selection_open)})
+                (invocation_id,cli,native,role,event_type,session_id,identity_kind,received_at,updated_at,selection_open,project,project_kind,attribution_pending)
+                VALUES(:invocation_id,:cli,:native,:role,:event_type,:session_id,:identity_kind,:received_at,:received_at,:selection_open,:project,:project_kind,:attribution_pending)""",
+                {"project": "hook-hub", "project_kind": "service", "attribution_pending": 0,
+                 **invocation, "selection_open": int(selection_open)})
             fresh = cur.rowcount == 1
             if not fresh:
                 db.execute("UPDATE invocations SET deduplicated=deduplicated+1, updated_at=? WHERE invocation_id=?", (at, invocation["invocation_id"]))
             db.execute("INSERT INTO receipt_events(invocation_id,status,at) VALUES(?,?,?)", (invocation["invocation_id"], "received" if fresh else "deduplicated", at))
             self._observe(db, invocation["invocation_id"], at)
             return fresh
+
+    def pin_attribution(self, iid: str, value: str, kind: str) -> bool:
+        """Resolve once; subsequent revisions and duplicate deliveries keep the pair."""
+        if not isinstance(value, str) or not value or "\x00" in value or kind not in {
+            "project", "domain", "agent", "directory", "service"
+        }:
+            raise ValueError("invalid attribution")
+        with self.connect() as db:
+            cur = db.execute("""UPDATE invocations SET project=?, project_kind=?, attribution_pending=0
+                WHERE invocation_id=? AND attribution_pending=1""", (value, kind, iid))
+            if cur.rowcount:
+                self._observe(db, iid, now_iso())
+            return bool(cur.rowcount)
 
     def select(self, iid: str, handler_id: str, mode: str, *, reason: str | None = None) -> None:
         self.select_all(iid, [(handler_id, mode, reason)])
@@ -598,6 +626,12 @@ class ReceiptStore:
         # Read using the SAME transaction as the receipt mutation. A process
         # crash can leave both committed or neither, never a missing fact.
         item = dict(db.execute("SELECT * FROM invocations WHERE invocation_id=?", (iid,)).fetchone())
+        if item.pop("attribution_pending", 0):
+            return
+        # Preserve legacy invocation shape and previously saved outbox bytes.
+        if item.get("project") is None and item.get("project_kind") is None:
+            item.pop("project", None)
+            item.pop("project_kind", None)
         item.pop("selection_open", None)
         item.pop("selection_incomplete", None)
         item["executions"] = [dict(r) for r in db.execute("SELECT * FROM executions WHERE invocation_id=? ORDER BY selected_at,handler_id", (iid,))]
