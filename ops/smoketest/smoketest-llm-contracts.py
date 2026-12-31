@@ -684,7 +684,7 @@ class LLMContractTests(unittest.TestCase):
     def test_allowance_applies_to_shared_account_and_canonical_routes(self) -> None:
         for routes in ([], [
             "automaticai/personal/claude-sonnet-5.5",
-            "automaticai/intelliforia/claude-opus-5.5",
+            "automaticai/personal/claude-opus-5.6",
             "automaticai/personal/gpt-5.5",
             "automaticai/personal/kimi-k3",
             "automaticai/personal/glm-5.3",
