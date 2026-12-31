@@ -3,6 +3,10 @@ const { mkdtemp, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const test = require('node:test');
 const { stringify: stringifyYaml } = require('yaml');
+const { tmpdir } = require('node:os');
+const TEST_ATTRIBUTION_STATE = require('node:fs').mkdtempSync(join(tmpdir(), 'bb119-fleet-'));
+process.env.BLOODBANK_ATTRIBUTION_STATE = TEST_ATTRIBUTION_STATE;
+process.on('exit', () => require('node:fs').rmSync(TEST_ATTRIBUTION_STATE, { recursive: true, force: true }));
 
 const {
   Fleet,
@@ -697,6 +701,27 @@ test('the skip event is a schema-valid envelope on bloodbank.evt.agent.invocatio
   assert.ok(['project', 'domain', 'agent', 'directory', 'service'].includes(messages[0].envelope.project_kind));
   assert.equal(messages[0].envelope.ordering_key, `task:33god:${TICKET_ID}`);
   assert.doesNotThrow(() => validateEnvelope(SKIPPED, messages[0].envelope));
+});
+
+test('deterministic skip attribution survives separate executions and changed resolver availability', async (t) => {
+  const { pinnedAgentAttribution } = require('../src/agentAttribution.ts');
+  const eventId = `retry-${Date.now()}-${Math.random()}`;
+  const first = await pinnedAgentAttribution(eventId, '33god-pm');
+  const old = process.env.BLOODBANK_ATTRIBUTION_HOOKS;
+  process.env.BLOODBANK_ATTRIBUTION_HOOKS = '/nonexistent';
+  const second = await pinnedAgentAttribution(eventId, 'different-agent');
+  if (old === undefined) delete process.env.BLOODBANK_ATTRIBUTION_HOOKS;
+  else process.env.BLOODBANK_ATTRIBUTION_HOOKS = old;
+  assert.deepEqual(second, first);
+});
+
+test('unreadable pin state refuses fact publication', async () => {
+  const { pinnedAgentAttribution } = require('../src/agentAttribution.ts');
+  const original = process.env.BLOODBANK_ATTRIBUTION_STATE;
+  process.env.BLOODBANK_ATTRIBUTION_STATE = join(TEST_ATTRIBUTION_STATE, 'not-a-directory');
+  await writeFile(process.env.BLOODBANK_ATTRIBUTION_STATE, 'file');
+  try { await assert.rejects(pinnedAgentAttribution('bad-state', 'penny')); }
+  finally { process.env.BLOODBANK_ATTRIBUTION_STATE = original; }
 });
 
 test('a failed skip publish keeps the item and says so', async (t) => {
