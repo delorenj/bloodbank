@@ -282,8 +282,11 @@ class Live(unittest.IsolatedAsyncioTestCase):
         await self.refused(runtime.RuntimeUnavailable, "activation failed")
 
     async def test_a_durable_with_other_settings_is_refused(self):
-        await self.js.add_consumer(service.STREAM, ConsumerConfig(durable_name=CONSUMER, deliver_subject="_INBOX.service.old", filter_subject="bloodbank.cmd.>", ack_wait=300))
-        await self.refused(runtime.RuntimeUnavailable, "activation failed")
+        for other in ({"filter_subject": "bloodbank.cmd.>"}, {"ack_wait": 30}, {"max_deliver": 5}):
+            with self.subTest(other):
+                await self.js.add_consumer(service.STREAM, ConsumerConfig(**{"durable_name": CONSUMER, "deliver_subject": "_INBOX.service.old", "filter_subject": SUBJECT, "ack_wait": 300, **other}))
+                await self.refused(runtime.RuntimeUnavailable, "activation failed")
+                await self.js.delete_consumer(service.STREAM, CONSUMER)
 
     async def test_the_login_is_never_sent_without_tls(self):
         seen = []

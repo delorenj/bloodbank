@@ -40,6 +40,7 @@ deployed, and no real secret may be sent** until the deployment gates below hold
   checks both the submitted scope and the command.
 - **Repeats.** A recorded command is answered from the journal first, even if it
   is now stale or its target is gone, so work that ran is never called unavailable.
+  A refusal is recorded too: a command called unavailable never runs later.
 - **Stop.** Refuse new submissions, finish the accepted ones, stop fetching,
   finish accepted commands through their acknowledgement, wipe, drop the lock. A
   command that outlasts `TimeoutStopSec` is killed and stays uncertain.

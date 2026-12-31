@@ -163,8 +163,9 @@ class Core:
         self.require(lease)
         if recorded is not None:
             return recorded
-        if not self.fresh(envelope["time"]) or not self.operations.authorize(caller, scope):
-            return "secret_unavailable"
+        # A refusal is claimed and recorded like any other end: whoever was told
+        # "unavailable" must not see the same command run on a later delivery.
+        allowed = self.fresh(envelope["time"]) and self.operations.authorize(caller, scope)
         binding = (caller, command_id, self.consumer, ref["instance"], self.host, scope_bytes(scope))
         current = ref["instance"] == self.instance
 
@@ -181,7 +182,7 @@ class Core:
         outcome = "secret_unavailable"
         if secret is not None:
             try:
-                if self.fresh(envelope["time"]) and self.operations.authorize(caller, scope):
+                if allowed and self.fresh(envelope["time"]) and self.operations.authorize(caller, scope):
                     self.require(lease)
                     outcome = "execution_uncertain"
                     self.operations.perform(scope, secret)

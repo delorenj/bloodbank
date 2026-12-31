@@ -180,11 +180,24 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.rows(), [])
         self.assertEqual(self.run_command(command), "success")
 
-    def test_signed_stale_future_open_and_misaddressed_commands_are_refused(self):
+    def test_a_refused_command_never_runs_later(self):
+        stale, early, unauthorized = (testkit.command(*self.submission()) for _ in range(3))
+        stale, early = testkit.sign(dict(stale, time="2020-01-01T00:00:00Z")), testkit.sign(dict(early, time="2100-01-01T00:00:00Z"))
+        self.effects.authorize = lambda caller, scope: False
+        for command in (stale, early, unauthorized):
+            self.assertEqual(self.run_command(command), "secret_unavailable")
+        self.assertEqual(self.c.store.records, {})
+        # Its time comes, and the target is back: the caller was already told to start again.
+        self.effects.authorize = lambda caller, scope: True
+        self.c.fresh = lambda value: True
+        for command in (stale, early, unauthorized):
+            self.assertEqual(self.run_command(command), "secret_unavailable")
+        self.assertEqual((self.rows(), self.effects.received), ([("secret_unavailable",)] * 3, []))
+
+    def test_signed_open_and_misaddressed_commands_are_refused(self):
         cid, handle = self.submission()
         command = testkit.command(cid, handle)
-        for change in ({"time": "2020-01-01T00:00:00Z"}, {"time": "2100-01-01T00:00:00Z"}, {"unregistered": "x"}):
-            self.assertEqual(self.run_command(testkit.sign(dict(command, **change))), "secret_unavailable")
+        self.assertEqual(self.run_command(testkit.sign(dict(command, unregistered="x"))), "secret_unavailable")
         self.assertEqual(self.c.execute("bloodbank.cmd.project.device.enroll", wire.canonical(command)), "secret_unavailable")
         for junk in (b"", b"[]", b"{}", b"\xff", b'{"command_id":1}'):
             self.assertEqual(self.c.execute(testkit.SUBJECT, junk), "secret_unavailable")
@@ -235,7 +248,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.run_command(done), "success")
         self.assertEqual(self.run_command(open_claim), "execution_uncertain")
         self.assertEqual(self.run_command(fresh), "secret_unavailable")
-        self.assertEqual(self.run_command(testkit.sign(dict(done, source="urn:changed"))), "secret_unavailable")
+        self.assertEqual(self.run_command(testkit.sign(dict(done, source="urn:changed"))), "command_conflict")
         self.assertEqual(self.effects.received, [testkit.SECRET])
 
     def test_replacement_owner_honours_every_earlier_record(self):

@@ -206,7 +206,7 @@ class Service:
                                                config=ConsumerConfig(ack_wait=wait, ack_policy=AckPolicy.EXPLICIT))
         # A durable made earlier keeps its own settings, whatever was asked for here.
         live = (await subscription.consumer_info()).config
-        if (live.filter_subject, live.ack_policy) != (self.subject, AckPolicy.EXPLICIT) or live.ack_wait < wait \
+        if (live.filter_subject, live.ack_policy) != (self.subject, AckPolicy.EXPLICIT) or live.ack_wait < wait or live.max_deliver not in (None, -1) \
                 or not live.deliver_subject.startswith(self.settings.inbox + "."):
             raise ServiceError("the durable consumer has other settings")
         return subscription
