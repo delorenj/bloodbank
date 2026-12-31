@@ -1,6 +1,6 @@
-# BB-39 candidate verification — incomplete
+# BB-39 candidate verification
 
-Base `eab8c66c0b241f0c1ee4bf97bc56958c4b7f1a3f`; initial checkpoint `08fefd0f2d0c8f9d4aba838f53149eec9df35cdd`. This is not a landing or complete acceptance claim.
+Base `eab8c66c0b241f0c1ee4bf97bc56958c4b7f1a3f`; initial checkpoint `08fefd0f2d0c8f9d4aba838f53149eec9df35cdd`; canonical integration checkpoint `a4b7c07b42a3bad2f79710f101e38d2120018ced`. Candidate is ready for independent SPEC and QUALITY review, not a landing or release claim.
 
 The shared lifecycle publisher uses a unique inbox and requires a positive integer PubAck from `BLOODBANK_EVENTS`; Deckard attention retains bounded core-NATS best effort. SQLite receipt migration and observation projection carry nullable stream and sequence; `sent_unacked` does not claim loss. A later local error must not erase confirmed storage.
 
@@ -15,6 +15,26 @@ All disposable data used active-profile scratch; no production broker or hooks w
 - `TMPDIR=$SCRATCH python3 ops/smoketest/bb39_jetstream_puback.py`: exit 0 (`bb39-canonical-integration-final.log`). Disposable `nats:2-alpine` container, random loopback port, memory-only stream, stopped on exit. Canonical `publish.py --client claude --hook PostToolUse --report` emitted event `c61ca50f-80b8-485a-96bb-6da9c11fe444`, acknowledged `BLOODBANK_EVENTS` seq 1; the retrieved 1375 bytes matched the pinned generated envelope exactly. Parsed report, reopened SQLite receipt, and schema-validated observation projection retained the same ID/status/stream/seq. An unmatched lifecycle subject reported failed, with no sequence, also persisted and projected.
 - Initial transport-only proof event `c81c6b2a-eb3f-4c17-980b-0a5e15b123f3`: 134 exact bytes at seq 1; unmatched subject rejected. This historical result is superseded by the canonical publisher proof above.
 
-## Remaining gaps
+## Focused acceptance matrix
 
-The full negative matrix has not been exercised end-to-end through reports and persisted receipts: unrelated/malformed/fragmented broker responses, DNS/connect/greeting/ack deadlines, explicit errors, disabled/unsupported skips, and post-publish local failure need comprehensive correlated tests. Existing transport and focused receipt tests cover subsets only. Full hub suite retains the unrelated guard failure above. Independent SPEC and QUALITY reviews are still required. Do not treat this checkpoint as review-ready completion.
+Command, exit 0, **56 passed in 3.85s** (`bb39-matrix-final.log`):
+
+```sh
+D=/home/delorenj/.hermes/profiles/bloodbank-pm/cache/scratch
+env TMPDIR="$D" HOME="$D/bb39-hubhome" XDG_STATE_HOME="$D/bb39-hubhome/state" \
+  XDG_CONFIG_HOME="$D/bb39-hubhome/config" BB_HOOK_HUB=off BLOODBANK_ASM=false \
+  /home/delorenj/.local/share/mise/installs/uv/latest/.mise-bins/uv run \
+  --python /home/delorenj/.local/share/mise/installs/python/3.14/bin/python3 \
+  --no-project --with pytest --with jsonschema python -m pytest -q --basetemp="$D/b39" \
+  services/hook-hub/tests/test_bb39_matrix.py services/hook-hub/tests/test_bb39_puback.py \
+  services/hook-hub/tests/test_publisher_receipts.py
+```
+
+- AC1/2/5: real shared `run` and transport against an owned loopback fake broker, then `decode_result`, SQLite close/reopen/detail and schema-validated observation for each response. Fragmented valid ack proves pinned ID/stream/seq; PONG, wrong inbox or SID stall to `sent_unacked`; malformed/wrong stream/zero/bool/error ack, `-ERR`, 503, EOF, connect refusal and injected frame-send timeout fail without storage metadata.
+- AC3: injected resolver/connect and actual greeting/ack stalls, plus combined DNS/greeting consumption, use a single 100 ms transport budget and a declared 200 ms tolerance. Both fail-open and strict modes and invalid nan/inf/zero/negative timeouts are tested; disabled and unsupported paths remain skips. Connect timeout injection honors the timeout supplied to the socket; it is not a real network blackhole.
+- AC4: actual PubAck followed by injected post-publish error goes through `publish.py` main in both strict and default mode, then receipt and projection retaining stored metadata. An actual pre-column legacy SQLite database is migrated and reopened with null ack fields; replay with only a published step reports unknown, not a fabricated ack. The replay control first published under the current producer, not a historical binary.
+- AC6: the disposable real JetStream integration above proves canonical publisher bytes/sequence and negative unmatched subject. Deckard best-effort coverage is included in the earlier full agent-hooks suite.
+
+## Remaining review
+
+Independent SPEC and QUALITY review remain required. The unrelated full-hub CrankKeysGuard failure is explicitly retained above for parent attribution; no guard code was changed.
