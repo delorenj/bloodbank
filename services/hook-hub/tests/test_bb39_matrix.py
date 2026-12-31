@@ -22,8 +22,9 @@ ROOT = Path(__file__).resolve().parents[2] / 'agent-hooks'
 
 
 class Broker:
-    def __init__(self, mode, greeting_delay=0):
+    def __init__(self, mode, greeting_delay=0, seq=17):
         self.mode = mode
+        self.seq = seq
         self.greeting_delay = greeting_delay
         self.sock = socket.socket()
         self.sock.bind(('127.0.0.1', 0))
@@ -52,7 +53,7 @@ class Broker:
                 self.frames.append(frame)
                 inbox = frame.split(b'SUB ', 1)[1].split(b' ', 1)[0]
                 payloads = {
-                    'valid': b'{"stream":"BLOODBANK_EVENTS","seq":17}',
+                    'valid': json.dumps({'stream': 'BLOODBANK_EVENTS', 'seq': self.seq}).encode(),
                     'malformed': b'not-json', 'wrong_stream': b'{"stream":"OTHER","seq":1}',
                     'zero': b'{"stream":"BLOODBANK_EVENTS","seq":0}',
                     'bool': b'{"stream":"BLOODBANK_EVENTS","seq":true}',
@@ -152,6 +153,43 @@ def test_real_transport_report_receipt_projection(tmp_path, monkeypatch, mode, w
         persist(tmp_path, report, 0, event_id)
         assert len(broker.frames) == 1
         assert event_id.encode() in broker.frames[0]
+    finally:
+        broker.close()
+
+
+@pytest.mark.parametrize('seq', [2**63 - 1, 2**63, 2**64 - 1, 2**80 + 13])
+def test_large_ack_survives_real_report_storage_and_projection(tmp_path, monkeypatch, seq):
+    broker = Broker('valid', seq=seq)
+    setup_env(monkeypatch, tmp_path, port=broker.port, timeout='1')
+    event_id = str(uuid.uuid4())
+    monkeypatch.setenv('BB_HOOK_EVENT_ID', event_id)
+    report = {}
+    try:
+        assert publisher.run(Adapter(tmp_path), ['publish.py', 'AfterTool'], report=report) == 0
+        assert (report['event_id'], report['publish_status'], report['stream'], report['seq']) == (
+            event_id, 'stored', 'BLOODBANK_EVENTS', seq)
+        assert type(report['seq']) is int
+        row = persist(tmp_path, report, 0, event_id)
+        assert type(row['seq']) is int and row['seq'] == seq
+        with sqlite3.connect(tmp_path / 'receipts.db') as db:
+            integer, decimal, kind = db.execute('SELECT seq, seq_decimal, typeof(seq_decimal) FROM executions').fetchone()
+            if seq > 2**63 - 1:
+                assert integer is None and decimal == str(seq) and kind == 'text'
+            else:
+                assert integer == seq and decimal is None and kind == 'null'
+        store = ReceiptStore(tmp_path / 'receipts.db')
+        history_row = store.history()['items'][0]['executions'][0]
+        assert type(history_row['seq']) is int and history_row['seq'] == seq
+        assert 'seq_decimal' not in history_row
+        iid = store.history()['items'][0]['invocation_id']
+        store.update(iid, 'bloodbank-publisher', 'failed', publish_status='failed')
+        preserved = store.detail(iid)['executions'][0]
+        assert (preserved['publish_status'], preserved['stream'], preserved['seq']) == (
+            'stored', 'BLOODBANK_EVENTS', seq)
+        fact = json.loads(store.pending_observations()[0]['envelope'])
+        validate_envelope(fact)
+        assert fact['data']['invocation']['executions'][0]['seq'] == seq
+        store.close()
     finally:
         broker.close()
 
@@ -294,6 +332,32 @@ def test_post_publish_failure_preserves_confirmed_storage(tmp_path, monkeypatch,
         persist(tmp_path, report, code, event_id)
     finally:
         broker.close()
+
+
+def test_integer_column_migrates_with_existing_stored_and_null_rows(tmp_path):
+    path = tmp_path / 'candidate.db'
+    store = ReceiptStore(path)
+    for iid, seq, status in [('old-stored', 2**63 - 1, 'stored'), ('old-null', None, 'sent')]:
+        store.claim(dict(invocation_id=iid, cli='claude', native='PostToolUse', role=None,
+                         event_type=None, session_id='s', identity_kind='provided', received_at=now_iso()))
+        store.select(iid, 'bloodbank-publisher', 'async')
+        store.update(iid, 'bloodbank-publisher', 'succeeded', event_id=iid,
+                     publish_status=status, stream='BLOODBANK_EVENTS' if seq else None, seq=seq)
+    store.close()
+    with sqlite3.connect(path) as db:
+        db.execute('ALTER TABLE executions DROP COLUMN seq_decimal')
+        before = db.execute('SELECT sequence, envelope FROM observation_outbox ORDER BY sequence').fetchall()
+    store = ReceiptStore(path)
+    for iid, seq in [('old-stored', 2**63 - 1), ('old-null', None)]:
+        execution = store.detail(iid)['executions'][0]
+        assert execution['seq'] == seq
+        assert 'seq_decimal' not in execution
+    with sqlite3.connect(path) as db:
+        assert db.execute('SELECT sequence, envelope FROM observation_outbox ORDER BY sequence').fetchall() == before
+    store.close()
+    store = ReceiptStore(path)
+    assert store.detail('old-stored')['executions'][0]['seq'] == 2**63 - 1
+    store.close()
 
 
 def test_actual_legacy_database_migrates_without_ack(tmp_path):

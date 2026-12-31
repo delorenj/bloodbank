@@ -43,6 +43,20 @@ class JournalBusy(sqlite3.OperationalError):
     """The in-process write queue did not drain within its bound."""
 
 
+def execution_row(row: sqlite3.Row) -> dict[str, Any]:
+    """Expose PubAck sequences as integers, including values beyond SQLite INTEGER.
+
+    The decimal TEXT companion avoids SQLite's numeric affinity converting a
+    large numeric string to an imprecise REAL; legacy integer and NULL rows are
+    retained untouched. The companion is internal, not part of the API/fact.
+    """
+    item = dict(row)
+    decimal = item.pop("seq_decimal", None)
+    if decimal is not None:
+        item["seq"] = int(decimal)
+    return item
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -224,7 +238,7 @@ class ReceiptStore:
             # Nullable additions do not classify or rewrite historical evidence.
             columns = {row[1] for row in db.execute("PRAGMA table_info(executions)")}
             for name, kind in (("child_exit_code", "INTEGER"), ("child_state", "TEXT"), ("failure_category", "TEXT"),
-                               ("stream", "TEXT"), ("seq", "INTEGER")):
+                               ("stream", "TEXT"), ("seq", "INTEGER"), ("seq_decimal", "TEXT")):
                 if name not in columns:
                     try:
                         db.execute(f"ALTER TABLE executions ADD COLUMN {name} {kind}")
@@ -469,12 +483,15 @@ class ReceiptStore:
                 event_type=CASE WHEN publish_status='stored' THEN event_type ELSE ? END,
                 stream=CASE WHEN publish_status='stored' THEN stream ELSE ? END,
                 seq=CASE WHEN publish_status='stored' THEN seq ELSE ? END,
+                seq_decimal=CASE WHEN publish_status='stored' THEN seq_decimal ELSE ? END,
                 publish_status=CASE WHEN publish_status='stored' THEN publish_status ELSE ? END,
                 child_exit_code=?,child_state=?,failure_category=?
                 WHERE invocation_id=? AND handler_id=?""",
                 (status, reason, never_ran, started_at or (at if status == "started" else None),
                  None if status == "started" else finished_at or at, duration_ms, exit_code,
-                 event_id, event_type, stream, seq, publish_status, evidence["child_exit_code"],
+                 event_id, event_type, stream, None if seq is not None and seq > 9223372036854775807 else seq,
+                 str(seq) if seq is not None and seq > 9223372036854775807 else None,
+                 publish_status, evidence["child_exit_code"],
                  evidence["child_state"], evidence["failure_category"], iid, handler_id))
             db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,?,?,?)", (iid, handler_id, status, reason, at))
             if status in TERMINAL:
@@ -669,7 +686,7 @@ class ReceiptStore:
             item.pop("project_kind", None)
         item.pop("selection_open", None)
         item.pop("selection_incomplete", None)
-        item["executions"] = [dict(r) for r in db.execute("SELECT * FROM executions WHERE invocation_id=? ORDER BY selected_at,handler_id", (iid,))]
+        item["executions"] = [execution_row(r) for r in db.execute("SELECT * FROM executions WHERE invocation_id=? ORDER BY selected_at,handler_id", (iid,))]
         timeline = db.execute("SELECT sequence,handler_id,status,reason,at FROM receipt_events WHERE invocation_id=? ORDER BY sequence DESC LIMIT ?", (iid, MAX_TIMELINE)).fetchall()
         item["timeline"] = [dict(r) for r in reversed(timeline)]
         item["timeline_total"] = db.execute("SELECT COUNT(*) FROM receipt_events WHERE invocation_id=?", (iid,)).fetchone()[0]
@@ -755,7 +772,7 @@ class ReceiptStore:
             if row is None:
                 return None
             item = dict(row)
-            item["executions"] = [dict(r) for r in db.execute("SELECT * FROM executions WHERE invocation_id=? ORDER BY selected_at,handler_id", (iid,))]
+            item["executions"] = [execution_row(r) for r in db.execute("SELECT * FROM executions WHERE invocation_id=? ORDER BY selected_at,handler_id", (iid,))]
             item["timeline"] = [dict(r) for r in db.execute("SELECT sequence,handler_id,status,reason,at FROM receipt_events WHERE invocation_id=? ORDER BY sequence", (iid,))]
             return item
 
@@ -785,7 +802,7 @@ class ReceiptStore:
             items = []
             for row in rows:
                 item = dict(row)
-                item["executions"] = [dict(r) for r in db.execute("SELECT * FROM executions WHERE invocation_id=? ORDER BY selected_at,handler_id", (item["invocation_id"],))]
+                item["executions"] = [execution_row(r) for r in db.execute("SELECT * FROM executions WHERE invocation_id=? ORDER BY selected_at,handler_id", (item["invocation_id"],))]
                 items.append(item)
         return {"items": items, "total": total, "limit": limit, "offset": offset,
                 "next_offset": offset + limit if offset + limit < total else None}

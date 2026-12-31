@@ -35,6 +35,25 @@ env TMPDIR="$D" HOME="$D/bb39-hubhome" XDG_STATE_HOME="$D/bb39-hubhome/state" \
 - AC4: actual PubAck followed by injected post-publish error goes through `publish.py` main in both strict and default mode, then receipt and projection retaining stored metadata. An actual pre-column legacy SQLite database is migrated and reopened with null ack fields; replay with only a published step reports unknown, not a fabricated ack. The replay control first published under the current producer, not a historical binary.
 - AC6: the disposable real JetStream integration above proves canonical publisher bytes/sequence and negative unmatched subject. Deckard best-effort coverage is included in the earlier full agent-hooks suite.
 
+## SPEC repair: lossless large sequence receipts
+
+The independent SPEC review at `e4634bd8c7d2f3d6c8ae2fbc863bb7110f2956ee` found that SQLite's signed INTEGER rejected a valid correlated positive sequence. Receipt storage now retains existing signed-range integers and nullable legacy rows, and stores larger values in a nullable decimal TEXT companion, avoiding SQLite numeric-affinity conversion to float. Detail, history, and observation projections convert the exact decimal back to a Python integer and hide the internal column. No sequence cap was added. Existing confirmed storage remains preserved across later failed updates.
+
+Focused command, exit 0, **75 passed in 4.13s** (`bb39-seq-regression-final.log`):
+
+```sh
+D=/home/delorenj/.hermes/profiles/bloodbank-pm/cache/scratch
+ env TMPDIR="$D" HOME="$D/bb39-hubhome" XDG_STATE_HOME="$D/bb39-hubhome/state" \
+ XDG_CONFIG_HOME="$D/bb39-hubhome/config" BB_HOOK_HUB=off BLOODBANK_ASM=false PYTHONDONTWRITEBYTECODE=1 \
+ /home/delorenj/.local/share/mise/installs/uv/latest/.mise-bins/uv run \
+ --python /home/delorenj/.local/share/mise/installs/python/3.14/bin/python3 --no-project \
+ --with pytest --with jsonschema python -m pytest -q -p no:cacheprovider --basetemp="$D/bb39-seq-tests" \
+ services/hook-hub/tests/test_bb39_matrix.py services/hook-hub/tests/test_bb39_puback.py \
+ services/hook-hub/tests/test_publisher_receipts.py services/agent-hooks/tests/test_puback_bb39.py
+```
+
+The actual publisher/fake-broker/report/decode/SQLite-close-reopen/detail/history/JSON-Schema observation path passed with `2**63-1`, `2**63`, `2**64-1` and `2**80+13`; raw SQLite type assertions confirm no floating-point conversion. Migration tests retain an existing signed-max stored row, a NULL legacy row and historical outbox bytes. The independent reviewer probe `bb39-spec-seq-probe.py`, rerun with the same isolated uv dependencies, exited 0 and printed `receipt_success` for event `a7f8d01a-49c8-4b08-8973-9c550ee65b26`, stream `BLOODBANK_EVENTS`, seq `9223372036854775808` (`bb39-spec-seq-probe-after.log`). This is a fake-broker boundary test, not a high-volume live JetStream observation.
+
 ## Remaining review
 
-Independent SPEC and QUALITY review remain required. The unrelated full-hub CrankKeysGuard failure is explicitly retained above for parent attribution; no guard code was changed.
+Re-run independent SPEC review on the repair, then independent QUALITY review. The unrelated full-hub CrankKeysGuard failure is explicitly retained above for parent attribution; no guard code was changed. Future CI discovery of these focused tests remains a nonblocking review note.
