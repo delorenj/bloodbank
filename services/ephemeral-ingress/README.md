@@ -1,27 +1,75 @@
-# BB-85 — incomplete, non-activatable implementation
+# Ephemeral secret ingress (BB-85)
 
-This directory includes wire primitives, a process-local store, SQLite journal,
-a core consumer seam and a NATS callback. **It is not a deployable ingress.**
-Supervisor, runtime and Linux memory-protection modules remain experimental.
-Runtime attempts process-local memory protection before subscribing, but action
-process-tree containment is not enforced and the other activation gates remain
-insufficient. Parent death does not stop grandchildren which close inherited
-file descriptors. A trusted fencing callback is an assertion, not independent
-proof. Ownership transitions and policy closure also remain unsafe. Never deploy
-or send real secrets through this code until these gaps and the tests listed in
-the BB-84 contract are closed and independently reviewed.
-Do not deploy or send real secrets through this code. Passing tests does not
-prove BB-85 acceptance or broker/deployment authorization.
+The live-consumer side of `bb-ephemeral-1`
+([contract](../../docs/contracts/ephemeral-secret-ingress.md)): a caller submits
+a short-lived secret over core NATS, gets an opaque one-time handle, and puts
+only the handle in a durable command. The consumer redeems it in memory.
 
-Run the synthetic tests from the repository root:
+It is a library plus a process supervisor. **Nothing is deployed, no operation is
+registered, and no real secret may be sent** until the deployment gates below hold.
+
+| File | Owns |
+| --- | --- |
+| `wire.py` | Strict JSON, canonical bytes, command proof, journal fingerprint |
+| `contract.py` | The closed boundary: registered command schemas and their operations |
+| `store.py` | Secrets in memory: binding, expiry, one redemption, wiping |
+| `journal.py` | Durable non-secret record: one claim per command, one current owner |
+| `ownership.py` | The `flock`, and the leases every owned step runs under |
+| `containment.py` | Proof from systemd and cgroup v2 that an earlier owner is gone |
+| `supervisor.py` | The service's main process: lock, one owner, proven end |
+| `core.py` | Submit and execute |
+| `nats_ingress.py`, `command_delivery.py`, `runtime.py` | NATS adapters, activation order, draining |
+
+## How the guarantees hold
+
+- **One owner.** The service is `bloodbank-ephemeral-<consumer>.service` in the
+  user's systemd. Every descendant stays in its cgroup, even one that
+  double-forks and closes its descriptors. When the main process ends, systemd
+  kills the cgroup before it starts a replacement. `Core` needs a
+  `containment.Fence`, which can only be built inside that service, under that
+  kill mode, with no survivor beside it.
+- **Handover.** Revoking stops new work at once, but ownership ends only when
+  the lock is dropped, after every running step has ended. Each activation also takes the next
+  epoch in the journal, so a superseded owner can neither claim nor finish.
+- **Closed operations.** An operation exists only if its command schema is in the
+  schema tree, passes the BB-87 guard and closes its parameters. That one schema
+  checks both the submitted scope and the command.
+- **Repeats.** A recorded command is answered from the journal first, even if it
+  is now stale or its target is gone, so work that ran is never called unavailable.
+- **Stop.** Refuse new submissions, finish the accepted ones, stop fetching,
+  finish accepted commands through their acknowledgement, wipe, drop the lock. A
+  command that outlasts `TimeoutStopSec` is killed and stays uncertain.
+
+A process that asks another daemon to act (`adb pair` talks to the adb server) can
+have an effect that outlives it. No process fence covers that. It is recorded as
+`execution_uncertain`, and the application reconciles the real state.
+
+## Using it for an operation
+
+1. Register the command schema on `ephemeral-profile-guard.v1.json`.
+2. Build `contract.Contract([Operation(name, schema_id, authorize, perform)])`.
+   `authorize` reads trusted local state and runs again just before `perform`.
+   Start child processes with `core.owner.spawn`, wait for them in `perform`, and
+   take their argv from code, never from the command.
+3. In the owner program: `lock, fence = supervisor.adopt(consumer)`, build `Core`
+   with both and a fresh instance ID, then `await Runtime(...).serve()`.
+4. Run it as the service, with `KillMode=mixed`, a finite `TimeoutStopSec` longer
+   than the operation, and enough `LimitMEMLOCK`:
+   `ExecStart=python3 supervisor.py <consumer> <lock directory> -- <owner program>`
+
+## Before activation
+
+Broker TLS, per-caller credentials and routes, private reply inboxes, stream
+non-overlap, key custody, a local-filesystem lock directory on the one designated
+host, and the staleness entry in `streams.json` are deployment facts. This code
+cannot prove them; pass the checks in as `activation_checks`.
+
+## Tests
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s services/ephemeral-ingress -p 'test_*.py' -v
+mise run test:ephemeral-ingress
 ```
 
-The NATS test uses nats-py and `$TMPDIR/bb85-bin/nats-server`, otherwise it
-skips. It starts a new isolated local server, tests core request/reply, and
-then delivers the synthetic command through a JetStream push consumer and
-callback. It does not prove production subscription exclusivity or secure NATS.
-The BB-84 fixture contains an unpublishable command; it is not the BB-86
-producer cross-test.
+The containment tests start real transient user services. The NATS tests start a
+private server from `BB_NATS_SERVER`, `PATH`, or the local `nats:2.10-alpine`
+image. Each group skips when the machine has neither.

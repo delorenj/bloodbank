@@ -1,7 +1,8 @@
 # Ephemeral secret ingress and one-time handle contract
 
-**Status:** BB-84 specification, not an implemented or deployed capability. The
-requirements below are normative for a conforming implementation; they do not
+**Status:** BB-84 specification. BB-85 implements the consumer side in
+[services/ephemeral-ingress](../../services/ephemeral-ingress/README.md); nothing
+is deployed. The requirements below are normative for a conforming implementation; they do not
 change existing schemas, validators, stream configuration, or the
 [Bloodbank event naming contract](../event-naming.md). BB-85, BB-86, BB-87 and
 MOBI-82 must deliver and verify their respective parts before this path is used.

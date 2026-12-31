@@ -1,16 +1,20 @@
-"""Subscription lifecycle; deployment attestations must be independently trusted.
+"""Subscription lifecycle: activate in order, and drain before letting go.
 
-This module cannot prove broker permissions, topology, single-host placement, or
-previous process fencing. A deployment must supply those checks from trusted
-configuration; never populate them from an ingress request or command.
+Broker permissions, topology and account isolation cannot be proven from here. A
+deployment supplies those as ``activation_checks`` from trusted configuration,
+never from a request or a command.
 """
 from __future__ import annotations
 
 import asyncio
+import logging
+import signal
 
 import command_delivery
 import memory
 import nats_ingress
+
+log = logging.getLogger("bloodbank.ephemeral")
 
 
 class RuntimeUnavailable(RuntimeError):
@@ -18,7 +22,7 @@ class RuntimeUnavailable(RuntimeError):
 
 
 class Runtime:
-    def __init__(self, core, client, executor_subscribe, publish_outcome, activation_checks):
+    def __init__(self, core, client, executor_subscribe, publish_outcome, activation_checks, *, max_commands=8):
         if not callable(executor_subscribe) or not callable(publish_outcome):
             raise RuntimeUnavailable("executor integration unavailable")
         if not activation_checks or not all(callable(check) for check in activation_checks):
@@ -28,71 +32,117 @@ class Runtime:
         self.activation_checks = tuple(activation_checks)
         self.executor = None
         self.ingress = []
-        self.tasks = set()
-        self.ingress_tasks = set()
+        self.commands = set()
+        self.submissions = set()
+        self.slots = asyncio.Semaphore(max_commands)
+        self.decided = asyncio.Event()  # activation succeeded, or stopping began
+        self.started = False
+        self.stopping = None
+
+    def _track(self, group, work):
+        # A task of its own: unsubscribing cancels the subscription's callback
+        # task, which must never cancel work already accepted.
+        task = asyncio.create_task(work)
+        group.add(task)
+        task.add_done_callback(group.discard)
+        return task
 
     async def _submit(self, message):
-        task = asyncio.current_task()
-        self.ingress_tasks.add(task)
-        try:
-            if self.core.ready():
-                await nats_ingress.handle_submit(self.core, message)
-        finally:
-            self.ingress_tasks.discard(task)
+        if self.stopping is not None:
+            message.data = b""
+            return
+        await asyncio.shield(self._track(self.submissions, self._quietly(nats_ingress.handle_submit(self.core, message))))
 
     async def _command(self, message):
-        task = asyncio.current_task()
-        self.tasks.add(task)
+        await self.decided.wait()
+        await self.slots.acquire()
+        if self.stopping is not None:
+            self.slots.release()  # not accepted: stays unacknowledged for the next owner
+            return
+        self._track(self.commands, self._quietly(command_delivery.dispatch(self.core, message, self.publish_outcome))).add_done_callback(
+            lambda _task: self.slots.release())
+
+    async def _quietly(self, work):
         try:
-            await command_delivery.dispatch(self.core, message, self.publish_outcome)
-        finally:
-            self.tasks.discard(task)
+            await work
+        except Exception:
+            # Fixed text: the exception may quote a payload.
+            log.warning("ephemeral message not completed; left for redelivery or timeout")
 
     async def start(self):
-        if self.executor is not None or not self.core.owner.valid():
-            raise RuntimeUnavailable("owner unavailable")
+        if self.started or self.stopping is not None:
+            raise RuntimeUnavailable("already started")
+        self.started = True
         try:
+            if not self.core.owner.valid():
+                raise RuntimeUnavailable("owner unavailable")
             memory.protect()
             if not memory.protected():
                 raise RuntimeUnavailable("memory protection unavailable")
             if not all(check() is True for check in self.activation_checks):
                 raise RuntimeUnavailable("activation checks failed")
             self.executor = await self.executor_subscribe(self._command)
-            if self.executor is None or not self.core.owner.valid():
+            if self.executor is None:
                 raise RuntimeUnavailable("executor unavailable")
             await self.client.flush()
-            if not self.core.owner.valid():
-                raise RuntimeUnavailable("owner unavailable")
-            self.core.active = True
+            self.core.activate()
             for route in self.core.routes:
                 self.ingress.append(await self.client.subscribe(route, cb=self._submit))
             await self.client.flush()
             if not self.core.ready():
                 raise RuntimeUnavailable("owner unavailable")
-        except BaseException:
+            self.decided.set()
+        except BaseException as error:
             await self.stop()
-            raise RuntimeUnavailable("activation failed") from None
+            if isinstance(error, Exception):
+                raise RuntimeUnavailable("activation failed") from None
+            raise
+
+    async def serve(self):
+        """Run until SIGTERM, SIGINT or lost ownership, then drain."""
+        loop, asked = asyncio.get_running_loop(), asyncio.Event()
+        for number in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(number, asked.set)
+        await self.start()
+        try:
+            while not asked.is_set() and self.core.ready():
+                try:
+                    await asyncio.wait_for(asked.wait(), 1)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            await self.stop()
 
     async def stop(self):
+        """Idempotent. Returns when the store is wiped and the lock is dropped."""
+        if self.stopping is None:
+            self.stopping = asyncio.create_task(self._stop())
+        await asyncio.shield(self.stopping)
+
+    async def _stop(self):
+        self.core.admitting = False
+        self.decided.set()
         try:
             for subscription in self.ingress:
-                try:
-                    await subscription.unsubscribe()
-                except Exception:
-                    pass
-            self.ingress.clear()
-            while self.ingress_tasks:
-                await asyncio.gather(*tuple(self.ingress_tasks), return_exceptions=True)
+                await self._unsubscribe(subscription)
+            await self._drain(self.submissions)
+            # Still the owner, still active: accepted commands finish, publish
+            # their outcome and acknowledge it. A command that never ends is
+            # bounded by the service's stop timeout and stays uncertain.
             if self.executor is not None:
-                try:
-                    await self.executor.unsubscribe()
-                except Exception:
-                    pass
-                self.executor = None
-            while self.tasks:
-                await asyncio.gather(*tuple(self.tasks), return_exceptions=True)
+                await self._unsubscribe(self.executor)
+            await self._drain(self.commands)
         finally:
-            self.core.active = False
-            close = getattr(self.core, "close", None)
-            if callable(close):
-                close()
+            self.core.close()
+            await asyncio.to_thread(self.core.owner.release)
+
+    async def _unsubscribe(self, subscription):
+        try:
+            await subscription.unsubscribe()
+        except Exception:
+            log.warning("ephemeral unsubscribe failed; draining anyway")
+
+    async def _drain(self, group):
+        while group:
+            await asyncio.wait(tuple(group))
+            await asyncio.sleep(0)

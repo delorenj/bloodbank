@@ -253,6 +253,10 @@ run = "cd services/hermes-gateway && uv run --python 3.12 --extra test pytest te
 description = "Real-broker suite of the artifact sidecar command path (needs docker: starts a nats:2.11-alpine container, ~65 s). Not in hosted CI by design"
 run = "cd services/artifact-sidecar && python3 -m pytest test_broker.py -q -p no:cacheprovider"
 
+[tasks."test:ephemeral-ingress"]
+description = "Ephemeral secret ingress (BB-85): lifecycle, containment (real transient systemd --user services) and live path on a private nats-server (~10 s). The last two groups skip where unavailable"
+run = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s services/ephemeral-ingress -p 'test_*.py'"
+
 [tasks."test:ops-gates"]
 description = "Every hermetic ops gate suite in one task: ops/live, ops/systemd (redeploy-landed) and the gate-wiring guard. Chained into smoketest:ops and run by the ops-gate-tests CI job"
 run = "mise run test:live-ops && python3 -m unittest discover -s ops/systemd -p 'test_*.py' && mise run test:gate-wiring"

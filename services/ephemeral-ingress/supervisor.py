@@ -1,69 +1,66 @@
-"""Minimal supervised action-child launcher, not a cross-host fencing service."""
+"""Main process of one consumer's service: lock, one owner, then a proven end.
+
+Run it only as ``bloodbank-ephemeral-<consumer>.service`` (see README). It takes
+the owner lock, starts one ingress-plus-executor process that inherits it, and
+keeps the lock until that process and all its descendants are gone. If this
+process dies first, systemd kills the cgroup before it can start a replacement.
+"""
 from __future__ import annotations
 
-import ctypes
 import os
 import signal
 import subprocess
 import sys
-import threading
 
+import containment
 import ownership
 
-
-class Supervisor:
-    """Own a local flock and wait for every child started through this API."""
-    def __init__(self, directory, consumer, *, previous_fenced):
-        if not callable(previous_fenced) or previous_fenced() is not True:
-            raise ownership.OwnershipError("previous owner fencing unconfirmed")
-        self.lock = ownership.OwnerLock(directory, consumer)
-        self.children = set()
-        self.guard = threading.Lock()
-        self.closed = False
-
-    def valid(self):
-        return not self.closed and self.lock.valid()
-
-    def previous_fenced(self):
-        return self.valid()
-
-    def spawn(self, argv, **kwargs):
-        with self.guard:
-            if not self.valid() or not argv or "pass_fds" in kwargs or "preexec_fn" in kwargs:
-                raise ownership.OwnershipError("supervisor unavailable")
-            wrapper = os.path.abspath(__file__)
-            child = self.lock.spawn([sys.executable, wrapper, "--child", str(os.getpid()), *argv], **kwargs)
-            self.children.add(child)
-            return child
-
-    def wait(self, child, timeout=None):
-        result = child.wait(timeout=timeout)
-        with self.guard:
-            self.children.discard(child)
-        return result
-
-    def close(self):
-        with self.guard:
-            self.closed = True
-            children = tuple(self.children)
-        for child in children:
-            child.wait()
-        with self.guard:
-            self.children.clear()
-            self.lock.close()
+LOCK_DIRECTORY = "BB_EPHEMERAL_LOCK_DIRECTORY"
+LOCK_FD = "BB_EPHEMERAL_LOCK_FD"
 
 
-def _child(argv):
-    if not sys.platform.startswith("linux") or len(argv) < 3:
-        os._exit(126)
-    expected_parent = int(argv[1])
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(1, signal.SIGTERM, 0, 0, 0) != 0 or os.getppid() != expected_parent:
-        os._exit(126)
-    os.execvp(argv[2], argv[2:])
+def supervise(consumer: str, directory: str, argv: list[str]) -> int:
+    if not argv:
+        raise ownership.OwnershipError("owner command required")
+    stops = {signal.SIGTERM, signal.SIGINT}
+    # Hold back a stop that arrives before there is an owner to pass it to.
+    signal.pthread_sigmask(signal.SIG_BLOCK, stops)
+    fence = containment.Fence(consumer)
+    lock = ownership.OwnerLock(directory, consumer)
+    child = None
+    try:
+        env = dict(os.environ, **{LOCK_DIRECTORY: str(directory), LOCK_FD: str(lock.fd)})
+        child = lock.spawn(argv, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
+        for number in stops:
+            signal.signal(number, lambda _number, _frame: child.terminate())
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)
+        code = child.wait()
+    finally:
+        signal.pthread_sigmask(signal.SIG_BLOCK, stops)
+        # On failure this raises with the lock still held: the exit that follows
+        # makes systemd kill the cgroup.
+        fence.clear()
+        lock.release()
+    return code if code >= 0 else 128 - code
+
+
+def adopt(consumer: str) -> tuple[ownership.OwnerLock, containment.Fence]:
+    """In the owner, before it starts anything: check the fence, take the lock."""
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:
+        directory, fd = os.environ[LOCK_DIRECTORY], int(os.environ[LOCK_FD])
+    except (KeyError, ValueError):
+        raise ownership.OwnershipError("not started by the supervisor") from None
+    fence = containment.Fence(consumer)
+    return ownership.OwnerLock(directory, consumer, inherited_fd=fd), fence
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "--child":
-        _child(sys.argv[1:])
-    raise SystemExit(126)
+    if len(sys.argv) < 5 or sys.argv[3] != "--":
+        print("usage: supervisor.py CONSUMER LOCK_DIRECTORY -- OWNER_COMMAND...", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        raise SystemExit(supervise(sys.argv[1], sys.argv[2], sys.argv[4:]))
+    except (ownership.OwnershipError, containment.ContainmentError) as error:
+        print(f"ephemeral ingress refused: {error}", file=sys.stderr)
+        raise SystemExit(75)

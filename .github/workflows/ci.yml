@@ -197,6 +197,14 @@ jobs:
         working-directory: services/artifact-vault-projector
         run: python -m pytest -q -p no:cacheprovider .
 
+      - name: Ephemeral secret ingress suite
+        # Locks its memory, so the step lifts the runner's memlock limit; the pulled image gives the
+        # live-path tests their private nats-server.
+        run: |
+          docker pull -q nats:2.10-alpine
+          sudo prlimit --pid $$ --memlock=unlimited:unlimited
+          python -m unittest discover -s services/ephemeral-ingress -p 'test_*.py'
+
   # ---------------------------------------------------------------------------
   # hermes-gateway adapter suite (DW-57) — the command staleness guard and the execution journal that
   # every BLOODBANK_COMMANDS hermes lane relies on. Hermetic (fake JetStream), no Docker, no secrets.

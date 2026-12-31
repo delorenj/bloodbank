@@ -1,20 +1,36 @@
-"""Partial JetStream delivery adapter; not an activation/subscription manager."""
+"""JetStream delivery adapter: execute, publish the outcome, then acknowledge."""
 from __future__ import annotations
 
 import asyncio
 
+import core as ingress
+from ownership import OwnershipLost
+import wire
+
+
+def correlation(payload):
+    """The command id to answer to; safe to repeat, but not proof of a caller."""
+    try:
+        value = wire.parse_wire(payload).get("command_id")
+        return value if ingress.uuid_ok(value) else None
+    except wire.WireError:
+        return None
+
 
 async def dispatch(core, message, publish_outcome):
-    """Execute off-loop; publish fixed outcome before ack, never ack a nonowner.
+    """``publish_outcome(command_id, outcome)`` maps to the registered reply.
 
-    The integration must provide a schema-valid reply publisher and independently
-    establish exclusive durable subscription before making the core active.
+    A nonowner never publishes or acknowledges. The lease spans all three steps,
+    so the lock cannot be released between the outcome and its acknowledgement.
     """
-    if not core.ready():
-        return
-    result = await asyncio.to_thread(core.execute, message.subject, message.data)
-    if result is None or not core.ready():
-        return
-    await publish_outcome(result)
-    if core.ready():
-        await message.ack()
+    try:
+        with core.owner.lease() as lease:
+            outcome = await asyncio.to_thread(core.execute, message.subject, message.data)
+            if outcome is None:
+                return
+            core.require(lease)
+            await publish_outcome(correlation(message.data), outcome)
+            core.require(lease)
+            await message.ack()
+    except OwnershipLost:
+        pass
