@@ -499,7 +499,11 @@ def test_publish_requires_correlated_jetstream_ack_and_sets_dedup_header(tmp_pat
     assert b"Nats-Expected-Stream: BLOODBANK_EVENTS\r\n" in captured[0][1]
 
 
-def test_offline_observation_worker_does_not_block_or_repeat_native_hook(tmp_path):
+def test_offline_observation_worker_does_not_block_or_repeat_native_hook(tmp_path, monkeypatch):
+    # Linux AF_UNIX has a 108-byte pathname cap even when pytest's base is short.
+    import test_hub
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(test_hub, "_free_socket_path", lambda _: "hub.sock")
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         unavailable = reserved.getsockname()[1]

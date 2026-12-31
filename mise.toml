@@ -519,7 +519,7 @@ run = "'{{config_root}}/.mise/scripts/versioning.sh' sync"
 
 [tasks."hub:test"]
 description = "hook-hub behavioral tests (no daemon or NATS required)"
-run = "python3 -m pytest services/hook-hub/tests/test_hub.py -q"
+run = "python3 -m pytest services/hook-hub/tests/test_hub.py services/hook-hub/tests/test_referenced_workspace.py -q"
 
 [tasks."hub:install"]
 description = "Link hook-hub systemd --user units and enable socket activation (idle until bb-hook is wired)"

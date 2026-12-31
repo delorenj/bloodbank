@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import importlib.util
@@ -70,6 +71,9 @@ MAX_REQUEST_BYTES = 4 << 20
 READ_CHUNK = 1 << 18
 ASYNC_SLOTS = int(os.environ.get("HOOK_HUB_ASYNC_SLOTS", "8"))
 PUBLISH_SLOTS = max(1, int(os.environ.get("HOOK_HUB_PUBLISH_SLOTS", "2")))
+# Admission includes running resolution and journal retries: no unbounded queue of
+# native payloads or work submitted to the executor under registry contention.
+ATTRIBUTION_SLOTS = 4
 SHUTDOWN_GRACE = min(2.0, max(0.0, float(os.environ.get("HOOK_HUB_SHUTDOWN_GRACE", "2.0"))))
 SYNC_BUDGET = float(os.environ.get("HOOK_HUB_SYNC_BUDGET", "2.5"))
 MAX_SYNC_BUDGET = float(os.environ.get("HOOK_HUB_MAX_SYNC_BUDGET", "14.0"))
@@ -707,6 +711,8 @@ class Server:
         self.cfg = Config()
         self.slots = asyncio.Semaphore(ASYNC_SLOTS)
         self.publish_slots = asyncio.Semaphore(PUBLISH_SLOTS)
+        self.attribution_pool = ThreadPoolExecutor(max_workers=ATTRIBUTION_SLOTS, thread_name_prefix="hook-attribution")
+        self.attribution_tasks: set[asyncio.Task] = set()
         self.background: set[asyncio.Task] = set()
         self.connections: set[asyncio.Task] = set()
         self.draining = False
@@ -931,6 +937,7 @@ class Server:
                 # The spool file is the authority: the next start keeps these rows pending anyway.
                 warn(f"receipt spool lost: {len(spooled)} publishers stay as they are ({error_name(exc)})")
         await self.journal("interrupt_pending", keep=sorted(spooled))
+        self.attribution_pool.shutdown(wait=False, cancel_futures=True)
         log(f"shutdown drain finished; spooled {len(spooled)} publishers for replay; "
             f"interrupted {len(remaining - spooled_tasks)} remaining tasks")
 
@@ -1081,8 +1088,8 @@ class Server:
             "timeout_ms": 10000,
         })
 
-    async def resolve_receipt_attribution(self, iid: str, req: dict[str, Any]) -> None:
-        """Resolve a receipt once after claim, without delaying the native reply."""
+    def _resolve_attribution(self, req: dict[str, Any]) -> tuple[str, str, str | None]:
+        """Run every filesystem, subprocess and registry operation in the isolated pool."""
         try:
             from core.attribution import native_context, resolve_attribution
             payload = req.get("payload")
@@ -1094,8 +1101,7 @@ class Server:
                 home = env.get("HERMES_HOME", "")
                 if isinstance(home, str) and Path(home).parent.name == "profiles":
                     agent = Path(home).name
-            value, kind = await asyncio.to_thread(resolve_attribution, cwd=cwd, agent=agent,
-                                                   service="hook-hub")
+            value, kind = resolve_attribution(cwd=cwd, agent=agent, service="hook-hub")
         except Exception as exc:
             warn(f"receipt attribution unavailable: {error_name(exc)}")
             value, kind = "hook-hub", "service"
@@ -1104,12 +1110,17 @@ class Server:
             from core.attribution import fresh_registry, verified_workspace_project
             binding = self.cfg.bindings.get((req.get("cli"), req.get("native")))
             if binding and binding.get("support_status", "supported") == "supported":
-                registry = await asyncio.to_thread(fresh_registry)
+                registry = fresh_registry()
                 if registry is not None:
-                    referenced = await asyncio.to_thread(verified_workspace_project, req.get("payload"),
-                                                         cli=req.get("cli"), registry=registry)
+                    referenced = verified_workspace_project(req.get("payload"), cli=req.get("cli"), registry=registry)
         except Exception as exc:
             warn(f"referenced workspace unavailable: {error_name(exc)}")
+        return value, kind, referenced
+
+    async def resolve_receipt_attribution(self, iid: str, req: dict[str, Any]) -> None:
+        """Resolve once in a dedicated executor, then pin before materialization."""
+        value, kind, referenced = await asyncio.get_running_loop().run_in_executor(
+            self.attribution_pool, self._resolve_attribution, req)
         # A temporary journal lock must not strand all revisions until restart.
         # Retry only in this background task, retaining the resolved pair and
         # never adding latency to the native hook response.
@@ -1177,9 +1188,16 @@ class Server:
             return {**reply, "deduplicated": True}
 
         if journaled:
-            # Resolution is deliberately background-only; hook response and
-            # handler execution never wait for the registry or git subprocess.
-            self.task(self.resolve_receipt_attribution(iid, req))
+            # Never queue an unbounded number of native payloads behind a slow
+            # registry. Saturation pins the existing service fallback immediately.
+            if len(self.attribution_tasks) < ATTRIBUTION_SLOTS:
+                task = self.task(self.resolve_receipt_attribution(iid, req))
+                self.attribution_tasks.add(task)
+                task.add_done_callback(self.attribution_tasks.discard)
+            else:
+                await self.record("pin_attribution", iid, "hook-hub", "service", None,
+                                  what="attribution capacity exceeded (unknown workspace)")
+                self.observations.wake.set()
         future = asyncio.get_running_loop().create_future()
         self.pending[iid] = future
         req = {**req, "cli": cli, "native": native, "env": env, "invocation_id": iid,
