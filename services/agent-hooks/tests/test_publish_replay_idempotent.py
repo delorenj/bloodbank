@@ -119,6 +119,21 @@ class ReplayIdempotent(unittest.TestCase):
         self.assertEqual(self.session()["conversation_turn_number"], 1)
         self.assertEqual(self.ids(), [EVENT_ID.encode()])
 
+    def test_agent_retry_reuses_complete_envelope_after_workspace_changes(self):
+        payload = {"session_id": "s1", "tool_name": "Bash", "tool_input": {},
+                   "hook_event_name": "PostToolUse", "cwd": self.home}
+        self.run_publisher("PostToolUse", port=dead_port(), payload=payload)
+        prepared = self.session()["prepared_publication"]["envelope"]
+        self.assertEqual(prepared["project_kind"], "directory")
+        expected = subprocess.run(["git", "-C", self.home, "rev-parse", "--show-toplevel"],
+                                  capture_output=True, text=True)
+        self.assertEqual(prepared["project"], expected.stdout.strip() if expected.returncode == 0 else self.home)
+        payload["cwd"] = "/"
+        self.run_publisher("PostToolUse", payload=payload)
+        self.assertEqual(self.session()["prepared_publication"]["envelope"], prepared)
+        frame, = self.nats.published()
+        self.assertIn(json.dumps(prepared).encode(), frame)
+
     def test_a_next_event_with_its_own_id_still_counts_its_own_turn(self):
         self.run_publisher()
         self.run_publisher(event_id="22222222-2222-5333-8444-555555555555")

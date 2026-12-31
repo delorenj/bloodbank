@@ -69,6 +69,7 @@ def build_envelope(
     traceparent: str | None = None,
     validate: bool | None = None,
     occurred_at: str | None = None,
+    attribution: tuple[str, str] | None = None,
 ) -> dict:
     """Build a v1 CloudEvents envelope.
 
@@ -160,6 +161,9 @@ def build_envelope(
         envelope["idempotency_key"] = idempotency_key
         envelope["delivery"] = delivery or "single_consumer"
     # kind=reply has no additional required fields beyond causation_id.
+
+    if attribution is not None:
+        envelope["project"], envelope["project_kind"] = attribution
 
     if ephemeral is not None:
         envelope["ephemeral"] = ephemeral

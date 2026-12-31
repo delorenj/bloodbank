@@ -27,6 +27,7 @@ import sys
 import time
 from typing import Any
 
+from core.attribution import native_context, resolve_attribution
 from core.envelope import build_envelope, now_iso
 from core.ephemeral import ephemeral_context
 from core.event_map import (resolve_alert_kind_map, resolve_alert_map,
@@ -297,26 +298,36 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
                 data.setdefault(key, value)
             if unprompted:
                 data["unprompted"] = True
-        envelope = build_envelope(
-            ce_type=ce_type,
-            kind="event",
-            source=adapter.source,
-            producer=adapter.producer,
-            service=adapter.service,
-            actor=actor,
-            data=data,
-            correlation_id=correlation_id,
-            causation_id=causation_id,
-            ordering_key=f"{bucket_prefix}:{correlation_id}",
-            event_id=event_id,
-            occurred_at=observed_time(),
-            ephemeral=ephemeral_context(
-                cwd=session.working_directory,
-                harness=adapter.name,
-                turn_number=session.turn_number,
-                payload=payload,
-            ),
-        )
+        envelope = session.publication_envelope(pinned)
+        if envelope is None:
+            native_cwd, named_agent = native_context(payload, cli=adapter.name)
+            # A prior publisher ledger without a saved envelope predates this rollout.
+            # Do not add new attribution fields to that legacy fact on its retry.
+            legacy_replay = bool(pinned and done)
+            envelope = build_envelope(
+                ce_type=ce_type,
+                kind="event",
+                source=adapter.source,
+                producer=adapter.producer,
+                service=adapter.service,
+                actor=actor,
+                data=data,
+                correlation_id=correlation_id,
+                causation_id=causation_id,
+                ordering_key=f"{bucket_prefix}:{correlation_id}",
+                event_id=event_id,
+                occurred_at=observed_time(),
+                attribution=resolve_attribution(cwd=native_cwd, agent=named_agent,
+                                                service=adapter.service)
+                            if ce_type.startswith("bloodbank.agent.") and not legacy_replay else None,
+                ephemeral=ephemeral_context(
+                    cwd=session.working_directory,
+                    harness=adapter.name,
+                    turn_number=session.turn_number,
+                    payload=payload,
+                ),
+            )
+            session.prepare_publication(pinned, envelope)
     except Exception as exc:
         _report(report, "failed", "envelope_invalid")
         adapter.log(f"handler failed hook={hook_name} type={ce_type} err={exc!r}")

@@ -126,7 +126,7 @@ class SessionState:
         reissued `<session>:turn:1`, so every consumer that pairs a prompt with its reply by turn id saw one turn
         with many prompts, and a reply that finished after a mid-turn compaction landed on the wrong turn."""
         if previous and previous.get("session_id") == fresh["session_id"]:
-            for key in ("conversation_turn_number", "current_turn_id", "turn_replies"):
+            for key in ("conversation_turn_number", "current_turn_id", "turn_replies", "prepared_publication"):
                 if key in previous:
                     fresh[key] = previous[key]
         return fresh
@@ -226,6 +226,19 @@ class SessionState:
         """Record that `step` of the publication `event_id` ran. A no-op without an id."""
         if event_id:
             self._note_step(event_id, step)
+            self._save()
+
+    def publication_envelope(self, event_id: str | None) -> dict | None:
+        """Return the exact prepared fact for a pinned retry; never re-resolve it."""
+        ledger = self._data.get("prepared_publication")
+        if event_id and isinstance(ledger, dict) and ledger.get("id") == event_id:
+            envelope = ledger.get("envelope")
+            return envelope if isinstance(envelope, dict) else None
+        return None
+
+    def prepare_publication(self, event_id: str | None, envelope: dict) -> None:
+        if event_id:
+            self._data["prepared_publication"] = {"id": event_id, "envelope": envelope}
             self._save()
 
     @property
