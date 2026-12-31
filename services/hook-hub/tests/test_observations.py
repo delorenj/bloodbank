@@ -60,6 +60,48 @@ def test_pending_attribution_is_pinned_before_first_observation_and_retries(tmp_
     validate_envelope(facts(store)[0])
 
 
+def test_transient_attribution_pin_failure_retries_without_restart(tmp_path, monkeypatch):
+    import hub
+    import core.attribution as attribution
+    monkeypatch.setattr(hub, "RECEIPT_PATH", tmp_path / "receipts.sqlite3")
+    monkeypatch.setattr(hub, "LOG_PATH", tmp_path / "hub.log")
+    monkeypatch.setattr(attribution, "resolve_attribution", lambda **kwargs: ("midi", "domain"))
+    async def run():
+        server = hub.Server()
+        row = invocation()
+        row.update(project=None, project_kind=None, attribution_pending=1)
+        server.store.claim(row)
+        server.store.finish(row["invocation_id"])
+        original = server.store.pin_attribution
+        attempts = []
+        def flaky(*args):
+            attempts.append(args)
+            if len(attempts) == 1:
+                raise OSError("temporary journal contention")
+            return original(*args)
+        monkeypatch.setattr(server.store, "pin_attribution", flaky)
+        await server.resolve_receipt_attribution(row["invocation_id"], {"payload": {}})
+        assert len(attempts) == 2
+        [event] = facts(server.store)
+        assert (event["project"], event["project_kind"]) == ("midi", "domain")
+        validate_envelope(event)
+    asyncio.run(run())
+
+
+def test_recovery_observes_settled_pending_attribution(tmp_path):
+    store = ReceiptStore(tmp_path / "receipts.sqlite3")
+    row = invocation()
+    row.update(project=None, project_kind=None, attribution_pending=1)
+    store.claim(row)
+    store.finish(row["invocation_id"])
+    assert facts(store) == []
+    store.recover()
+    [event] = facts(store)
+    assert (event["project"], event["project_kind"]) == ("hook-hub", "service")
+    assert event["data"]["invocation"]["status"] == "skipped"
+    validate_envelope(event)
+
+
 def test_pending_receipt_recovery_uses_service_fallback_preserves_old_outbox(tmp_path):
     path = tmp_path / "receipts.sqlite3"
     store = ReceiptStore(path)

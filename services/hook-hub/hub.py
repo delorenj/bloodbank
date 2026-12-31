@@ -1074,12 +1074,20 @@ class Server:
         except Exception as exc:
             warn(f"receipt attribution unavailable: {error_name(exc)}")
             value, kind = "hook-hub", "service"
-        try:
-            await self.journal("pin_attribution", iid, value, kind)
-            self.observations.wake.set()
-        except Exception as exc:
-            # No partially attributed fact: startup recovery will pin fallback.
-            warn(f"receipt attribution journal failed: invocation={iid} error={error_name(exc)}")
+        # A temporary journal lock must not strand all revisions until restart.
+        # Retry only in this background task, retaining the resolved pair and
+        # never adding latency to the native hook response.
+        for attempt in range(4):
+            try:
+                await self.journal("pin_attribution", iid, value, kind)
+                self.observations.wake.set()
+                return
+            except Exception as exc:
+                if attempt == 3:
+                    warn(f"receipt attribution journal failed after 4 attempts: invocation={iid} "
+                         f"error={error_name(exc)}; startup recovery will pin service fallback")
+                    return
+                await asyncio.sleep(0.1 * (2 ** attempt))
 
     async def dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
         if req.get("op") == "status":

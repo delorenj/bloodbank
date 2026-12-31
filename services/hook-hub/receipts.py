@@ -322,8 +322,15 @@ class ReceiptStore:
         with self.connect() as db:
             # A crash before background resolution must not strand the receipt.
             # No native context was persisted, so pin the honest service fallback.
+            pending_attribution = db.execute(
+                "SELECT invocation_id FROM invocations WHERE attribution_pending=1"
+            ).fetchall()
             db.execute("""UPDATE invocations SET project='hook-hub', project_kind='service',
                        attribution_pending=0 WHERE attribution_pending=1""")
+            # Settled receipts need an observation too: the recovery loops below
+            # otherwise only revisit active or received invocations.
+            for (iid,) in pending_attribution:
+                self._observe(db, iid, at)
             # Reconstruct durable holds before any recovery settlement. A spool
             # can precede the child's first successful journal write, or outlive
             # its terminal write. Never manufacture or overwrite an outcome.
