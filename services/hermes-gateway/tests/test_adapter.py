@@ -3627,7 +3627,12 @@ async def test_detaching_frees_the_slot_so_the_next_memo_runs_while_both_run_on(
             await asyncio.sleep(0.02)
         assert third_message.acked == 1, "the slot a detached turn gave back never ran the third memo"
         # both long turns run on, detached, un-acked, never stopped (their detached
-        # facts go out once the journal has the stamp, and only while they run on)
+        # facts go out once the journal has the stamp, and only while they run on).
+        # The first one's slot is enough for the third memo, so the second may still be detaching.
+        for _ in range(200):
+            if len(interactive.detached) == 2:
+                break
+            await asyncio.sleep(0.01)
         assert len(interactive.detached) == 2
         for _ in range(200):
             if all(detached_facts(adapter, c) for c in long):
