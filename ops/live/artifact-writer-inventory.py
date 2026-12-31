@@ -16,15 +16,20 @@ not a one-off grep:
   * Every file that hits must match a registry entry (ops/live/artifact-writer-inventory.json) by path glob.
     Each entry carries a disposition: migrated, scoped-grant, read-only, service-own-credential,
     or open. A hit no entry covers is `unclassified`.
-  * In addition, it checks the current Git worktree's tracked source for direct artifact writes, independently
+  * In addition, it checks tracked source in Git repositories discovered under the registry roots, independently
     of credential names. Exceptions are read from ~/code/33GOD/artifacts/docs/exceptions.md; the legacy
     credential registry never grants a direct-write exception. Missing or invalid exceptions fail closed.
     --repo selects the checked worktree and --exceptions selects the authoritative document location.
-    Static coverage: Python boto-style calls with a literal bucket or uniquely assigned literal variable;
-    shell mc cp/pipe/mirror and aws s3 cp/sync/mv or s3api put/copy/multipart with literal destinations.
-    It does not resolve environment variables, function return values, aliases into bucket names, shell
-    expansions, dynamically generated code, indirect wrappers, or other languages. Binary files, symlinks,
-    and untracked files are not inspected. A successful check is not proof no dynamic writer exists.
+    Canonical paths are relative to --home/code or begin ~/docker; linked worktrees use their Git common
+    directory's repository identity. The selected worktree replaces its primary checkout in the scan.
+    Static coverage: Python boto calls, Bucket(...).put_object and subprocess literal mc/aws/curl argument
+    arrays with limited literal assignments, concatenations and f-strings; shell mc cp/pipe/mirror, aws s3
+    cp/sync/mv or s3api put/copy/multipart, and curl PUT with literal destinations. Recognized valued options
+    are skipped before selecting the destination. The scanner does not resolve arbitrary runtime config,
+    control flow, wrappers, shell expansions, dynamically generated code, or other languages. Invalid Python,
+    binary files, symlinks and untracked files are not inspected. Registry skipped directories are not searched
+    for repositories. Unavailable Git repositories are reported as failures. A successful check is not proof
+    no dynamic writer exists.
     The document's prose-only "one folder" exception cannot be verified at prefix granularity and is
     conservatively not granted; its owner must make the prefix machine-readable before it can pass.
     Only paths, line numbers, operation names and bucket names are printed, never matched source text.
@@ -284,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cron = None if args.no_crontab else read_crontab(args.crontab_file)
         report = run(args.home, args.registry, cron, scan_cron=not args.no_crontab)
-        report["direct_writers"] = direct.scan(args.repo, args.exceptions)
+        report["direct_writers"] = direct.scan(args.repo, args.exceptions, args.home, load_registry(args.registry))
     except (RegistryError, direct.CheckError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
