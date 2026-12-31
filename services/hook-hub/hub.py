@@ -412,6 +412,21 @@ class HandlerResult:
     child_exit_code: int | None = None
     child_state: str | None = None
     failure_category: str | None = None
+    # When the handler itself ran, not when the journal took the row (BB-38).
+    # Both None: it never spawned, or the hub did not measure it.
+    started_at: str | None = None
+    finished_at: str | None = None
+    never_ran: bool = False
+
+    def receipt(self) -> dict[str, Any]:
+        """Everything a journal write of this outcome carries, first try or late."""
+        return {name: getattr(self, name) for name in (
+            "reason", "duration_ms", "exit_code", "event_id", "event_type", "publish_status",
+            "child_exit_code", "child_state", "failure_category", "started_at", "finished_at", "never_ran")}
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def decode_result(out: bytes, err: bytes, code: int, *, publisher: bool = False) -> HandlerResult:
@@ -485,12 +500,24 @@ async def _communicate(proc: Any, data: bytes) -> tuple[bytes, bytes]:
 
 async def run_handler(h: Handler, req: dict[str, Any], role: str | None,
                       stdin_bytes: bytes, budget_s: float) -> HandlerResult:
+    """Run once and stamp the run's own boundaries on the result."""
+    wall, started = time.time(), time.monotonic()
+    result = await _run_handler(h, req, role, stdin_bytes, budget_s)
+    if not result.never_ran:
+        # One clock for the length: finished_at cannot disagree with duration_ms.
+        elapsed = time.monotonic() - started
+        result.duration_ms = round(elapsed * 1000, 2)
+        result.started_at, result.finished_at = _iso(wall), _iso(wall + elapsed)
+    return result
+
+
+async def _run_handler(h: Handler, req: dict[str, Any], role: str | None,
+                       stdin_bytes: bytes, budget_s: float) -> HandlerResult:
     """Run once with a bounded process group and a truthful execution result."""
-    started = time.monotonic()
     timeout = min(h.timeout_ms / 1000.0, budget_s) if budget_s > 0 else 0
     if timeout <= 0:
         log(f"handler {h.id}: no budget left, skipped")
-        return HandlerResult("skipped", reason="sync_budget_exhausted")
+        return HandlerResult("skipped", reason="sync_budget_exhausted", never_ran=True)
     try:
         proc = await asyncio.create_subprocess_exec(
             *h.command,
@@ -508,7 +535,7 @@ async def run_handler(h: Handler, req: dict[str, Any], role: str | None,
         )
     except (OSError, ValueError) as exc:
         log(f"handler {h.id}: spawn failed: {type(exc).__name__}")
-        return HandlerResult("failed", reason="spawn_failed")
+        return HandlerResult("failed", reason="spawn_failed", never_ran=True)
 
     try:
         out, err = await asyncio.wait_for(
@@ -518,7 +545,7 @@ async def run_handler(h: Handler, req: dict[str, Any], role: str | None,
         log(f"handler {h.id}: TIMEOUT after {timeout:.2f}s, killed")
         _kill(proc)
         await proc.wait()
-        return HandlerResult("timed_out", reason="timeout", duration_ms=round((time.monotonic() - started) * 1000, 2))
+        return HandlerResult("timed_out", reason="timeout")
     except Exception as exc:
         log(f"handler {h.id}: failed: {type(exc).__name__}")
         _kill(proc)
@@ -540,7 +567,6 @@ async def run_handler(h: Handler, req: dict[str, Any], role: str | None,
                            publisher=h.id == PUBLISHER_ID)
     if result.status in {"failed", "skipped"} and result.exit_code != 2:
         result.stdout = ""
-    result.duration_ms = round((time.monotonic() - started) * 1000, 2)
     return result
 
 
@@ -796,12 +822,7 @@ class Server:
         return result
 
     async def record_outcome(self, iid: str, handler_id: str, mode: str, result: HandlerResult) -> bool:
-        return await self.record("update", iid, handler_id, result.status, reason=result.reason,
-                                 duration_ms=result.duration_ms, exit_code=result.exit_code,
-                                 child_exit_code=result.child_exit_code, child_state=result.child_state,
-                                 failure_category=result.failure_category,
-                                 event_id=result.event_id, event_type=result.event_type,
-                                 publish_status=result.publish_status, mode=mode,
+        return await self.record("update", iid, handler_id, result.status, **result.receipt(), mode=mode,
                                  what=f"handler={handler_id} status={result.status} (reconciler retries)")
 
     def spawn_async(self, h: Handler, req: dict, role: str | None,
@@ -1004,10 +1025,7 @@ class Server:
             mode, result, attempts = entry
             iid, handler_id = key
             try:
-                await self.journal("update", iid, handler_id, result.status, reason=result.reason,
-                                   duration_ms=result.duration_ms, exit_code=result.exit_code,
-                                   event_id=result.event_id, event_type=result.event_type,
-                                   publish_status=result.publish_status, mode=mode)
+                await self.journal("update", iid, handler_id, result.status, **result.receipt(), mode=mode)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

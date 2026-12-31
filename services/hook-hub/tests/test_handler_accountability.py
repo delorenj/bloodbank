@@ -17,9 +17,11 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -306,6 +308,100 @@ def test_a_selected_handler_with_no_live_task_is_recorded_as_orphaned(hub_module
     assert server.store.detail("bare")["status"] == "failed"
     assert server.store.detail("bare")["timeline"][-1]["reason"] == "hub_orphaned"
     assert "hub_orphaned" in (tmp_path / "hub.log").read_text()
+
+
+def millis(stamp: str) -> float:
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() * 1000
+
+
+def test_a_stalled_journal_does_not_move_a_handlers_start_or_end(hub_module, tmp_path):
+    """BB-38: the row was stamped when the journal took it, up to 1.4 s away from the run."""
+    hub = hub_module
+    stall = 1.5
+
+    async def scenario():
+        server = make_server(hub, tmp_path, registry_rows(tmp_path) + (
+            f'[[handler]]\nid="slow"\nmode="async"\non=["post_tool"]\n'
+            f'command=["/usr/bin/sleep","5"]\ntimeout_ms=300\n'
+            f'[[handler]]\nid="absent"\nmode="async"\non=["post_tool"]\n'
+            f'command=["{tmp_path / "no-such-binary"}"]\ntimeout_ms=300\n'))
+        real = server.store.update
+
+        def stalled(iid, handler_id, status, **fields):
+            time.sleep(stall)
+            return real(iid, handler_id, status, **fields)
+
+        server.store.update = stalled
+        reply = await server.dispatch(post_tool())
+        await settle(server, 30)
+        return server.store.detail(reply["invocation_id"])
+
+    rows = {e["handler_id"]: e for e in asyncio.run(scenario())["executions"]}
+    assert rows["slow"]["status"] == "timed_out" and rows["slow"]["duration_ms"] < stall * 1000
+    for name in ("bloodbank-publisher", "skill-lint", "slow"):
+        row = rows[name]
+        length = millis(row["finished_at"]) - millis(row["started_at"])
+        assert abs(length - row["duration_ms"]) <= 25, row
+        assert millis(row["started_at"]) - millis(row["selected_at"]) >= stall * 1000 - 25, "the wait shows before the start"
+    # It never spawned, so it has no start and no length to misread.
+    assert rows["absent"]["reason"] == "spawn_failed"
+    assert rows["absent"]["started_at"] is None and not rows["absent"]["duration_ms"]
+
+
+def test_a_late_outcome_keeps_its_times_and_child_evidence(hub_module, tmp_path):
+    hub = hub_module
+    evidence = tmp_path / "evidence.py"
+    evidence.write_text('import json\nprint(json.dumps({"stdout": "", "_hook_hub": {"status": "failed", '
+                        '"reason": "handler_exit_nonzero", "exit_code": 1, "child_state": "exited", '
+                        '"child_exit_code": 1, "failure_category": "connection"}}))\n')
+
+    async def scenario():
+        server = make_server(hub, tmp_path, f'[[handler]]\nid="context"\nmode="async"\non=["post_tool"]\n'
+                             f'command=["{sys.executable}","{evidence}"]\ntimeout_ms=5000\n')
+        fail_once(server.store, "update", lambda iid, hid, status, **_: hid == "context" and status == "failed")
+        reply = await server.dispatch(post_tool())
+        await settle(server)
+        await asyncio.sleep(0.3)
+        await server.reconcile_receipts()
+        return server.store.detail(reply["invocation_id"])
+
+    row = {e["handler_id"]: e for e in asyncio.run(scenario())["executions"]}["context"]
+    assert (row["status"], row["child_state"], row["child_exit_code"], row["failure_category"]) == (
+        "failed", "exited", 1, "connection")
+    assert abs(millis(row["finished_at"]) - millis(row["started_at"]) - row["duration_ms"]) <= 25
+
+
+@pytest.mark.parametrize("event,native", [("start", "SessionStart"), ("end", "SessionEnd")])
+def test_notebook_hooks_run_once_and_record_their_outcome_on_a_busy_journal(
+        hub_module, tmp_path, monkeypatch, event, native):
+    """BB-38: contention failed them; a repeated delivery or a late write must not run them again."""
+    hub = hub_module
+    home, workspace, ran = tmp_path / "home", tmp_path / "work", tmp_path / "ran"
+    hook = home / ".agents/skills/project-notebook/hooks" / f"session-{event}.sh"
+    hook.parent.mkdir(parents=True)
+    hook.write_text(f'#!/bin/sh\necho ran >> "{ran}"\necho NOTEBOOK\n')
+    hook.chmod(0o755)
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+    monkeypatch.setenv("HOME", str(home))
+    name, role = f"project-notebook-{event}", f"session_{event}"
+    request = {"v": 1, "cli": "claude", "native": native, "cwd": str(workspace), "env": {},
+               "payload": {"session_id": "bb38", "hook_event_id": f"bb38-{event}", "cwd": str(workspace)}}
+
+    async def scenario():
+        server = make_server(hub, tmp_path, f'[[handler]]\nid="{name}"\nmode="async"\non=["{role}"]\n'
+                             f'command=["{sys.executable}","{HUB_DIR / "concerns.py"}","{name}"]\ntimeout_ms=5000\n')
+        for status in ("started", "succeeded"):
+            fail_once(server.store, "update", lambda i, h, s, _status=status, **_: h == name and s == _status)
+        reply = await server.dispatch(request)
+        await settle(server)
+        await server.reconcile_receipts()
+        await server.dispatch(request)
+        await settle(server)
+        return server.store.detail(reply["invocation_id"])
+
+    rows = {e["handler_id"]: e for e in asyncio.run(scenario())["executions"]}
+    assert rows[name]["status"] == "succeeded", rows
+    assert ran.read_text() == "ran\n"
 
 
 def test_only_the_publisher_receives_the_observed_time(hub_module, monkeypatch):

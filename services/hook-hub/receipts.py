@@ -433,7 +433,12 @@ class ReceiptStore:
                duration_ms: float | None = None, exit_code: int | None = None,
                event_id: str | None = None, event_type: str | None = None,
                publish_status: str | None = None, mode: str = "async", child_exit_code: int | None = None,
-               child_state: str | None = None, failure_category: str | None = None) -> None:
+               child_state: str | None = None, failure_category: str | None = None,
+               started_at: str | None = None, finished_at: str | None = None, never_ran: bool = False) -> None:
+        """`started_at` and `finished_at` are the run's own boundaries: this write may land seconds later.
+
+        Without them the write's time stands in. `never_ran` clears the start of a handler that never spawned.
+        """
         if status != "started" and status not in TERMINAL:
             raise ValueError("invalid execution status")
         evidence = child_evidence({"child_exit_code": child_exit_code, "child_state": child_state,
@@ -455,12 +460,13 @@ class ReceiptStore:
                 (invocation_id,handler_id,mode,status,selected_at) VALUES(?,?,?,'selected',?)""",
                 (iid, handler_id, mode, at))
             db.execute("""UPDATE executions SET status=?, reason=?,
-                started_at=CASE WHEN ?='started' THEN ? ELSE started_at END,
-                finished_at=CASE WHEN ?='started' THEN NULL ELSE ? END,
+                started_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,started_at) END,
+                finished_at=?,
                 duration_ms=?,exit_code=?,event_id=?,event_type=?,publish_status=?,
                 child_exit_code=?,child_state=?,failure_category=?
                 WHERE invocation_id=? AND handler_id=?""",
-                (status, reason, status, at, status, at, duration_ms, exit_code,
+                (status, reason, never_ran, started_at or (at if status == "started" else None),
+                 None if status == "started" else finished_at or at, duration_ms, exit_code,
                  event_id, event_type, publish_status, evidence["child_exit_code"],
                  evidence["child_state"], evidence["failure_category"], iid, handler_id))
             db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,?,?,?)", (iid, handler_id, status, reason, at))
