@@ -12,6 +12,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("artifact_writer_inventory", HERE / "artifact-writer-inventory.py")
@@ -62,7 +63,7 @@ class InventoryCase(unittest.TestCase):
     def cli(self, reg, *extra):
         self.reg_path.write_text(json.dumps(reg))
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(inv.direct, 'scan', return_value=[]):
             code = inv.main(["--registry", str(self.reg_path), "--home", str(self.home), "--no-crontab", *extra])
         return code, out.getvalue(), err.getvalue()
 

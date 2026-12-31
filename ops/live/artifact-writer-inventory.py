@@ -16,6 +16,18 @@ not a one-off grep:
   * Every file that hits must match a registry entry (ops/live/artifact-writer-inventory.json) by path glob.
     Each entry carries a disposition: migrated, scoped-grant, read-only, service-own-credential,
     or open. A hit no entry covers is `unclassified`.
+  * In addition, it checks the current Git worktree's tracked source for direct artifact writes, independently
+    of credential names. Exceptions are read from ~/code/33GOD/artifacts/docs/exceptions.md; the legacy
+    credential registry never grants a direct-write exception. Missing or invalid exceptions fail closed.
+    --repo selects the checked worktree and --exceptions selects the authoritative document location.
+    Static coverage: Python boto-style calls with a literal bucket or uniquely assigned literal variable;
+    shell mc cp/pipe/mirror and aws s3 cp/sync/mv or s3api put/copy/multipart with literal destinations.
+    It does not resolve environment variables, function return values, aliases into bucket names, shell
+    expansions, dynamically generated code, indirect wrappers, or other languages. Binary files, symlinks,
+    and untracked files are not inspected. A successful check is not proof no dynamic writer exists.
+    The document's prose-only "one folder" exception cannot be verified at prefix granularity and is
+    conservatively not granted; its owner must make the prefix machine-readable before it can pass.
+    Only paths, line numbers, operation names and bucket names are printed, never matched source text.
   * It prints a markdown table, or JSON with --json. Exit 1 when any hit is unclassified or any entry that
     hit is `open`; exit 0 otherwise. A registry entry with no hits is reported `gone` and does not fail.
 
@@ -40,6 +52,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import artifact_direct_writers as direct
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_REGISTRY = HERE / "artifact-writer-inventory.json"
@@ -222,7 +236,7 @@ def strict_ok(report: dict) -> bool:
 
 def render_markdown(report: dict, strict: bool = False) -> str:
     out = ["# Artifact writer inventory", "",
-           f"Result: {'PASS' if (strict_ok(report) if strict else report['ok']) else 'FAIL'}"
+           f"Result: {'PASS' if (strict_ok(report) if strict else report['ok']) and not report.get('direct_writers') else 'FAIL'}"
            f"{' (strict)' if strict else ''}  files with a hit: {report['counts']['files']}  "
            f"unclassified: {report['counts']['unclassified']}  open: {len(report['open'])}  "
            f"lock blockers: {len(report['lock_blockers'])}  "
@@ -237,6 +251,9 @@ def render_markdown(report: dict, strict: bool = False) -> str:
     out += ["", "## Files with a hit", "", "| path | patterns | entry | disposition |", "|---|---|---|---|"]
     for r in report["hits"]:
         out.append(f"| {r['path']} | {', '.join(r['patterns'])} | {r['entry'] or '-'} | {r['disposition']} |")
+    out += ["", "## Undeclared direct writers", "", "| path | line | operation | bucket |", "|---|---|---|---|"]
+    for r in report.get("direct_writers", []):
+        out.append(f"| {r['path']} | {r['line']} | {r['operation']} | {r['bucket']} |")
     return "\n".join(out) + "\n"
 
 
@@ -257,6 +274,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--strict", action="store_true",
                     help="the lock gate: also exit 1 when an entry that hits has a non-empty lock_blocker")
     ap.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
+    ap.add_argument("--repo", type=Path, default=HERE.parent.parent, help="git worktree to check for direct writers")
+    ap.add_argument("--exceptions", type=Path, default=Path.home() / "code/33GOD/artifacts/docs/exceptions.md", help="authoritative artifacts exceptions document")
     ap.add_argument("--home", type=Path, default=Path.home(), help="directory the registry roots are relative to")
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--crontab-file", type=Path, help="read the crontab text from a file instead of `crontab -l`")
@@ -265,10 +284,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cron = None if args.no_crontab else read_crontab(args.crontab_file)
         report = run(args.home, args.registry, cron, scan_cron=not args.no_crontab)
-    except RegistryError as exc:
+        report["direct_writers"] = direct.scan(args.repo, args.exceptions)
+    except (RegistryError, direct.CheckError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    passed = strict_ok(report) if args.strict else report["ok"]
+    passed = (strict_ok(report) if args.strict else report["ok"]) and not report["direct_writers"]
     if args.json:
         report["strict"] = args.strict
         report["passed"] = passed
