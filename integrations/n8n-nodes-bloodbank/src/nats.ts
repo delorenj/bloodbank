@@ -295,6 +295,12 @@ export function buildEnvelope(opts: EmitOptions): {
     }
     envelope[key] = value;
   }
+  // Every agent event says what it belongs to (BB-116). A caller that resolved
+  // it passes the pair as extensions; anything else counts under n8n itself.
+  if (kind === 'event' && domain === 'agent' && !('project' in envelope) && !('project_kind' in envelope)) {
+    envelope.project = 'n8n';
+    envelope.project_kind = 'service';
+  }
   envelope.data = opts.data;
   return { subject, envelope };
 }

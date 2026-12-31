@@ -934,6 +934,10 @@ def feedback_recovery_events(
             subject=_subject_for(event_type), time=occurred_at, causationid=cause,
             dataschema=f"apicurio://holyfields/{event_type}/versions/1",
             schemaref=f"{event_type}.v1", data={**data, **common})
+        # Rows journaled before BB-119 carry no attribution to copy, and an
+        # agent event dated 2027 or later must have one.
+        if domain == "agent" and "project_kind" not in result:
+            result.update(_agent_attribution(stored["target_agent_id"]))
         validate_fact(result)
         return result
 

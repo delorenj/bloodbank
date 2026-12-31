@@ -196,7 +196,8 @@ def test_every_publishing_binding_shapes_a_valid_schema_and_actor(tmp_path):
             envelope = build_envelope(ce_type=ce_type, kind="event", source=adapter.source,
                 producer=adapter.producer, service=adapter.service, actor=adapter.get_actor(payload),
                 data=data, correlation_id=correlation, causation_id=adapter.get_causation_id(session, ce_type, native, correlation),
-                ordering_key=f"{bucket}:{correlation}", validate=True)
+                ordering_key=f"{bucket}:{correlation}", validate=True,
+                attribution=("bb", "project") if ce_type.startswith("bloodbank.agent.") else None)
             assert envelope["actor"]["cli"] == name
 
 

@@ -827,3 +827,24 @@ def test_interactive_turn_without_a_thread_keeps_the_correlation_thread(valid_co
 def test_an_explicit_thread_id_always_wins(valid_command):
     valid_command["data"]["thread_id"] = "pinned"
     assert Invocation.from_envelope(valid_command, "bloodbank-pm", "batch").thread_id == "pinned"
+
+
+def test_recovery_attributes_a_row_journaled_before_attribution(tmp_path, valid_command, monkeypatch):
+    """BB-116: recovery copies a stored fact; one without the pair must still get it."""
+    from types import SimpleNamespace
+
+    from bloodbank_hermes_gateway import contract
+
+    monkeypatch.setattr(contract, "validate_fact", lambda envelope: None)
+    invocation = Invocation.from_envelope(valid_command, "bloodbank-pm")
+    legacy = started_events(invocation)[-1]
+    legacy.pop("project", None)
+    legacy.pop("project_kind", None)
+    legacy["data"].update(thread_id="t", turn_id="u", command_type="x", command_digest="d",
+                          command_event_id="e", command_causationid=None, issuer={})
+    failure, turn = contract.feedback_recovery_events(
+        SimpleNamespace(command_id=valid_command["command_id"], queued_events=(), started_events=(legacy,)),
+        code="abandoned", message="m", occurred_at="2027-01-02T00:00:00Z",
+    )
+    assert failure["project"] and failure["project_kind"]
+    assert "project_kind" not in turn

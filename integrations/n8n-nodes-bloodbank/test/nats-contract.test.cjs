@@ -442,3 +442,14 @@ test('watch target facts order per target and validate against their generated s
     assert.doesNotThrow(() => validateEnvelope(type, envelope));
   }
 });
+
+test('an agent event always carries a project pair, and a resolved one wins (BB-116)', () => {
+  const type = 'bloodbank.agent.invocation.skipped';
+  const plain = buildEnvelope({ type, data: { reason: 'r' } }).envelope;
+  assert.deepEqual([plain.project, plain.project_kind], ['n8n', 'service']);
+  const resolved = buildEnvelope({
+    type, data: { reason: 'r' }, extensions: { project: 'bb', project_kind: 'project' },
+  }).envelope;
+  assert.deepEqual([resolved.project, resolved.project_kind], ['bb', 'project']);
+  assert.equal('project' in buildEnvelope({ type: 'bloodbank.repo.task.created', data: {} }).envelope, false);
+});

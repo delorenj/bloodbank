@@ -695,15 +695,15 @@ Schema validation enforces JSON Schema `date` and `date-time` formats. Invalid
 calendar dates and non-RFC 3339 timestamps fail validation; the `format`
 keyword is not documentation-only.
 
-### Optional agent event project attribution (BB-117)
+### Agent event project attribution (BB-116, BB-117)
 
-For every `bloodbank.agent.*` **event**, `project` and `project_kind` are paired top-level CloudEvents extensions, not members of `data` or `actor`. Both may be omitted for legacy or unmigrated producers; if either appears, both must appear and neither may be null or blank.
+For every `bloodbank.agent.*` **event**, `project` and `project_kind` are paired top-level CloudEvents extensions, not members of `data` or `actor`. Both are **required on every agent event whose `time` is 2027-01-01 or later**. An event dated before that may omit both, so saved 2026 bytes replay unchanged. If either appears, both must appear, and neither may be null or blank.
 
 `project_kind` is one of `project`, `domain`, `agent`, `directory`, or `service`. For the first three and `service`, `project` is a canonical lowercase ID of 1–128 ASCII letters, digits and internal hyphens (no leading or trailing hyphen). For `directory`, it is an absolute path (POSIX, Windows drive-rooted or UNC). Schema validation checks representation, not registry membership or path existence.
 
-Examples: `{"project":"bb","project_kind":"project"}` and `{"project":"/tmp/work","project_kind":"directory"}`. Omission means legacy attribution is unavailable, not an assertion that no identity exists. Consumers must not reject or dead-letter an otherwise valid legacy event solely for omission; all other checks remain in force. Paths, agent names and service names must not become Prometheus labels.
+Examples: `{"project":"bb","project_kind":"project"}` and `{"project":"/tmp/work","project_kind":"directory"}`. On a pre-2027 event, omission means attribution is unavailable, not that no identity exists. The rule binds producers: consumers, Candystore included, must not reject or dead-letter an otherwise valid event solely for omission. Paths, agent names and service names must not become Prometheus labels.
 
-Resolution and producer population belong to BB-118/BB-119. Strict presence enforcement is deferred until producer migration and legacy handling are established; do not rewrite historical events. Commands and other domains are unchanged.
+Producers never ask a caller for the project: they resolve it with `services/agent-hooks/core/attribution.py`, or fall back to their own service name. Producers and their status: `docs/BB-119-producer-inventory.md`. Do not rewrite historical events. Commands and other domains are unchanged.
 
 ### 11.1 `ordering_key` rules
 

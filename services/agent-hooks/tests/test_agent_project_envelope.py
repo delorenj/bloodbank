@@ -16,7 +16,9 @@ UUID = "11111111-1111-4111-8111-111111111111"
 
 
 def event(ce_type="bloodbank.agent.session.started", data=None):
+    """A legacy event: dated 2026, before the pair became mandatory."""
     return build_envelope(
+        occurred_at="2026-12-30T00:00:00Z",
         ce_type=ce_type, source="urn:33god:test:bb117", producer="bb117-test",
         service="bb117-test", actor={"type": "agent_cli", "agent_id": "test-agent"},
         data=data if data is not None else {"session_id": "session-1"},
@@ -56,6 +58,17 @@ class AgentProjectEnvelopeTests(unittest.TestCase):
                     candidate.update(project=value, project_kind=kind)
                     validate_envelope(candidate)
                     self.assertEqual(json.loads(json.dumps(candidate))["project"], value)
+
+    def test_presence_is_required_from_2027_on(self):
+        """BB-116: the event's own time decides, so replayed 2026 bytes stay valid."""
+        for when in ("2026-12-31T23:59:59Z", "2026-01-01T00:00:00+00:00"):
+            with self.subTest(legacy=when):
+                validate_envelope({**event(), "time": when})
+        for when in ("2027-01-01T00:00:00Z", "2030-06-01T00:00:00.123+00:00", "2100-01-01T00:00:00Z"):
+            with self.subTest(required=when):
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope({**event(), "time": when})
+                validate_envelope({**event(), "time": when, "project": "bb", "project_kind": "project"})
 
     def test_invalid_pairs_rejected_by_real_validator(self):
         invalid = [

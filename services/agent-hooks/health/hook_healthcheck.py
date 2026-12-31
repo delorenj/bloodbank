@@ -187,6 +187,7 @@ def _check_bloodbank(agent: str, arg: str | None) -> tuple[bool, str | None]:
             actor=ident["actor"], data=_data_for(ce_type),
             correlation_id=UUID, causation_id=UUID,
             ordering_key=f"{bucket}:healthcheck", validate=True,
+            attribution=("hook-healthcheck", "service") if ce_type.startswith("bloodbank.agent.") else None,
         )
     except ValidationUnavailable:
         return True, None  # contract passed; jsonschema absent in this interpreter (run via mise for schema check)
