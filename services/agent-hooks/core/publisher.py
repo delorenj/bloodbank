@@ -32,7 +32,7 @@ from core.envelope import build_envelope, now_iso
 from core.ephemeral import ephemeral_context
 from core.event_map import (resolve_alert_kind_map, resolve_alert_map,
                             resolve_map)
-from core.nats_publish import publish as nats_publish
+from core.nats_publish import publish as nats_publish, publish_stored, SentUnacked
 from core.opt_out import redact
 from core.session import SessionState
 
@@ -218,15 +218,18 @@ def _asm_observe(adapter: ClientAdapter, hook_name: str, payload: Any) -> None:
 
 
 def _report(report: dict | None, status: str, reason: str | None = None,
-            envelope: dict | None = None) -> None:
+            envelope: dict | None = None, *, publish_status: str | None = None,
+            ack: dict | None = None) -> None:
     """Transport evidence for the hub; contains no user input or credentials."""
     if report is None:
         return
     report.clear()
     report.update(status=status, reason=reason,
-                  publish_status="sent" if status == "succeeded" else status,
+                  publish_status=publish_status or ("sent" if status == "succeeded" else status),
                   event_id=envelope.get("id") if envelope else None,
                   event_type=envelope.get("type") if envelope else None)
+    if ack is not None:
+        report.update(stream=ack["stream"], seq=ack["seq"])
 
 
 def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) -> int:
@@ -345,13 +348,17 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     subject = envelope["subject"]
     body = json.dumps(envelope).encode("utf-8")
     try:
+        ack = None
         if "published" in done:
             adapter.log(f"replay: {subject} id={envelope['id']} already published, not sent again")
-        elif pinned:
-            # The event id as Nats-Msg-Id: JetStream drops a duplicate of a publication a kill left unrecorded.
-            nats_publish(subject, body, client_name=adapter.nats_client_name, msg_id=envelope["id"])
         else:
-            nats_publish(subject, body, client_name=adapter.nats_client_name)
+            ack = publish_stored(subject, body, client_name=adapter.nats_client_name,
+                                 msg_id=envelope["id"] if pinned else None)
+    except SentUnacked as exc:
+        _report(report, "failed", "ack_timeout", envelope, publish_status="sent_unacked")
+        adapter.log(f"publish acknowledgement unknown ({subject}): {exc}")
+        adapter.after_publish_attempt(session, ce_type, payload, argv, published=False)
+        return 1 if os.environ.get("BLOODBANK_HOOK_STRICT") == "1" else 0
     except (OSError, RuntimeError, ValueError) as exc:
         _report(report, "failed", "transport_failed", envelope)
         adapter.log(f"publish failed ({subject}): {exc}")
@@ -360,7 +367,8 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
 
     # The transport result is already known even if a local post-publish
     # projection subsequently fails. Never misreport a sent event as unsent.
-    _report(report, "succeeded", envelope=envelope)
+    _report(report, "succeeded", envelope=envelope,
+            publish_status="stored" if ack else "unknown", ack=ack)
     session.mark_step(pinned, "published")
     session.record_event(envelope["id"])
     if "post" not in done:

@@ -89,6 +89,16 @@
           ],
           "maxLength": 4096
         },
+        "stream": {
+          "description": "JetStream stream confirmed by PubAck, or null for legacy and unconfirmed publications.",
+          "type": ["string", "null"],
+          "maxLength": 256
+        },
+        "seq": {
+          "description": "Positive sequence confirmed by PubAck, or null when unavailable.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
         "publish_status": {
           "type": [
             "string",

@@ -1096,6 +1096,7 @@ class EndToEndHermesTests(unittest.TestCase):
 
         def fake_publish(subject, body, **kwargs):
             envelopes.append(json.loads(body.decode("utf-8")))
+            return {"stream": "BLOODBANK_EVENTS", "seq": 1}
 
         def fake_read_payload(_argv):
             return payload
@@ -1107,7 +1108,7 @@ class EndToEndHermesTests(unittest.TestCase):
             with unittest.mock.patch.object(
                 core.nats_publish, "publish", fake_publish
             ), unittest.mock.patch.object(
-                core.publisher, "nats_publish", fake_publish
+                core.publisher, "publish_stored", fake_publish
             ), unittest.mock.patch.object(
                 adapter, "read_payload", fake_read_payload
             ):

@@ -223,7 +223,8 @@ class ReceiptStore:
                        "WHERE status='received'")
             # Nullable additions do not classify or rewrite historical evidence.
             columns = {row[1] for row in db.execute("PRAGMA table_info(executions)")}
-            for name, kind in (("child_exit_code", "INTEGER"), ("child_state", "TEXT"), ("failure_category", "TEXT")):
+            for name, kind in (("child_exit_code", "INTEGER"), ("child_state", "TEXT"), ("failure_category", "TEXT"),
+                               ("stream", "TEXT"), ("seq", "INTEGER")):
                 if name not in columns:
                     try:
                         db.execute(f"ALTER TABLE executions ADD COLUMN {name} {kind}")
@@ -432,7 +433,8 @@ class ReceiptStore:
     def update(self, iid: str, handler_id: str, status: str, *, reason: str | None = None,
                duration_ms: float | None = None, exit_code: int | None = None,
                event_id: str | None = None, event_type: str | None = None,
-               publish_status: str | None = None, mode: str = "async", child_exit_code: int | None = None,
+               publish_status: str | None = None, stream: str | None = None, seq: int | None = None,
+               mode: str = "async", child_exit_code: int | None = None,
                child_state: str | None = None, failure_category: str | None = None,
                started_at: str | None = None, finished_at: str | None = None, never_ran: bool = False) -> None:
         """`started_at` and `finished_at` are the run's own boundaries: this write may land seconds later.
@@ -462,12 +464,17 @@ class ReceiptStore:
             db.execute("""UPDATE executions SET status=?, reason=?,
                 started_at=CASE WHEN ? THEN NULL ELSE COALESCE(?,started_at) END,
                 finished_at=?,
-                duration_ms=?,exit_code=?,event_id=?,event_type=?,publish_status=?,
+                duration_ms=?,exit_code=?,
+                event_id=CASE WHEN publish_status='stored' THEN event_id ELSE ? END,
+                event_type=CASE WHEN publish_status='stored' THEN event_type ELSE ? END,
+                stream=CASE WHEN publish_status='stored' THEN stream ELSE ? END,
+                seq=CASE WHEN publish_status='stored' THEN seq ELSE ? END,
+                publish_status=CASE WHEN publish_status='stored' THEN publish_status ELSE ? END,
                 child_exit_code=?,child_state=?,failure_category=?
                 WHERE invocation_id=? AND handler_id=?""",
                 (status, reason, never_ran, started_at or (at if status == "started" else None),
                  None if status == "started" else finished_at or at, duration_ms, exit_code,
-                 event_id, event_type, publish_status, evidence["child_exit_code"],
+                 event_id, event_type, stream, seq, publish_status, evidence["child_exit_code"],
                  evidence["child_state"], evidence["failure_category"], iid, handler_id))
             db.execute("INSERT INTO receipt_events(invocation_id,handler_id,status,reason,at) VALUES(?,?,?,?,?)", (iid, handler_id, status, reason, at))
             if status in TERMINAL:

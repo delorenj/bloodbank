@@ -14,6 +14,7 @@ sys.path.insert(0, str(AGENT_HOOKS_DIR))
 
 from clients.base import ClientAdapter
 from core.publisher import run
+from core.nats_publish import SentUnacked
 
 
 class Adapter(ClientAdapter):
@@ -51,7 +52,7 @@ def test_report_disambiguates_sent_failed_and_disabled(tmp_path, monkeypatch, en
     monkeypatch.setenv("BLOODBANK_ENABLED", enabled)
     monkeypatch.delenv("BLOODBANK_HOOK_STRICT", raising=False)
     report = {}
-    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.nats_publish", side_effect=error) as publish:
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.publish_stored", side_effect=error, return_value={"stream": "BLOODBANK_EVENTS", "seq": 1}) as publish:
         code = run(Adapter(tmp_path), ["publish.py", "AfterTool"], report=report)
     assert code == 0
     assert report["status"] == want
@@ -61,6 +62,7 @@ def test_report_disambiguates_sent_failed_and_disabled(tmp_path, monkeypatch, en
     assert "private transport endpoint" not in json.dumps(report)
     assert bool(publish.call_count) == (enabled == "true")
     if want == "succeeded":
+        assert (report["publish_status"], report["stream"], report["seq"]) == ("stored", "BLOODBANK_EVENTS", 1)
         envelope = json.loads(publish.call_args.args[1])
         assert report["event_id"] == envelope["id"]
         assert str(uuid.UUID(envelope["correlationid"])) == envelope["correlationid"]
@@ -68,9 +70,20 @@ def test_report_disambiguates_sent_failed_and_disabled(tmp_path, monkeypatch, en
         assert envelope["data"]["session_id"] == "native-test-session"
 
 
+@pytest.mark.parametrize("strict,exit_code", [("0", 0), ("1", 1)])
+def test_sent_unacked_report_is_not_loss_or_storage(tmp_path, monkeypatch, strict, exit_code):
+    monkeypatch.setenv("BLOODBANK_ENABLED", "true")
+    monkeypatch.setenv("BLOODBANK_HOOK_STRICT", strict)
+    report = {}
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.publish_stored", side_effect=SentUnacked()):
+        assert run(Adapter(tmp_path), ["publish.py", "AfterTool"], report=report) == exit_code
+    assert report["publish_status"] == "sent_unacked"
+    assert "stream" not in report and "seq" not in report
+
+
 def test_unsupported_native_event_reports_skip(tmp_path):
     report = {}
-    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.nats_publish") as publish:
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.publish_stored", return_value={"stream": "BLOODBANK_EVENTS", "seq": 1}) as publish:
         assert run(Adapter(tmp_path), ["publish.py", "unsupported"], report=report) == 0
     assert report["status"] == "skipped"
     assert report["reason"] == "unsupported_hook"
@@ -84,7 +97,7 @@ def _published_time(tmp_path, monkeypatch, observed):
         monkeypatch.delenv("BB_HOOK_OBSERVED_AT", raising=False)
     else:
         monkeypatch.setenv("BB_HOOK_OBSERVED_AT", observed)
-    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.nats_publish") as publish:
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.publish_stored", return_value={"stream": "BLOODBANK_EVENTS", "seq": 1}) as publish:
         assert run(Adapter(tmp_path), ["publish.py", "AfterTool"], report={}) == 0
     return json.loads(publish.call_args.args[1])["time"]
 
@@ -117,7 +130,7 @@ def _published_envelope(tmp_path, monkeypatch, pinned, adapter=None, hook="After
     else:
         monkeypatch.setenv("BB_HOOK_EVENT_ID", pinned)
     report = {}
-    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.nats_publish") as publish:
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.publish_stored", return_value={"stream": "BLOODBANK_EVENTS", "seq": 1}) as publish:
         assert run(adapter or Adapter(tmp_path), ["publish.py", hook], report=report) == 0
     envelope = json.loads(publish.call_args.args[1])
     assert report["event_id"] == envelope["id"]
@@ -133,14 +146,14 @@ def test_the_hub_pins_the_envelope_id_so_a_replay_is_the_same_event(tmp_path, mo
     monkeypatch.setenv("BLOODBANK_ENABLED", "true")
     monkeypatch.delenv("BLOODBANK_HOOK_STRICT", raising=False)
     monkeypatch.setenv("BB_HOOK_EVENT_ID", pinned)
-    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.nats_publish", side_effect=OSError("down")):
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.publish_stored", side_effect=OSError("down")):
         run(Adapter(tmp_path), ["publish.py", "AfterTool"], report={})  # killed before the broker took it
     assert "BB_HOOK_EVENT_ID" not in os.environ  # consumed; nothing the publisher spawns inherits it
     again = _published_envelope(tmp_path, monkeypatch, pinned)
     assert again["id"] == pinned
     monkeypatch.setenv("BB_HOOK_EVENT_ID", pinned)
     report = {}
-    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.nats_publish") as publish:
+    with mock.patch("core.publisher._asm_observe"), mock.patch("core.publisher.publish_stored", return_value={"stream": "BLOODBANK_EVENTS", "seq": 1}) as publish:
         assert run(Adapter(tmp_path), ["publish.py", "AfterTool"], report=report) == 0
     publish.assert_not_called()  # a second replay: already published
     assert report["status"] == "succeeded" and report["event_id"] == pinned
