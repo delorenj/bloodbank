@@ -65,4 +65,4 @@ mise run test:live-ops
 heavy python3 ops/live/artifact-writer-inventory.py --strict --json
 ```
 
-Keep this candidate retrievable on origin/fix-bb122-writer-check. No deployment, service restart, live go-live probe or storage write is authorized or needed to resume these checks.
+Keep this candidate retrievable on origin/fix-bb122-writer-check. The checkpoint note is `docs/bb122-writer-check-checkpoint.md` (the repository ignores the older `_bmad_output/issue-*-execution.md` layout, so that path was not force-added). Remote branch readback verified after push. `git unpushed` ran and exited 1 for unrelated fleet work; it listed no BB-122 candidate worktree problem. Owned candidate paths are clean; this is not a whole-checkout or whole-fleet cleanliness claim. No deployment, service restart, live go-live probe or storage write is authorized or needed to resume these checks.
