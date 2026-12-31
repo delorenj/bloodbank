@@ -80,6 +80,10 @@ def test_ambiguous_bindings_do_not_guess():
 def test_native_context_and_generic_actor(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", "/tmp/profiles/skrillex")
     assert native_context({"data": {"extra": {"cwd": str(tmp_path)}}}, cli="hermes") == (str(tmp_path), "skrillex")
+    for key in ("workingDirectory", "workspace_dir"):
+        assert native_context({key: str(tmp_path)}) == (str(tmp_path), None)
+    assert native_context({"workspacePaths": [str(tmp_path)]}) == (str(tmp_path), None)
+    assert native_context({"workspacePaths": [str(tmp_path), "/"]}) == (None, None)
     monkeypatch.setenv("HERMES_HOME", "/tmp/.hermes")
     assert native_context({}, cli="hermes") == (None, None)
     assert resolve_attribution(agent="claude-code", service="claude-hooks", registry=registry()) == ("claude-hooks", "service")

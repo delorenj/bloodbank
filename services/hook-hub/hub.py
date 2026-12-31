@@ -1059,11 +1059,8 @@ class Server:
             from core.attribution import native_context, resolve_attribution
             payload = req.get("payload")
             cwd, agent = native_context(payload, cli=None)
-            if not cwd:
-                # bb-hook derives this from native input, with process cwd as a
-                # fallback; Hermes runs under systemd so its cwd is not evidence.
-                if req.get("cli") != "hermes":
-                    cwd = req.get("cwd")
+            # req.cwd may be the client process's fallback infrastructure cwd;
+            # only native payload workspace fields are identity evidence.
             env = req.get("env") if isinstance(req.get("env"), dict) else {}
             if not agent and req.get("cli") == "hermes":
                 home = env.get("HERMES_HOME", "")

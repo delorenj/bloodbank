@@ -48,8 +48,15 @@ def native_context(payload, *, cli=None):
                 rows.append(child)
                 if isinstance(child.get("extra"), dict):
                     rows.append(child["extra"])
-    cwd = next((_directory(row.get(key)) for row in rows for key in ("cwd", "working_directory")
+    cwd = next((_directory(row.get(key)) for row in rows
+                for key in ("cwd", "working_directory", "workingDirectory", "workspace_dir")
                 if _directory(row.get(key))), None)
+    if not cwd:
+        paths = [path for row in rows for path in
+                 (row.get("workspacePaths") if isinstance(row.get("workspacePaths"), list) else [])
+                 if _directory(path)]
+        unique = {_directory(path) for path in paths}
+        cwd = next(iter(unique)) if len(unique) == 1 else None
     agent = next((_id(row.get(key)) for row in rows for key in ("profile_name", "target_agent_id", "agent_id")
                   if _id(row.get(key)) and row[key] not in _GENERIC), None)
     if not agent and cli == "hermes":
