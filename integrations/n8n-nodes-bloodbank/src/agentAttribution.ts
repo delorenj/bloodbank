@@ -2,7 +2,12 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+
+async function syncDirectory(path: string): Promise<void> {
+  const directory = await open(path, 'r');
+  try { await directory.sync(); } finally { await directory.close(); }
+}
 
 /** Resolve from Bloodbank's single Python resolver, installed alongside agent-hooks.
  * No project is inferred from an n8n ticket or its process working directory.
@@ -62,9 +67,17 @@ export async function pinnedAgentAttribution(eventId: string, agent: string | nu
         typeof pair.project_kind !== 'string' || !['project', 'domain', 'agent', 'directory', 'service'].includes(pair.project_kind)) {
       throw new Error('invalid persisted agent attribution');
     }
+    // A concurrent writer may have linked this pin but not synced its directory
+    // yet. Every reader must make the link durable before allowing publication.
+    await syncDirectory(dir);
     return { project: pair.project, project_kind: pair.project_kind };
   };
   await mkdir(dir, { recursive: true, mode: 0o700 });
+  // Persist the state directory's own entry, including any mkdir-created parents.
+  // Syncing existing ancestors also closes a concurrent mkdir creator's window.
+  for (let child = resolve(dir); dirname(child) !== child; child = dirname(child)) {
+    await syncDirectory(dirname(child));
+  }
   try { return await read(); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
@@ -80,8 +93,6 @@ export async function pinnedAgentAttribution(eventId: string, agent: string | nu
     try { await link(temporary, path); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
-    const parent = await open(dir, 'r');
-    try { await parent.sync(); } finally { await parent.close(); }
     return await read();
   } finally {
     if (file) await file.close();
