@@ -1,6 +1,6 @@
 # BB-39 candidate verification
 
-Base `eab8c66c0b241f0c1ee4bf97bc56958c4b7f1a3f`; initial checkpoint `08fefd0f2d0c8f9d4aba838f53149eec9df35cdd`; canonical integration checkpoint `a4b7c07b42a3bad2f79710f101e38d2120018ced`. Candidate is ready for independent SPEC and QUALITY review, not a landing or release claim.
+Base `eab8c66c0b241f0c1ee4bf97bc56958c4b7f1a3f`; initial checkpoint `08fefd0f2d0c8f9d4aba838f53149eec9df35cdd`; canonical integration checkpoint `a4b7c07b42a3bad2f79710f101e38d2120018ced`. The parent verified the reviewed source `9a314c66f8b34cd5b7d04975ae12bdb6bc0ded9c` at `origin/main` after an explicit push, with all four ticket commits as ancestors. This records source delivery, not deployment.
 
 The shared lifecycle publisher uses a unique inbox and requires a positive integer PubAck from `BLOODBANK_EVENTS`; Deckard attention retains bounded core-NATS best effort. SQLite receipt migration and observation projection carry nullable stream and sequence; `sent_unacked` does not claim loss. A later local error must not erase confirmed storage.
 
@@ -54,6 +54,10 @@ D=/home/delorenj/.hermes/profiles/bloodbank-pm/cache/scratch
 
 The actual publisher/fake-broker/report/decode/SQLite-close-reopen/detail/history/JSON-Schema observation path passed with `2**63-1`, `2**63`, `2**64-1` and `2**80+13`; raw SQLite type assertions confirm no floating-point conversion. Migration tests retain an existing signed-max stored row, a NULL legacy row and historical outbox bytes. The independent reviewer probe `bb39-spec-seq-probe.py`, rerun with the same isolated uv dependencies, exited 0 and printed `receipt_success` for event `a7f8d01a-49c8-4b08-8973-9c550ee65b26`, stream `BLOODBANK_EVENTS`, seq `9223372036854775808` (`bb39-spec-seq-probe-after.log`). This is a fake-broker boundary test, not a high-volume live JetStream observation.
 
-## Remaining review
+## Final independent review and parent integration
 
-Re-run independent SPEC review on the repair, then independent QUALITY review. The unrelated full-hub CrankKeysGuard failure is explicitly retained above for parent attribution; no guard code was changed. Future CI discovery of these focused tests remains a nonblocking review note.
+Independent [SPEC re-review](bb39-spec-review.md) and [QUALITY review](bb39-quality-review.md) both passed against exact source `9a314c66f8b34cd5b7d04975ae12bdb6bc0ded9c`; their bounded checks and limitations are preserved in those reports.
+
+The parent reran the integrated gates at that source: full agent-hooks exited 0 with 718 passed and 1293 subtests passed; the schema gate exited 0. Full hook-hub exited nonzero with 653 passed, 23 skipped, 212 subtests passed and one `CrankKeysGuard.test_alias_unwrapping` failure. The parent reproduced the same failure on unchanged base `eab8c66c0b241f0c1ee4bf97bc56958c4b7f1a3f`; full hub is **not green**.
+
+The parent also reran the disposable canonical JetStream integration: exit 0; event `0cf6b8fb-32fd-4807-98e3-74a9d710b918`, `BLOODBANK_EVENTS` seq 1, 1375 exact bytes, with report, reopened receipt and validated observation agreeing. The unmatched subject failed with no seq. No production broker, hooks or consumers were used. The initial isolated-HOME uv invocation failed mise trust; the parent used the absolute mise-resolved uv binary without changing trust settings. CI discovery of these focused tests remains a nonblocking follow-up.
