@@ -557,7 +557,7 @@ async def test_policy_disabled_registry_route_is_terminal_before_claim(
 
 @pytest.mark.asyncio
 async def test_route_disabled_between_claim_and_dispatch_is_durably_rejected(
-    tmp_path, valid_command
+    tmp_path, valid_command, monkeypatch
 ):
     write_registry(tmp_path)
     adapter = make_adapter(tmp_path, target_profiles={})
@@ -599,6 +599,18 @@ async def test_route_disabled_between_claim_and_dispatch_is_durably_rejected(
     assert rejected.rejection_reason == ROUTE_REJECTION_REASON
     assert rejected.terminal_events == ()
     assert failed["time"] == rejected.rejected_at
+
+    # A redelivery repeats the same facts even if the agent has been bound to
+    # another project since (BB-116).
+    from bloodbank_hermes_gateway import contract
+
+    monkeypatch.setattr(
+        contract,
+        "_agent_attribution",
+        lambda _agent: {"project": "rebound", "project_kind": "project"},
+    )
+    await adapter._handle_broker_message(FakeMessage(valid_command))
+    assert adapter._js.events[2:] == [queued, failed]
 
 
 @pytest.mark.asyncio

@@ -697,7 +697,7 @@ keyword is not documentation-only.
 
 ### Agent event project attribution (BB-116, BB-117)
 
-For every `bloodbank.agent.*` **event**, `project` and `project_kind` are paired top-level CloudEvents extensions, not members of `data` or `actor`. Both are **required on every agent event whose `time` is 2027-01-01 or later**. An event dated before that may omit both, so saved 2026 bytes replay unchanged. If either appears, both must appear, and neither may be null or blank.
+For every `bloodbank.agent.*` **event**, `project` and `project_kind` are paired top-level CloudEvents extensions, not members of `data` or `actor`. Both are **required on every agent event whose `time` is 2027-01-01 or later**. An event dated before that may omit both, so saved 2026 bytes replay unchanged. The cutoff is UTC midnight. A `time` written with another offset gets up to a day of leeway, always towards accepting it, because a JSON Schema pattern cannot compare instants. If either appears, both must appear, and neither may be null or blank.
 
 `project_kind` is one of `project`, `domain`, `agent`, `directory`, or `service`. For the first three and `service`, `project` is a canonical lowercase ID of 1–128 ASCII letters, digits and internal hyphens (no leading or trailing hyphen). For `directory`, it is an absolute path (POSIX, Windows drive-rooted or UNC). Schema validation checks representation, not registry membership or path existence.
 

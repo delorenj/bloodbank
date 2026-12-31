@@ -764,12 +764,15 @@ def rejected_pre_start_event(
     reason: str,
     message: str,
     occurred_at: str,
+    queued: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """bloodbank.agent.invocation.failed closing a ``queued`` fact whose turn
     never began (error_code ``rejected_pre_start``; ``rejection_reason`` names
     why). No conversation.turn.* fact: no turn started. Deterministic from the
-    envelope and the journaled ``rejected_at``, so a replay is byte-stable and
-    the journal row (which forbids terminal events) needs no extra column."""
+    envelope, the journaled ``rejected_at`` and the attribution of the journaled
+    ``queued`` fact, so a replay is byte-stable even if the agent is bound to
+    another project in between, and the journal row (which forbids terminal
+    events) needs no extra column."""
 
     event = lifecycle_event(
         invocation,
@@ -786,6 +789,8 @@ def rejected_pre_start_event(
             **_command_context(invocation),
         },
     )
+    if queued and "project_kind" in queued:
+        event.update({key: queued[key] for key in ("project", "project_kind")})
     validate_fact(event)
     return event
 

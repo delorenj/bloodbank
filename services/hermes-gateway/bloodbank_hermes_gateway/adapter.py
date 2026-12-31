@@ -2219,6 +2219,7 @@ class BloodbankAdapter(BasePlatformAdapter):
                     reason=persisted.rejection_reason,
                     message=self._rejection_message(persisted.rejection_reason),
                     occurred_at=persisted.rejected_at,
+                    queued=persisted.queued_events[0],
                 ),
             )
         )

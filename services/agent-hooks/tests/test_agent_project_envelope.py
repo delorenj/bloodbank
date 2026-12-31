@@ -61,10 +61,13 @@ class AgentProjectEnvelopeTests(unittest.TestCase):
 
     def test_presence_is_required_from_2027_on(self):
         """BB-116: the event's own time decides, so replayed 2026 bytes stay valid."""
-        for when in ("2026-12-31T23:59:59Z", "2026-01-01T00:00:00+00:00"):
+        # A positive offset on New Year's Day can still be 2026 in UTC, so it is exempt.
+        for when in ("2026-12-31T23:59:59Z", "2026-01-01T00:00:00+00:00", "2027-01-01T00:30:00+01:00"):
             with self.subTest(legacy=when):
                 validate_envelope({**event(), "time": when})
-        for when in ("2027-01-01T00:00:00Z", "2030-06-01T00:00:00.123+00:00", "2100-01-01T00:00:00Z"):
+        for when in ("2027-01-01T00:00:00Z", "2027-01-01T00:00:00-05:00",
+                     "2027-01-02T00:00:00+14:00", "2027-11-30T00:00:00+01:00",
+                     "2030-06-01T00:00:00.123+00:00", "2100-01-01T00:00:00Z"):
             with self.subTest(required=when):
                 with self.assertRaises(EnvelopeInvalid):
                     validate_envelope({**event(), "time": when})
