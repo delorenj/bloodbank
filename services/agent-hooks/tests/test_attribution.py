@@ -99,6 +99,38 @@ def test_registry_failure_is_fallback(monkeypatch):
     assert resolve_attribution(agent="penny") == ("penny", "agent")
 
 
+def test_a_missed_registry_read_uses_the_last_good_snapshot(monkeypatch):
+    import os
+    import time
+    import core.attribution as a
+    good = registry({"earshot": {"agents": {"earshot-pm": {}}}})
+    answers = [subprocess.CompletedProcess([], 0, json.dumps(good).encode())]
+    def run(*args, **kwargs):
+        if answers:
+            return answers.pop()
+        raise subprocess.TimeoutExpired("registry", 1)
+    monkeypatch.setattr(a.subprocess, "run", run)
+    def new_process(age):
+        monkeypatch.setattr(a, "_CACHE", None)
+        if age is not None:
+            then = time.time() - age
+            os.utime(a._snapshot_path(), (then, then))
+        return resolve_attribution(agent="earshot-pm")
+    assert new_process(None) == ("earshot", "project")      # read and saved
+    assert new_process(5) == ("earshot", "project")         # fresh: no read needed
+    assert new_process(3600) == ("earshot", "project")      # read fails: last good answers
+    assert new_process(8 * 86400) == ("earshot-pm", "agent")  # too old to trust
+
+
+def test_a_subagent_id_is_not_an_agent_name(monkeypatch, tmp_path):
+    (tmp_path / "profiles" / "penny").mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    assert native_context({"cwd": "/tmp", "agent_id": "adf64d8ae28d0e0a0"}) == ("/tmp", None)
+    assert native_context({"cwd": "/tmp", "agent_id": "penny"}) == ("/tmp", "penny")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profiles" / "other"))
+    assert native_context({"agent_id": "penny"}) == (None, "penny")
+
+
 def test_worktree_nested_in_other_project(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()

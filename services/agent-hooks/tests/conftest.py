@@ -23,4 +23,5 @@ os.environ["BLOODBANK_ASM"] = "false"
 @pytest.fixture(autouse=True)
 def isolate_live_hook_hub(monkeypatch, tmp_path):
     """Publisher tests must not forward through an installed machine hub."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))  # never the live registry snapshot
     monkeypatch.setenv("BB_HOOK_OWNERSHIP", str(tmp_path / "absent-ownership.json"))

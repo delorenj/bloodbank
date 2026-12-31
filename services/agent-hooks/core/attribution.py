@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 from .board import find_manifest
@@ -22,6 +23,10 @@ REGISTRY_URL = "http://127.0.0.1:8764/v1/registry"
 _GENERIC = frozenset({"claude", "claude-code", "codex", "copilot", "hermes", "opencode", "gemini", "kimi"})
 _CACHE = None
 _CACHE_UNTIL = 0.0
+# Publishers are one process per hook, so memory alone would mean one registry
+# read per event, and a loaded host misses some of those deadlines (BB-116).
+_SNAPSHOT_FRESH = 60
+_SNAPSHOT_USABLE = 7 * 86400
 
 
 def _id(value):
@@ -35,6 +40,16 @@ def _directory(value):
         return str(Path(value).resolve())
     except (OSError, RuntimeError, ValueError):
         return None
+
+
+def _is_hermes_profile(name):
+    """Claude Code sends a random per-subagent id as ``agent_id``: that names nobody."""
+    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+    profiles = home.parent if home.parent.name == "profiles" else home / "profiles"
+    try:
+        return (profiles / name).is_dir()
+    except OSError:
+        return False
 
 
 def native_context(payload, *, cli=None):
@@ -58,7 +73,8 @@ def native_context(payload, *, cli=None):
         unique = {_directory(path) for path in paths}
         cwd = next(iter(unique)) if len(unique) == 1 else None
     agent = next((_id(row.get(key)) for row in rows for key in ("profile_name", "target_agent_id", "agent_id")
-                  if _id(row.get(key)) and row[key] not in _GENERIC), None)
+                  if _id(row.get(key)) and row[key] not in _GENERIC
+                  and (key != "agent_id" or _is_hermes_profile(row[key]))), None)
     if not agent and cli == "hermes":
         home = Path(os.environ.get("HERMES_HOME", ""))
         if home.parent.name == "profiles":
@@ -71,7 +87,7 @@ def _git_context(cwd):
     try:
         result = subprocess.run(
             ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"],
-            capture_output=True, text=True, timeout=0.2, check=True,
+            capture_output=True, text=True, timeout=1, check=True,
             env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
         )
         common, top = map(Path, result.stdout.splitlines())
@@ -85,18 +101,60 @@ def _git_root(cwd):
     return _git_context(cwd)[1]
 
 
-def _registry():
-    """Use a killable child so a trickling response cannot defeat the total deadline.
+def _snapshot_path():
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return cache / "bloodbank" / "attribution-registry.json"
 
-    No shell, auth, file writes, or unbounded network retry. Long-lived producers
-    reuse a short in-memory snapshot, including brief negative caching on outage.
+
+def _valid_registry(data):
+    if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
+        raise ValueError("invalid registry shape")
+    if not isinstance(data.get("domains", {}), dict):
+        raise ValueError("invalid domain registry shape")
+    return data
+
+
+def _read_snapshot(max_age):
+    try:
+        path = _snapshot_path()
+        if not 0 <= time.time() - path.stat().st_mtime <= max_age:
+            return None
+        return _valid_registry(json.loads(path.read_text()))
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _write_snapshot(data):
+    temporary = None
+    try:
+        path = _snapshot_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".registry-")
+        with os.fdopen(descriptor, "w") as handle:
+            json.dump(data, handle)
+        os.replace(temporary, path)
+    except (OSError, RuntimeError):
+        if temporary:
+            Path(temporary).unlink(missing_ok=True)
+
+
+def _registry():
+    """The registry: memory, then a fresh on-disk snapshot, then PJangler itself.
+
+    The read runs in a killable child so a trickling response cannot defeat the
+    deadline. When it fails, the last good snapshot answers: a project does not
+    stop being registered because one read was slow.
     """
     global _CACHE, _CACHE_UNTIL
     if _CACHE is not None and time.monotonic() < _CACHE_UNTIL:
         return _CACHE
+    snapshot = _read_snapshot(_SNAPSHOT_FRESH)
+    if snapshot is not None:
+        _CACHE, _CACHE_UNTIL = snapshot, time.monotonic() + 15
+        return _CACHE
     source = (
         "import sys,urllib.request; "
-        "r=urllib.request.urlopen(sys.argv[1],timeout=.2); "
+        "r=urllib.request.urlopen(sys.argv[1],timeout=.5); "
         "b=r.read(4194305); "
         "sys.exit(2) if len(b)>4194304 else sys.stdout.buffer.write(b)"
     )
@@ -104,17 +162,15 @@ def _registry():
         proc = subprocess.run([sys.executable, "-I", "-c", source,
                                os.environ.get("PJANGLER_REGISTRY_URL", REGISTRY_URL)],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=0.4, check=True)
-        data = json.loads(proc.stdout)
-        if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
-            raise ValueError("invalid registry shape")
-        if not isinstance(data.get("domains", {}), dict):
-            raise ValueError("invalid domain registry shape")
-        _CACHE = data
+                              timeout=1, check=True)
+        _CACHE = _valid_registry(json.loads(proc.stdout))
         _CACHE_UNTIL = time.monotonic() + 15
+        _write_snapshot(_CACHE)
     except (OSError, ValueError, subprocess.SubprocessError):
-        _LOG.warning("attribution registry unavailable or invalid; using identity fallback")
-        _CACHE, _CACHE_UNTIL = {"projects": {}, "domains": {}}, time.monotonic() + 2
+        stale = _read_snapshot(_SNAPSHOT_USABLE)
+        _LOG.warning("attribution registry unavailable or invalid; using %s",
+                     "the last good snapshot" if stale else "identity fallback")
+        _CACHE, _CACHE_UNTIL = stale or {"projects": {}, "domains": {}}, time.monotonic() + 2
     return _CACHE
 
 
