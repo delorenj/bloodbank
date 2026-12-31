@@ -82,7 +82,11 @@ The caller's two provisioned credentials come from the environment, normally thr
 
 One line ending is stripped from the end of the secret, which may be 1 to 1024 bytes.
 Nothing is retried. Exit 1: no command was published. Exit 3: one may have been, so
-check its outcome before starting again with a fresh secret. 128+n: stopped by signal n.
+check its outcome before starting again with a fresh secret. With `--print-ids`, 3 also
+means the command was published but nothing could read its ids. 128+n: stopped by signal n.
+
+Type the secret only after the `Secret (not shown): ` prompt. As with any program,
+the terminal echoes what is typed before it, and the prompt discards that input.
 
 ## Before activation
 

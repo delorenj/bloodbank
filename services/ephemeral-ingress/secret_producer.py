@@ -37,7 +37,6 @@ KEY_VARIABLE = "BB_EPHEMERAL_SIGNING_KEY"
 PASSWORD_VARIABLE = "BB_EPHEMERAL_NATS_PASSWORD"
 _ROUTE_FIELDS = {"consumer", "instance", "host", "caller", "key_id", "inbox", "user", "ca_file"}
 _LITERAL_SUBJECT = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\Z", re.ASCII)
-_EXPIRY = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z", re.ASCII)
 _UNKNOWN = ("submission_unknown", "the consumer may or may not hold the secret; no command was published. "
             "Do not resend it: get a fresh secret and start a new command")
 
@@ -360,12 +359,21 @@ def prepare(envelope: dict, route: Route) -> dict:
                                  "a scope of exactly operation, resource and parameters, and the size limits") from None
 
 
+def _timestamp(value) -> bool:
+    """A real UTC time in the one form the consumer writes."""
+    form = "%Y-%m-%dT%H:%M:%SZ"
+    try:
+        return dt.datetime.strptime(value, form).strftime(form) == value
+    except (TypeError, ValueError):
+        return False
+
+
 def _handle(answer: bytes, command_id: str, instance: str) -> str:
     try:
         response = wire.parse_wire(answer)
         same = response.get("version") == wire.VERSION
         if same and response.get("status") == "ok" and set(response) == {"version", "status", "command_id", "instance", "secret_handle", "expires_at"}:
-            if (response["command_id"], response["instance"]) == (command_id, instance) and type(response["expires_at"]) is str and _EXPIRY.match(response["expires_at"]):
+            if (response["command_id"], response["instance"]) == (command_id, instance) and _timestamp(response["expires_at"]):
                 wire.b64decode(response["secret_handle"], length=32)
                 return response["secret_handle"]
         if same and response.get("status") == "error" and set(response) == {"version", "status", "code", "retryable", "command_id"} and response["command_id"] in (command_id, None):

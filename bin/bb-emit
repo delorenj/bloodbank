@@ -90,6 +90,7 @@ Usage:
   bb contract            # the legal domains / entities / actions
 """
 import argparse
+import contextlib
 import json
 import os
 import socket
@@ -340,6 +341,22 @@ def _feedback_evidence(data):
 
 _INGRESS_DIR = Path(__file__).resolve().parent.parent / "services" / "ephemeral-ingress"
 _STREAMS_FILE = Path(__file__).resolve().parent.parent / "compose" / "nats" / "streams.json"
+
+
+def _say(stream, line):
+    """Print and flush one line; False if nobody can read it."""
+    if stream is None:  # closed before we started
+        return False
+    try:
+        print(line, file=stream, flush=True)
+        return True
+    except (OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError):
+            # Or the interpreter fails the same flush on exit, with its own status.
+            sink = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(sink, stream.fileno())
+            os.close(sink)
+        return False
 
 
 def _secret_command(envelope, route_path, environ):
@@ -854,6 +871,8 @@ def main():
                   else "bb-emit: contract validation is unavailable; no secret was asked for", file=sys.stderr)
             return usage_rc
         # Never a traceback or exception text from here on: fixed messages only.
+        # The exit status says what was published, so a reader that has gone
+        # away must not change it.
         rc = 1
         try:
             command, send_secret = _secret_command(envelope, a.secret_route, os.environ)
@@ -863,15 +882,16 @@ def main():
         except Exception as e:  # noqa: BLE001
             code = getattr(e, "exit_code", None)
             if code is None:
-                print("bb-emit: the secret command failed unexpectedly; "
-                      + ("no secret was asked for" if rc == 1 else f"check the outcome of {envelope['command_id']} before trying again"), file=sys.stderr)
+                _say(sys.stderr, "bb-emit: the secret command failed unexpectedly; "
+                     + ("no secret was asked for" if rc == 1 else f"check the outcome of {envelope['command_id']} before trying again"))
                 return rc
-            print(f"bb-emit: {e}", file=sys.stderr)
+            _say(sys.stderr, f"bb-emit: {e}")
             return code
         if not a.check:
-            print(f"bb-emit: published {ce_type} -> {subject} (command {envelope['command_id']}, {receipt['stream']} seq {receipt['seq']})", file=sys.stderr)
-            if a.print_ids:
-                print(_ids_line(receipt))
+            _say(sys.stderr, f"bb-emit: published {ce_type} -> {subject} (command {envelope['command_id']}, {receipt['stream']} seq {receipt['seq']})")
+            if a.print_ids and not _say(sys.stdout, _ids_line(receipt)):
+                _say(sys.stderr, "bb-emit: the command was published, but its ids could not be printed")
+                return 3
             return 0
         envelope = command
 

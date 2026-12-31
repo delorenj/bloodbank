@@ -178,7 +178,8 @@ class Producer(unittest.TestCase):
             ("submission_unknown", {**error, "command_id": str(uuid.uuid4())}),
         ] + [("submission_unknown", answer(cid, **change)) for change in (
             {"version": "bb-ephemeral-2"}, {"status": "error"}, {"command_id": str(uuid.uuid4())}, {"instance": "other"}, {"extra": 1},
-            {"secret_handle": HANDLE + "="}, {"secret_handle": HANDLE[:-4]}, {"secret_handle": None}, {"expires_at": None}, {"expires_at": "soon"})]
+            {"secret_handle": HANDLE + "="}, {"secret_handle": HANDLE[:-4]}, {"secret_handle": None}, {"expires_at": None}, {"expires_at": "soon"},
+            {"expires_at": "2026-02-30T00:00:00Z"}, {"expires_at": "9999-99-99T99:99:99Z"}, {"expires_at": "2026-1-01T00:05:00Z"})]
         for code, reply in cases:
             with self.subTest(reply=reply):
                 self.secret = bytearray(SENTINEL)
@@ -469,6 +470,35 @@ class EndToEnd(Case, unittest.IsolatedAsyncioTestCase):
         done = await asyncio.to_thread(self.run_cli, self.line("--correlation", correlation), SENTINEL + b"\n")
         self.assertEqual((await self.redeemed(done))["correlationid"], correlation)
         self.assertEqual(await self.commands(), 1)
+
+    async def test_the_exit_status_survives_a_reader_that_left(self):
+        await self.start()
+
+        def run(line, gone, closed=()):
+            """gone: streams whose reader has left. closed: descriptors that never existed."""
+            read, write = os.pipe()
+            os.close(read)
+            try:
+                streams = {name: write if name in gone else subprocess.PIPE for name in ("stdout", "stderr")}
+                return subprocess.run(line, input=SENTINEL, env=self.env(), timeout=60, **streams,
+                                      preexec_fn=lambda: [os.close(number) for number in closed])
+            finally:
+                os.close(write)
+        for count, (gone, closed, code) in enumerate(((("stderr",), (), 0), ((), (2,), 0), (("stdout",), (), 3), ((), (1,), 3), (("stdout", "stderr"), (), 3)), 1):
+            with self.subTest(gone=gone, closed=closed):
+                done = await asyncio.to_thread(run, self.line(), gone, closed)
+                self.assertEqual((done.returncode, await self.commands()), (code, count), done.stderr)
+                if code == 0:
+                    self.assertEqual(json.loads(done.stdout)["seq"], count)
+                elif done.stderr is not None:
+                    self.assertIn(b"was published, but its ids", done.stderr)
+                await asyncio.wait_for(self.outcomes.get(), 10)
+        # The command is stored, but the acknowledgement names another stream.
+        await self.js.delete_consumer("BLOODBANK_COMMANDS", "synthetic")
+        await self.js.delete_stream("BLOODBANK_COMMANDS")
+        await self.js.add_stream(config=StreamConfig(name="OTHER", subjects=["bloodbank.cmd.>"], storage=StorageType.FILE))
+        done = await asyncio.to_thread(run, self.line(), ("stderr",))
+        self.assertEqual((done.returncode, done.stdout), (3, b""))
 
     async def test_the_longest_binary_secret(self):
         await self.start()
