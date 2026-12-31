@@ -649,6 +649,18 @@ def main():
         "ordering_key": a.ordering_key or _derive_ordering_key(domain, entity, data, tid),
         "data": data,
     }
+    if kind == "event" and domain == "agent":
+        # Only the invoked agent's own working directory is context. A generic
+        # actor or a service's process directory is not a named agent binding.
+        try:
+            if str(_HOOKS_DIR) not in sys.path:
+                sys.path.insert(0, str(_HOOKS_DIR))
+            from core.attribution import resolve_attribution
+            native_cwd = data.get("working_directory") or data.get("cwd")
+            project, project_kind = resolve_attribution(cwd=native_cwd, service=a.service)
+        except Exception:
+            project, project_kind = "bb-emit", "service"
+        envelope.update(project=project, project_kind=project_kind)
     if ce_type == _ARTIFACT_PUBLISHED_TYPE:
         # project.artifact.published: the id is uuid5 over the published
         # location + manifest digest (identical republish dedupes), not a uuid4.

@@ -573,6 +573,26 @@ def _subject_for(event_type: str) -> str:
     return f"bloodbank.evt.{domain}.{entity}.{action}"
 
 
+def _agent_attribution(agent: str | None) -> dict[str, str]:
+    """Resolve the target, not the gateway service's working directory.
+
+    The resolver is owned by Bloodbank's hook integration and shipped from the
+    same checkout as the existing validator. Missing dependencies fail open to
+    the honest service identity rather than blocking an invocation.
+    """
+    import sys
+
+    hooks = Path(__file__).resolve().parents[2] / "agent-hooks"
+    if str(hooks) not in sys.path:
+        sys.path.insert(0, str(hooks))
+    try:
+        from core.attribution import resolve_attribution
+        value, kind = resolve_attribution(agent=agent, service="bloodbank-hermes-gateway")
+    except Exception:
+        value, kind = "bloodbank-hermes-gateway", "service"
+    return {"project": value, "project_kind": kind}
+
+
 def lifecycle_event(
     invocation: Invocation,
     event_type: str,
@@ -599,6 +619,7 @@ def lifecycle_event(
         "domain": domain,
         "schemaref": f"{event_type}.v1",
         "kind": "event",
+        **(_agent_attribution(invocation.target_agent_id) if domain == "agent" else {}),
         "actor": {
             "type": "agent_api",
             "agent_id": invocation.target_agent_id,
@@ -969,6 +990,7 @@ def cancel_rejected_event(
         "domain": "agent",
         "schemaref": f"{event_type}.v1",
         "kind": "event",
+        **_agent_attribution(data.get("target_agent_id")),
         "actor": {
             "type": "service",
             "agent_id": "bloodbank-hermes-gateway",

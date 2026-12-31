@@ -373,6 +373,12 @@ def test_lifecycle_events_use_existing_schema_contracts(
 
     for event in events:
         validate_envelope(event)
+        if event["type"].startswith("bloodbank.agent."):
+            assert event["project"]
+            assert event["project_kind"] in {"project", "domain", "agent", "directory", "service"}
+        else:
+            assert "project" not in event
+            assert "project_kind" not in event
         assert event["correlationid"] == valid_command["correlationid"]
         assert event["data"]["command_id"] == valid_command["command_id"]
         assert event["data"]["idempotency_key"] == valid_command["idempotency_key"]

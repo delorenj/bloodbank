@@ -693,6 +693,8 @@ test('the skip event is a schema-valid envelope on bloodbank.evt.agent.invocatio
   assert.equal(messages.length, 1);
   assert.equal(messages[0].subject, 'bloodbank.evt.agent.invocation.skipped');
   assert.equal(messages[0].envelope.source, 'urn:33god:integration:n8n:agent-fleet');
+  assert.equal(typeof messages[0].envelope.project, 'string');
+  assert.ok(['project', 'domain', 'agent', 'directory', 'service'].includes(messages[0].envelope.project_kind));
   assert.equal(messages[0].envelope.ordering_key, `task:33god:${TICKET_ID}`);
   assert.doesNotThrow(() => validateEnvelope(SKIPPED, messages[0].envelope));
 });

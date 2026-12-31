@@ -24,6 +24,7 @@ import {
   reportLaneFailure,
 } from '../../laneFailure';
 import { splitList } from '../../match';
+import { agentAttribution } from '../../agentAttribution';
 import { buildEnvelope, deterministicUuid, publish } from '../../nats';
 import { providerAliasOptions } from '../../options';
 import { hermesRegistryPath, loadHermesRegistry } from '../../registry';
@@ -646,6 +647,7 @@ export class Fleet implements INodeType {
               const result = await send({
                 type: INVOCATION_SKIPPED_TYPE,
                 kind: 'event',
+                extensions: await agentAttribution(target),
                 validate: true,
                 data: {
                   reason,
