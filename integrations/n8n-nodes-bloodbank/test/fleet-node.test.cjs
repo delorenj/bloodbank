@@ -664,6 +664,43 @@ test('with no saved registry path the node reads HERMES_AGENTS_REGISTRY', async 
 // Node: skips
 // ---------------------------------------------------------------------------
 
+test('pre-attribution Fleet skip cannot be republished with changed extensions after upgrade', async (t) => {
+  const { execFileSync } = require('node:child_process');
+  const { buildEnvelope } = require('../src/nats.ts');
+  const oldSource = execFileSync('git', ['show', '75fc90e:integrations/n8n-nodes-bloodbank/src/nodes/Fleet/Fleet.node.ts'], { encoding: 'utf8' });
+  assert.match(oldSource, /agent\.invocation\.skipped:\$\{operation\}:\$\{causationId\}/);
+  assert.doesNotMatch(oldSource, /pinnedAgentAttribution/);
+  const input = envelope({ repo: '33god', board_id: OTHER_BOARD, ticket_key: 'GOD-1' });
+  const oldId = deterministicUuid(`agent.invocation.skipped:groomTicket:${input.id}`);
+  const oldFact = buildEnvelope({ type: SKIPPED, kind: 'event', eventId: oldId, data: {} }).envelope;
+  assert.equal('project' in oldFact, false);
+  const messages = [];
+  const result = await run(t, { operation: 'groomTicket' }, [{ json: input }], LIVE_REGISTRY,
+    { send: capturedPublisher(messages) });
+  assert.deepEqual(messages, []);
+  assert.match(result.skipped[0].json.skipEvent.error, /admission unproven/);
+  // Interim pins are not evidence that a pre-upgrade fact never escaped.
+  const { pinnedAgentAttribution } = require('../src/agentAttribution.ts');
+  await pinnedAgentAttribution(oldId, '33god-pm');
+  const again = await run(t, { operation: 'groomTicket' }, [{ json: input }], LIVE_REGISTRY,
+    { send: capturedPublisher(messages) });
+  assert.deepEqual(messages, []);
+  assert.match(again.skipped[0].json.skipEvent.error, /admission unproven/);
+});
+
+test('new noncausal skip carries paired attribution', async (t) => {
+  const input = envelope({ repo: '33god', board_id: OTHER_BOARD, ticket_key: 'GOD-1' });
+  delete input.id;
+  const messages = [];
+  const result = await run(t, { operation: 'groomTicket' }, [{ json: input }], LIVE_REGISTRY,
+    { send: capturedPublisher(messages) });
+  assert.equal(result.skipped[0].json.skipEvent.published, true);
+  assert.equal(messages.length, 1);
+  assert.equal(typeof messages[0].envelope.project, 'string');
+  assert.ok(messages[0].envelope.project.length);
+  assert.ok(['project','domain','agent','directory','service'].includes(messages[0].envelope.project_kind));
+});
+
 test('an ineligible project leaves on Skipped and publishes agent.invocation.skipped', async (t) => {
   const { dispatched, skipped, rec } = await run(t, { operation: 'groomTicket' }, [
     { json: envelope({ repo: '33god', board_id: OTHER_BOARD, ticket_key: 'GOD-1', ticket_id: TICKET_ID, provider_event_type: 'plane.ticket.created' }) },

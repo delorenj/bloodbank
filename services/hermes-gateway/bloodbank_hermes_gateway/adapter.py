@@ -2023,6 +2023,10 @@ class BloodbankAdapter(BasePlatformAdapter):
             before_start = persisted.state == "rejected_pre_start"
             if before_start and persisted.feedback_closure_events:
                 return persisted
+            if before_start and persisted.queued_events and not (
+                persisted.queued_events[0].get("project") and persisted.queued_events[0].get("project_kind")
+            ):
+                raise RuntimeError("legacy feedback rejection lacks attribution; owner reconciliation required")
             events = feedback_recovery_events(
                 persisted, code="rejected_pre_start" if before_start else persisted.rejection_reason,
                 message=self._rejection_message(persisted.rejection_reason, started=not before_start),
@@ -2199,29 +2203,19 @@ class BloodbankAdapter(BasePlatformAdapter):
     async def _publish_pre_start_closure(
         self, invocation: Invocation, persisted: ExecutionRecord
     ) -> None:
-        """invocation.failed (rejected_pre_start) for a refused command whose queued
-        fact was published. Rebuilt from the envelope and ``rejected_at`` (the
-        journal row forbids stored terminal events), so a replay is byte-stable.
-        A refusal journaled before queued facts existed has none to close."""
+        """Publish only a closure pinned atomically at refusal, never guess old bytes."""
 
         if not persisted.queued_events:
             return
+        if persisted.feedback_closure_events:
+            await self._publish_many(persisted.feedback_closure_events)
+            return
         if invocation.lane == FEEDBACK.name:
+            # Feedback's pre-existing outbox protocol stored before publishing.
             persisted = await self._recover_feedback_phase(persisted)
             await self._publish_many(persisted.feedback_closure_events)
             return
-        if persisted.rejected_at is None or persisted.rejection_reason is None:
-            raise RuntimeError("pre-start rejection is missing its stable evidence")
-        await self._publish_many(
-            (
-                rejected_pre_start_event(
-                    invocation,
-                    reason=persisted.rejection_reason,
-                    message=self._rejection_message(persisted.rejection_reason),
-                    occurred_at=persisted.rejected_at,
-                ),
-            )
-        )
+        raise RuntimeError("legacy pre-start closure has no saved envelope; publication requires owner reconciliation")
 
     async def _persist_and_publish_route_rejection(
         self,
@@ -2235,11 +2229,21 @@ class BloodbankAdapter(BasePlatformAdapter):
         """Persist rejection evidence and close any lifecycle that may have opened."""
 
         if persisted.state == "pending":
+            # The closure and refusal state commit in one transaction. A crash
+            # cannot leave a new rejection indistinguishable from an old,
+            # possibly published reconstruction.
+            closure = ()
+            if persisted.queued_events:
+                closure = (rejected_pre_start_event(
+                    invocation, reason=reason, message=self._rejection_message(reason),
+                    occurred_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                ),)
             rejected = await asyncio.to_thread(
                 self.execution_state.reject_pre_start,
                 command_id=invocation.invocation_id,
                 digest=digest,
                 reason=reason,
+                closure_events=closure,
             )
             # No turn began, but the command was announced as queued: close it.
             await self._publish_pre_start_closure(invocation, rejected)

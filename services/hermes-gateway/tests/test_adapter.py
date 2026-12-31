@@ -556,6 +556,52 @@ async def test_policy_disabled_registry_route_is_terminal_before_claim(
 
 
 @pytest.mark.asyncio
+async def test_prestart_journal_replays_same_frozen_pair_after_registry_change(tmp_path, valid_command, monkeypatch):
+    from bloodbank_hermes_gateway import contract
+    write_registry(tmp_path)
+    adapter = make_adapter(tmp_path, target_profiles={})
+    original_claim = adapter.execution_state.claim_pending
+    def claim_then_disable(**kwargs):
+        result = original_claim(**kwargs)
+        write_registry(tmp_path, enabled=False)
+        return result
+    adapter.execution_state.claim_pending = claim_then_disable
+    monkeypatch.setattr(contract, "_agent_attribution", lambda agent: {"project": "alpha", "project_kind": "project"})
+    first = FakeMessage(valid_command)
+    await adapter._handle_broker_message(first)
+    assert first.termed == 1
+    row = adapter.execution_state.get(valid_command["command_id"])
+    assert row.feedback_closure_events[0]["project"] == "alpha"
+    failed = adapter._js.events[-1]
+    monkeypatch.setattr(contract, "_agent_attribution", lambda agent: {"project": "beta", "project_kind": "project"})
+    reopened = make_adapter(tmp_path, target_profiles={})
+    replay = FakeMessage(valid_command)
+    await reopened._handle_broker_message(replay)
+    assert replay.termed == 1
+    assert reopened._js.events[-1] == failed == row.feedback_closure_events[0]
+
+
+@pytest.mark.asyncio
+async def test_preupgrade_rejected_row_without_saved_closure_is_not_reconstructed(tmp_path, valid_command, monkeypatch):
+    from bloodbank_hermes_gateway.contract import queued_event
+    adapter = make_adapter(tmp_path)
+    invocation = Invocation.from_envelope(valid_command, "bloodbank-pm")
+    digest = envelope_digest(valid_command)
+    adapter.execution_state.claim_pending(command_id=valid_command["command_id"], digest=digest,
+        profile=invocation.profile, queued_events=(queued_event(invocation),))
+    adapter.execution_state.reject_pre_start(command_id=valid_command["command_id"], digest=digest,
+        reason=ROUTE_REJECTION_REASON)
+    before = adapter.execution_state.get(valid_command["command_id"])
+    monkeypatch.setattr("bloodbank_hermes_gateway.contract._agent_attribution", lambda _: {"project": "changed", "project_kind": "project"})
+    reopened = make_adapter(tmp_path)
+    msg = FakeMessage(valid_command)
+    await reopened._handle_broker_message(msg)
+    assert msg.nacked == 1 and msg.termed == 0
+    assert all(e["type"] != "bloodbank.agent.invocation.failed" for e in reopened._js.events)
+    assert reopened.execution_state.get(valid_command["command_id"]) == before
+
+
+@pytest.mark.asyncio
 async def test_route_disabled_between_claim_and_dispatch_is_durably_rejected(
     tmp_path, valid_command
 ):

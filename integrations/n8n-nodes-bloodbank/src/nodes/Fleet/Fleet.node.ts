@@ -24,7 +24,7 @@ import {
   reportLaneFailure,
 } from '../../laneFailure';
 import { splitList } from '../../match';
-import { agentAttribution, pinnedAgentAttribution } from '../../agentAttribution';
+import { agentAttribution } from '../../agentAttribution';
 import { buildEnvelope, deterministicUuid, publish } from '../../nats';
 import { providerAliasOptions } from '../../options';
 import { hermesRegistryPath, loadHermesRegistry } from '../../registry';
@@ -647,11 +647,14 @@ export class Fleet implements INodeType {
               const skipEventId = causationId
                 ? deterministicUuid(`agent.invocation.skipped:${operation}:${causationId}`)
                 : undefined;
-              // Persist the resolved pair before publication; retries read the
-              // immutable winner even after a process restart or registry change.
-              const attribution = skipEventId
-                ? await pinnedAgentAttribution(skipEventId, target)
-                : await agentAttribution(target);
+              // Before attribution pins existed the same deterministic ID may
+              // already have been published. Even a pin can be from an interim
+              // upgrade; without retained admission evidence it proves neither
+              // that the ID was new nor what its previous envelope contained.
+              if (skipEventId) {
+                throw new Error('deterministic skip admission unproven: reconcile legacy publication before enabling');
+              }
+              const attribution = await agentAttribution(target);
               const result = await send({
                 type: INVOCATION_SKIPPED_TYPE,
                 kind: 'event',

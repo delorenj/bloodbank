@@ -767,9 +767,8 @@ def rejected_pre_start_event(
 ) -> dict[str, Any]:
     """bloodbank.agent.invocation.failed closing a ``queued`` fact whose turn
     never began (error_code ``rejected_pre_start``; ``rejection_reason`` names
-    why). No conversation.turn.* fact: no turn started. Deterministic from the
-    envelope and the journaled ``rejected_at``, so a replay is byte-stable and
-    the journal row (which forbids terminal events) needs no extra column."""
+    why). No conversation.turn.* fact: no turn started. The caller must persist
+    this complete envelope before publishing; the registry is mutable."""
 
     event = lifecycle_event(
         invocation,

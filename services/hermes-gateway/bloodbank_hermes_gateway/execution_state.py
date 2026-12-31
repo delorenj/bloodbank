@@ -79,8 +79,8 @@ class ExecutionRecord:
     # Last-delivery evidence is atomic with claim, so a dead pending owner can
     # be closed without assuming another broker delivery will arrive.
     feedback_exhausted_at: str | None = None
-    # Pre-start rejection rows cannot hold terminal_events under the v5 CHECK.
-    # Keep their immutable publishable closure in an additive private column.
+    # The additive private column holds any pinned pre-start closure, including
+    # feedback; its historical name is retained for journal compatibility.
     feedback_closure_events: tuple[dict[str, Any], ...] = ()
 
 
@@ -912,11 +912,19 @@ class ExecutionStateStore:
         command_id: str,
         digest: str,
         reason: str,
+        closure_events: tuple[dict[str, Any], ...] = (),
     ) -> ExecutionRecord:
-        """Persist an eventless rejection before any start publish was attempted."""
+        """Atomically pin a new refusal closure together with its rejection intent.
+
+        An absent closure on an existing rejected row is ambiguous: older code
+        may already have published a reconstructed fact with this same ID.
+        """
 
         normalized_reason = self._reason(reason)
-        now = _now()
+        if closure_events and (len(closure_events) != 1 or not closure_events[0].get("project")
+                               or not closure_events[0].get("project_kind")):
+            raise ValueError("new pre-start closure requires paired attribution")
+        now = closure_events[0]["time"] if closure_events else _now()
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             current = self._select(db, command_id)
@@ -942,9 +950,9 @@ class ExecutionStateStore:
             db.execute(
                 """UPDATE executions
                    SET state = 'rejected_pre_start', rejection_reason = ?,
-                       rejected_at = ?, updated_at = ?
+                       rejected_at = ?, updated_at = ?, feedback_closure_events = ?
                    WHERE command_id = ? AND state = 'pending'""",
-                (normalized_reason, now, now, command_id),
+                (normalized_reason, now, now, _events_json(closure_events) if closure_events else None, command_id),
             )
             record = self._select(db, command_id)
             db.commit()
