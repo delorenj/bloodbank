@@ -16,10 +16,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator
 
 from core.validate import (  # noqa: E402
     _build_registry,
+    _draft202012_format_checker,
     load_schema_for,
     ContractViolation,
     assert_contract,
@@ -213,7 +214,7 @@ class DeviceEnrollKindParityTests(unittest.TestCase):
     def setUpClass(cls):
         cls.schema = Draft202012Validator(
             load_schema_for("bloodbank.project.device.enroll"),
-            registry=_build_registry(), format_checker=FormatChecker(),
+            registry=_build_registry(), format_checker=_draft202012_format_checker(Draft202012Validator),
         )
 
     def check_gates(self, env, accepted):
@@ -235,6 +236,50 @@ class DeviceEnrollKindParityTests(unittest.TestCase):
                 with self.subTest(fixture=fixture, kind=value):
                     self.check_gates(env, value in ("phone", "tablet"))
                     self.assertEqual(project_device_enroll_idempotency_key(env["data"]), original["idempotency_key"])
+
+    def test_conflict_reply_envelope_and_payload_shape(self):
+        valid = load("reply.failed")
+        valid["data"]["error"].update(code="kind_conflict", stored_kind="phone", requested_kind="tablet")
+        self.check_gates(valid, True)
+        for field, value in (("device_id", "registry-id"), ("already_enrolled", False),
+                             ("host", ""), ("host", 42), ("host", "bad host"),
+                             ("event_ids", []), ("event_ids", ["not-a-uuid"])):
+            env = copy.deepcopy(valid)
+            env["data"][field] = value
+            with self.subTest(field=field, value=value):
+                self.check_gates(env, False)
+        env = copy.deepcopy(valid)
+        env["data"]["event_ids"] = [str(uuid.uuid4())]
+        self.check_gates(env, True)
+        for field in ("command_id", "idempotency_key", "device_name", "state", "error", "timestamp"):
+            env = copy.deepcopy(valid)
+            del env["data"][field]
+            with self.subTest(missing_data=field):
+                self.check_gates(env, False)
+        for value in (None, "yesterday", "2026-02-31T12:00:00Z", 123):
+            env = copy.deepcopy(valid)
+            env["data"]["timestamp"] = value
+            with self.subTest(timestamp=value):
+                self.check_gates(env, False)
+        for field in ("specversion", "id", "source", "type", "subject", "time", "datacontenttype",
+                      "dataschema", "correlationid", "causationid", "producer", "service", "kind",
+                      "domain", "schemaref", "actor", "ordering_key", "data"):
+            env = copy.deepcopy(valid)
+            del env[field]
+            with self.subTest(missing_envelope=field):
+                self.check_gates(env, False)
+        for field, value in (("specversion", "2.0"), ("source", ""), ("time", "yesterday"),
+                             ("datacontenttype", "text/plain"), ("dataschema", "wrong"),
+                             ("schemaref", "wrong"), ("correlationid", "wrong")):
+            env = copy.deepcopy(valid)
+            env[field] = value
+            with self.subTest(envelope=field):
+                self.check_gates(env, False)
+        for field, value in (("type", 1), ("agent_id", True), ("cli", [])):
+            env = copy.deepcopy(valid)
+            env["actor"][field] = value
+            with self.subTest(actor=field):
+                self.check_gates(env, False)
 
     def test_conflict_shapes_and_closed_error(self):
         original = load("reply.failed")

@@ -2202,6 +2202,50 @@ def project_device_enroll_reply_id(command_id: str, state: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{PROJECT_DEVICE_ENROLL_TYPE}|reply|{command_id}|{state}"))
 
 
+def _assert_project_device_kind_conflict_shape(envelope: dict, data: dict) -> None:
+    """Mirror the existing failed-reply shape for the new conflict, not legacy replies."""
+    constants = {
+        "specversion": "1.0",
+        "subject": "bloodbank.rpy.project.device.enroll",
+        "datacontenttype": "application/json",
+        "dataschema": "apicurio://holyfields/bloodbank.project.device.enroll/versions/1",
+        "schemaref": "bloodbank.project.device.enroll.v1",
+    }
+    for field, expected in constants.items():
+        if envelope.get(field) != expected:
+            raise ContractViolation(f"project device.enroll conflict envelope.{field} must be {expected!r}")
+    if not isinstance(envelope.get("source"), str) or not envelope["source"]:
+        raise ContractViolation("project device.enroll conflict source must be non-empty")
+    if not _is_rfc3339_datetime(envelope.get("time")):
+        raise ContractViolation("project device.enroll conflict envelope.time must be an RFC 3339 date-time")
+    if not _is_rfc3339_datetime(data.get("timestamp")):
+        raise ContractViolation("project device.enroll conflict data.timestamp must be an RFC 3339 date-time")
+    _create_uuid(envelope.get("correlationid"), "device.enroll conflict envelope.correlationid")
+    actor = envelope.get("actor")
+    if not isinstance(actor, dict) or any(
+        not isinstance(actor.get(field), str) or not actor[field] for field in ("type", "agent_id")
+    ):
+        raise ContractViolation("project device.enroll conflict actor must contain non-empty type and agent_id")
+    for field in ("cli", "provider", "model"):
+        if field in actor and actor[field] is not None and not isinstance(actor[field], str):
+            raise ContractViolation(f"project device.enroll conflict actor.{field} must be a string or null")
+    name = data.get("device_name")
+    if not isinstance(name, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) is None:
+        raise ContractViolation("project device.enroll conflict data.device_name is invalid")
+    if any(field in data for field in ("device_id", "already_enrolled")):
+        raise ContractViolation("project device.enroll conflict cannot carry confirmed-only fields")
+    if "host" in data:
+        host = data["host"]
+        if not isinstance(host, str) or re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", host) is None:
+            raise ContractViolation("project device.enroll conflict data.host is invalid")
+    if "event_ids" in data:
+        ids = data["event_ids"]
+        if not isinstance(ids, list) or not ids:
+            raise ContractViolation("project device.enroll conflict data.event_ids must be a non-empty array")
+        for event_id in ids:
+            _create_uuid(event_id, "device.enroll conflict data.event_ids item")
+
+
 def _assert_project_device_enroll(envelope: dict) -> None:
     """bloodbank.project.device.enroll, command and reply (MOBI-60).
 
@@ -2232,6 +2276,8 @@ def _assert_project_device_enroll(envelope: dict) -> None:
             "and no pairing code, pairing handle or secret reference ever travels in it"
         )
     error = data.get("error")
+    if kind == "reply" and data.get("state") == "failed" and not isinstance(error, dict):
+        raise ContractViolation("project device.enroll failed reply requires an error object")
     if isinstance(error, dict) and set(error) - PROJECT_DEVICE_ENROLL_ERROR_KEYS:
         raise ContractViolation(
             f"project device.enroll reply data.error carries unknown field(s) "
@@ -2248,6 +2294,7 @@ def _assert_project_device_enroll(envelope: dict) -> None:
                     or any(not isinstance(error.get(field), str) or error[field] not in PROJECT_DEVICE_KINDS
                            for field in conflict_fields)):
                 raise ContractViolation("project device.enroll kind_conflict requires a failed reply and complete error")
+            _assert_project_device_kind_conflict_shape(envelope, data)
         elif any(field in error for field in conflict_fields):
             raise ContractViolation("project device.enroll kind fields are only valid for kind_conflict")
     if kind == "command":

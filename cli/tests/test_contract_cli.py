@@ -272,6 +272,24 @@ class TestVerifyEnvelopeSchema(unittest.TestCase):
         r = run(BB, "verify-envelope", "--schema", stdin=json.dumps(reply))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
+    def test_enrollment_conflict_reply_shape_in_both_cli_modes(self):
+        reply_path = self.FIXTURE.with_name("project.device.enroll.reply.failed.json")
+        base = json.loads(reply_path.read_text())
+        base["data"]["error"].update(code="kind_conflict", stored_kind="phone", requested_kind="tablet")
+        cases = [("valid", base, 0)]
+        for field, value in (("device_id", "registry-id"), ("already_enrolled", False)):
+            reply = json.loads(json.dumps(base))
+            reply["data"][field] = value
+            cases.append((field, reply, 1))
+        reply = json.loads(json.dumps(base))
+        del reply["data"]["timestamp"]
+        cases.append(("missing timestamp", reply, 1))
+        for name, reply, expected in cases:
+            for extra in ((), ("--schema",)):
+                with self.subTest(case=name, schema=bool(extra)):
+                    result = run(BB, "verify-envelope", *extra, stdin=json.dumps(reply))
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
     def test_a_missing_registered_schema_is_cannot_check_not_fail(self):
         # The checker's own fault must never read as a refusal of a valid command (exit 1 would make a consumer refuse it for good).
         import os
