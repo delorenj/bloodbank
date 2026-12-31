@@ -17,6 +17,7 @@ AGENT_HOOKS = Path(__file__).resolve().parents[1] / "agent-hooks"
 if str(AGENT_HOOKS) not in sys.path:
     sys.path.insert(0, str(AGENT_HOOKS))
 
+from child_evidence import child_evidence
 from core.envelope import build_envelope
 
 INVOCATION_TYPE = "bloodbank.agent.hook.updated"
@@ -52,6 +53,12 @@ def envelope(hub_id: str, sequence: int, ce_type: str, data: dict,
     """One stable event identity and timestamp, retained verbatim on retries."""
     event_id = str(uuid.uuid5(uuid.UUID(hub_id), f"{ce_type}:{sequence}"))
     invocation = data.get("invocation")
+    if invocation:
+        # Defense in depth: diagnostic additions never forward arbitrary values.
+        invocation = {**invocation, "executions": [
+            {**execution, **child_evidence(execution)} for execution in invocation.get("executions", [])
+        ]}
+        data = {**data, "invocation": invocation}
     iid = invocation["invocation_id"] if invocation else hub_id
     result = build_envelope(
         ce_type=ce_type, source=f"urn:33god:service:hook-hub:{hub_id}",
