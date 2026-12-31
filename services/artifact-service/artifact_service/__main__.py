@@ -1,10 +1,13 @@
-"""``python3 -m artifact_service run | --status | --dead-letters`` (stdlib only until ``run``).
+"""``python3 -m artifact_service run | retire-hubs [--apply] | --status | --dead-letters`` (stdlib only until ``run``).
 
 ``run`` stores to MinIO (story 1.4) with credentials from ``ARTIFACT_SERVICE_S3_ACCESS_KEY`` /
 ``ARTIFACT_SERVICE_S3_SECRET_KEY`` (``op run`` resolves them from ``op://`` refs), refuses credential
 files and key material (story 1.5 policy) and rewrites the day and project hubs with the token in
 ``ARTIFACT_SERVICE_HUB_TOKEN``. The in-memory fake stays behind ``--fake-storage`` /
 ``ARTIFACT_SERVICE_FAKE_STORAGE=1``, on its own sqlite; without a hub token it runs with no hubs.
+
+``retire-hubs`` finishes a hub token rotation: every hub page still under another token is rewritten
+under the current one and the old page deleted (dry run without ``--apply``; prints counts, never a token).
 
 Exit codes of ``run``: 0 clean stop; 1 transient failure (restartable: NATS down, fetch gave up,
 consumer update failed); 2 storage not configured: S3 credentials or the hub token missing or
@@ -36,7 +39,9 @@ __all__ = ["main"]
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="artifact_service", description="artifact-service (I-16)")
-    parser.add_argument("command", nargs="?", choices=["run"], help="run the bus runtime")
+    parser.add_argument("command", nargs="?", choices=["run", "retire-hubs"],
+                        help="run the bus runtime, or finish a hub token rotation")
+    parser.add_argument("--apply", action="store_true", help="retire-hubs: write and delete (default: dry run)")
     parser.add_argument("--status", action="store_true", help="print ledger counts as JSON")
     parser.add_argument("--dead-letters", action="store_true", help="print dead-letter rows as JSON")
     parser.add_argument("--fake-storage", action="store_true", help="use in-memory fake storage (own sqlite)")
@@ -185,16 +190,31 @@ def _run(settings: Settings) -> int:
         ledger.close()
 
 
+def _retire_hubs(settings: Settings, apply: bool) -> int:
+    from .adapters import s3_store
+
+    try:
+        store = s3_store.S3Store(s3_store.make_client(os.environ, endpoint=settings.s3_endpoint))
+        hubs = hubs_mod.StoreHubs(store, os.environ.get(hubs_mod.HUB_TOKEN_ENV, ""), settings.public_base)
+    except (s3_store.StorageConfigError, hubs_mod.HubConfigError) as exc:
+        print(f"artifact-service: storage not configured: {exc}", file=sys.stderr)
+        return 2
+    _print(hubs.retire_stale(apply))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.command == "run" and (args.status or args.dead_letters):
-        parser.error("'run' cannot be combined with --status or --dead-letters")
+    if args.command and (args.status or args.dead_letters):
+        parser.error(f"'{args.command}' cannot be combined with --status or --dead-letters")
     settings = Settings.from_env(fake_storage=args.fake_storage, state=args.state)
     if args.status or args.dead_letters:
         return _report(settings, args)
     if args.command == "run":
         return _run(settings)
+    if args.command == "retire-hubs":
+        return _retire_hubs(settings, args.apply)
     parser.print_usage(sys.stderr)
     return 2
 

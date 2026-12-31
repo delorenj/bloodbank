@@ -28,5 +28,5 @@ def test_no_evidence_file_carries_a_hub_token():
 
 
 def test_the_pattern_catches_a_real_token_and_spares_the_placeholder():
-    assert HUB_FILE.search("https://s3.delo.sh/projects/bb/index-774cd3e2dfa5c177.html")
+    assert HUB_FILE.search("https://s3.delo.sh/projects/bb/index-0123456789abcdef.html")
     assert not HUB_FILE.search("https://s3.delo.sh/projects/bb/index-<hub-token>.html")

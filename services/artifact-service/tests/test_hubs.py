@@ -301,3 +301,23 @@ def test_a_duplicate_does_not_rewrite_the_hubs(r):
 def test_hubs_module_is_stdlib_only():
     text = Path(hubs.__file__).read_text()
     assert "boto3" not in text and "nats" not in text
+
+
+# ---------------------------------------------------------------- token rotation
+
+
+def test_retire_stale_moves_every_hub_to_the_current_token_and_removes_the_old_pages():
+    store, old = MemoryStore(), f"index-{'f' * 16}.html"
+    for key in ("p/2026-12-04/a/index.html", f"p/2026-12-04/{old}", f"p/{old}", f"p/2026-12-04/a/{old}",
+                "q/2026-12-05/b/index.html", f"q/{HUB}"):
+        store.put("minio-projects", key, b"x", "text/html")
+    port = StoreHubs(store, TOKEN, PUBLIC, EST)
+    before = store.list_keys("minio-projects", "")
+    assert port.retire_stale() == {"applied": False, "stale": 2, "rewritten": 0, "projects": 1}
+    assert store.list_keys("minio-projects", "") == before
+    assert port.retire_stale(apply=True)["rewritten"] == 2
+    keys = store.list_keys("minio-projects", "")
+    assert {f"p/{HUB}", f"p/2026-12-04/{HUB}"} <= set(keys)
+    assert not {f"p/{old}", f"p/2026-12-04/{old}"} & set(keys)
+    assert f"p/2026-12-04/a/{old}" in keys  # a file inside an artifact is not a hub
+    assert port.retire_stale(apply=True)["stale"] == 0

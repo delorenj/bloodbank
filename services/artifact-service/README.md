@@ -59,6 +59,8 @@ The hub token is `ARTIFACT_SERVICE_HUB_TOKEN` (`op://DeLoSecrets/osv2ikrkqowlquv
 "Artifacts hub token", the one the legacy `publish.py` used; 12-64 lowercase hex). With real storage
 a missing or malformed token exits 2 before NATS or the ledger is touched; `--fake-storage` without
 it runs with no hubs. It never enters `Settings`, logs or errors.
+To rotate it: write a new value to the vault item, restart the unit, then run `python3 -m artifact_service
+retire-hubs` (dry run), then `--apply`, under the unit's `op run --env-file`. Old hub links then answer 404.
 The credentials are `ARTIFACT_SERVICE_S3_ACCESS_KEY` and `ARTIFACT_SERVICE_S3_SECRET_KEY`, resolved by
 `op run` from `op://DeLoSecrets/<item-uuid>/{username,credential}` (item "MinIO projects writer
 (artifact-service)"; MinIO user `artifact-service`, policy `artifact-service-projects-rw`: write on

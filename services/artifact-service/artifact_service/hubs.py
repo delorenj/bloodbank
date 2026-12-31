@@ -38,6 +38,8 @@ __all__ = [
 HUB_TOKEN_ENV = "ARTIFACT_SERVICE_HUB_TOKEN"
 HUB_TOKEN_RE = re.compile(r"[0-9a-f]{12,64}")
 HUB_BUCKET = "projects"
+HUB_HOST = "minio-projects"
+_HUB_KEY = re.compile(r"([^/]+)/(?:(\d{4}-\d{2}-\d{2})/)?(index-[0-9a-f]{12,64}\.html)")
 HTML_TYPE = content_type_for("text/html")
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -164,3 +166,26 @@ class StoreHubs:
             host, project_key, render_project(project, self._hub, self._rows(host, f"{project}/")), HTML_TYPE
         )
         return {"date_index_url": self._url(day_key), "project_index_url": self._url(project_key)}
+
+    def retire_stale(self, apply: bool = False) -> dict:
+        """After a token rotation: write every hub that exists under another token under the current one,
+        then delete the old pages, so the old links stop working. Dry run unless ``apply``. Safe to
+        repeat; a page is deleted only once its replacement is written."""
+        by_project: dict[str, list[tuple[str, datetime]]] = {}
+        stale: list[tuple[str, str | None, str]] = []
+        for key, moment in self._store.list_objects(HUB_HOST, ""):
+            by_project.setdefault(key.split("/", 1)[0], []).append((key, moment))
+            m = _HUB_KEY.fullmatch(key)
+            if m and m.group(3) != self._hub:
+                stale.append((m.group(1), m.group(2), key))
+        targets = sorted({(project, day or "") for project, day, _ in stale})
+        for project, day in targets if apply else ():
+            prefix = f"{project}/{day}/" if day else f"{project}/"
+            rows = [{"key": key[len(prefix):], "lastModified": mc_time(moment, self._tz)}
+                    for key, moment in by_project[project] if key.startswith(prefix)]
+            page = render_day(project, day, self._hub, rows) if day else render_project(project, self._hub, rows)
+            self._store.put(HUB_HOST, prefix + self._hub, page, HTML_TYPE)
+        for _, _, key in stale if apply else ():
+            self._store.delete(HUB_HOST, key)
+        return {"applied": apply, "stale": len(stale), "rewritten": len(targets) if apply else 0,
+                "projects": len({p for p, _ in targets})}

@@ -241,7 +241,7 @@ class PublishedLeg(PublishedHelpers):
         self.assertEqual(leg["misses"][0]["class"], "present_after_delete")
 
     def test_pre_cutover_locations_hubs_and_the_ship_board_prefix_are_ignored_and_counted(self):
-        hub, day_hub = "index-774cd3e2dfa5c177.html", "index-774cd3e2dfa5c177.html"
+        hub, day_hub = "index-0123456789abcdef.html", "index-0123456789abcdef.html"
         ship = "33god/a88a63b1-830a-5600-9475-23877bff0e0c/g33-ship-board/board.json"
         src = FakeSources(
             self.tmp,
