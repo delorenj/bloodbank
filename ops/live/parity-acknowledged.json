@@ -2,6 +2,11 @@
   "command_ledger": {
     "f300247b-f1ea-47ea-a0ef-e668b51c3b9b": "2.1 staging proof ghost-ref negative: a retryable failed/staged_blob_missing row whose random blob was never kept, so no resend can ever succeed. The proof now restages and resends its ghost, so this is the only such row; 2026-12-04, epic 2 gate."
   },
+  "command_rejected": {
+    "bfa8c2a3-ef22-4889-b248-848401ca8052": "share refused by policy (internal_link), so nothing was published. The record predates the client's `answered` field, so it cannot say whether its caller was told; navi-setup was shared successfully 6 s later; 2026-12-31.",
+    "f70cbbc7-f562-4de5-954a-49c1e9ece88e": "share refused by policy (internal_link), so nothing was published. The record predates the client's `answered` field, so it cannot say whether its caller was told; the agreement was shared successfully 20 min later; 2026-12-31.",
+    "5e5390fb-397a-42e5-b3ad-088e4dfac526": "share refused by policy (internal_link), so nothing was published. The record predates the client's `answered` field, so it cannot say whether its caller was told; genesis-53-fictional-agreement has related later publishes but no same-name share was found; 2026-12-31."
+  },
   "vault_facts": {
     "0661481e-4172-558d-8445-435e9ab88754": "the object is gone from MinIO projects (anonymous GET answers HTTP 404), so there are no bytes to fetch or sha-check; fetch-mismatch hold kept for the record; 2026-12-05, story 4.3",
     "089f85dd-79b1-5544-a05c-38881bc7636f": "legacy share id (pre-DW-1 formula) fails assert_contract, so the sink dead-letters it as malformed and it can never project; deadletter hold kept for the record; 2026-12-05, story 4.3",

@@ -254,6 +254,41 @@ class DefaultLandingTests(PublishedBase):
         self.assertEqual(out["target"], "Waiting/Room/page")
         self.assertTrue((self.vault / "Waiting/Room/page/2026-12-04/probe-page.md").exists())
 
+    def test_a_hold_that_was_only_an_outage_is_asked_again_with_backoff(self):
+        proj, fact = self.unmapped("newproj")
+        registry = {"newproj": {"slug": "newproj", "name": "newproj"}}
+        down = pm.resolver.Decision("newproj", "unmapped", "hold", None, None, "none", "no usable answer",
+                                    [], "fp", {"error": "TimeoutError: timed out"})
+        rt = pm.Runtime(proj, resolve_mode="auto")
+
+        async def go(times):
+            delays = []
+            loop = asyncio.get_running_loop()
+            with unittest.mock.patch.object(pm.resolver, "fetch_registry", return_value=registry), \
+                    unittest.mock.patch.object(proj, "decide", return_value=down), \
+                    unittest.mock.patch.object(loop, "call_later",
+                                               side_effect=lambda d, f, *a, **k: delays.append(d)), \
+                    unittest.mock.patch.dict(os.environ, {"ARTIFACT_VAULT_RESOLVE_RETRIES": "3"}):
+                for _ in range(times):
+                    await rt._resolve("newproj")
+            return delays
+        self.assertEqual([d for d in asyncio.run(go(5)) if d >= 900], [900, 1800, 3600])
+        self.assertEqual(len(proj.state.holds()), 1)
+
+    def test_a_real_hold_is_not_retried(self):
+        proj, fact = self.unmapped("newproj")
+        held = pm.resolver.Decision("newproj", "unmapped", "hold", None, 0.9, "jev", "Jev chose to hold",
+                                    [], "fp", {"choice": "hold"}, waiting_on=["other"])
+        rt = pm.Runtime(proj, resolve_mode="auto")
+
+        async def go():
+            with unittest.mock.patch.object(pm.resolver, "fetch_registry", return_value={}), \
+                    unittest.mock.patch.object(proj, "decide", return_value=held), \
+                    unittest.mock.patch.object(rt, "_schedule_transient_retry") as retry:
+                await rt._resolve("newproj")
+                return retry
+        asyncio.run(go()).assert_not_called()
+
     def test_no_landing_while_the_registry_is_down(self):
         proj, fact = self.unmapped("tmp")
         decision = proj.decide("tmp", "unmapped", registry=None, use_jev=False)

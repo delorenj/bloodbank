@@ -422,7 +422,7 @@ class Sources:
         """The client command spool, read only: {"pending": [...], "rejected": [...], "unreadable": n}.
 
         Layout is bus.py's: `<id>.json` entries ({command{id}, spooled_at, sends, last_state, ...}) and
-        `.rejected/<id>.json` slim records ({command_id, rejected_at, error{code}, ...}). A missing
+        `.rejected/<id>.json` slim records ({command_id, rejected_at, answered, error{code}, ...}). A missing
         directory is an empty spool (the client never ran), an unparseable file is only counted."""
         out = {"pending": [], "rejected": [], "unreadable": 0}
 
@@ -468,7 +468,8 @@ class Sources:
             try:
                 err = rec.get("error") if isinstance(rec.get("error"), dict) else {}
                 out["rejected"].append({"command_id": str(rec["command_id"])[:64], "rejected_at": rec["rejected_at"],
-                                        "code": str(err.get("code") or "unknown")[:60]})
+                                        "code": str(err.get("code") or "unknown")[:60],
+                                        "answered": rec.get("answered") is True})
             except (KeyError, TypeError, AttributeError):
                 out["unreadable"] += 1
         return out
@@ -1248,8 +1249,8 @@ def load_acknowledged(path: Path, section: str = "command_ledger") -> dict:
     """{id: reason} for one section of the acknowledgment file: `command_ledger` (command ids, the command
     leg) or `vault_facts` (fact ids that can never project, the vault leg). A missing file is empty; a
     malformed one is an error, never silently ignored (that would hide every acknowledgment and every
-    real miss behind it). `command_ledger` must be present once the file exists; `vault_facts` and `vault_created_facts` (the
-    created input's own list) are optional."""
+    real miss behind it). `command_ledger` must be present once the file exists; `vault_facts`, `vault_created_facts` (the
+    created input's own list) and `command_rejected` (refused command ids) are optional."""
     try:
         doc = json.loads(Path(path).read_text())
     except FileNotFoundError:
@@ -1257,7 +1258,7 @@ def load_acknowledged(path: Path, section: str = "command_ledger") -> dict:
     except (OSError, ValueError) as exc:
         raise SourceError(f"acknowledgment file {path} unreadable: {exc}") from exc
     rows = doc.get(section) if isinstance(doc, dict) else None
-    if rows is None and section in ("vault_facts", "vault_created_facts") and isinstance(doc, dict):
+    if rows is None and section in ("vault_facts", "vault_created_facts", "command_rejected") and isinstance(doc, dict):
         return {}
     if not isinstance(rows, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip()
                                              for k, v in rows.items()):
@@ -1277,6 +1278,7 @@ def leg_command(src: Sources, now: dt.datetime, a) -> dict:
             dead_letters = conn.execute("select count(*) from dead_letter").fetchone()[0]
         spool = src.command_spool(a.command_spool)
         acknowledged = load_acknowledged(a.acknowledged)
+        acked_refusals = load_acknowledged(a.acknowledged, "command_rejected")
         in_scope = [r for r in ledger if not r["final"] or (u := parse_ts(r["updated_at"])) is None or u >= cutoff]
         event_id_of = {r["command_id"]: r["event_id"] for r in outbox}
         published = [r for r in in_scope if r["state"] == "published"]
@@ -1324,7 +1326,13 @@ def leg_command(src: Sources, now: dt.datetime, a) -> dict:
     for r in outbox:
         if r["published_at"] is None:
             judge(f"command-outbox:{r['event_id']}", parse_ts(r["created_at"]), command_id=r["command_id"])
+    # A refusal the sending run reported itself (exit 1, no URL) is the policy working: no artifact was
+    # promised, so none is missing. Only one that arrived after `pending` left a dead URL behind. A record
+    # written before the client kept `answered` counts as a miss.
+    refused_live = Counter(rec["code"] for rec in spool["rejected"] if rec["answered"])
     for rec in spool["rejected"]:
+        if rec["answered"] or rec["command_id"] in acked_refusals:
+            continue
         judge(f"command-rejected:{rec['command_id']}", epoch_ts(rec["rejected_at"]), error_code=rec["code"])
     for ent in spool["pending"]:
         judge(f"command-pending:{ent['command_id']}", epoch_ts(ent["spooled_at"]), sends=ent["sends"],
@@ -1339,6 +1347,9 @@ def leg_command(src: Sources, now: dt.datetime, a) -> dict:
                      "non_uuid_fact_ids": non_uuid,
                      "outbox_unpublished": sum(1 for r in outbox if r["published_at"] is None),
                      "spool_pending": len(spool["pending"]), "spool_rejected": len(spool["rejected"]),
+                     "spool_rejected_answered": dict(refused_live),
+                     "acknowledged_rejected": {rec["command_id"]: acked_refusals[rec["command_id"]]
+                                               for rec in spool["rejected"] if rec["command_id"] in acked_refusals},
                      "unreadable_spool_files": spool["unreadable"]}
     return finish_leg(leg, misses, a.max_list)
 

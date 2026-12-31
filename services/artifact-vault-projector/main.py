@@ -2022,9 +2022,7 @@ class Projector:
         registry or the model is unreachable (transient), or for any hold kind but unmapped."""
         if decision.hold_kind != "unmapped" or decision.action not in ("hold", "skip"):
             return None
-        if registry is None or decision.waiting_on:
-            return None
-        if isinstance(decision.jev, dict) and decision.jev.get("error"):
+        if decision.waiting_on or resolver.is_transient(decision, registry):
             return None
         target = f"{self.default_landing}/{resolver.safe_dir_name(decision.slug)}"
         return resolver.Decision(
@@ -2288,6 +2286,7 @@ class Runtime:
         self._resolve_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
         self._last_hold_at: dict[str, float] = {}
+        self._transient_retries: dict[str, int] = {}  # slug -> retries spent on a model/registry outage
 
     def schedule_resolution(self, slug: str) -> None:
         """Event-driven: a resolvable hold asks the resolver once per slug at a time."""
@@ -2342,6 +2341,23 @@ class Runtime:
 
         asyncio.get_running_loop().call_later(delay, again)
 
+    def _schedule_transient_retry(self, slug: str) -> None:
+        """Ask again after a hold that was only an outage (model or registry unreachable). Without this
+        a project's one artifact stays held until its next artifact or a restart. Bounded: the cooldown
+        doubles per retry, `ARTIFACT_VAULT_RESOLVE_RETRIES` (default 6) in all."""
+        spent = self._transient_retries.get(slug, 0)
+        if spent >= int(_env("ARTIFACT_VAULT_RESOLVE_RETRIES", "6")):
+            log.warning("resolution %r: still unreachable after %d retries; held until its next artifact", slug, spent)
+            return
+        self._transient_retries[slug] = spent + 1
+        delay = float(_env("ARTIFACT_VAULT_RESOLVE_COOLDOWN_S", "900")) * 2 ** spent
+
+        def again() -> None:
+            self._last_hold_at.pop(slug, None)
+            self.schedule_resolution(slug)
+
+        asyncio.get_running_loop().call_later(delay, again)
+
     async def _resolve(self, slug: str) -> None:
         applied = False
         try:
@@ -2376,6 +2392,10 @@ class Runtime:
                 log.info("resolution %r: %s %s (%s, %s) — %s%s", slug, decision.action, decision.target,
                          decision.decider, decision.confidence, decision.reason,
                          "" if applied or outcome is None else f" [not applied: {outcome.get('detail')}]")
+                if decision.action == "hold" and resolver.is_transient(decision, registry):
+                    self._schedule_transient_retry(slug)
+                else:
+                    self._transient_retries.pop(slug, None)
                 if applied:
                     meta = {"resolved_by": "resolver", "target": decision.target,
                             "decider": decision.decider, "confidence": decision.confidence}

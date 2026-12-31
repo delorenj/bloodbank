@@ -676,6 +676,11 @@ def decide(
     return hold("no Jev key and no unambiguous deterministic match", "none")
 
 
+def is_transient(decision: Decision, registry: dict[str, dict[str, Any]] | None) -> bool:
+    """Nothing was decided: the registry or the model could not be reached. Worth asking again."""
+    return registry is None or (isinstance(decision.jev, dict) and bool(decision.jev.get("error")))
+
+
 def _exact_name(candidates: list[Candidate]) -> Candidate | None:
     """The one folder whose name IS the slug (or its registered name), clear of every rival."""
     if not candidates:

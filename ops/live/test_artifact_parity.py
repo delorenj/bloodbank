@@ -1479,6 +1479,26 @@ class CommandLeg(unittest.TestCase):
         for leaked in ("secret words", "https://x/secret", "tok\""):
             self.assertNotIn(leaked, dumped)
 
+    def test_a_refusal_the_caller_was_told_about_is_listed_but_is_no_miss(self):
+        now = int(NOW.timestamp())
+        rec = {"version": 1, "rejected_at": now - 3600, "error": {"code": "internal_link", "retryable": False}}
+        for n, extra in ((8, {"answered": True}), (9, {"answered": False}), (10, {}), (11, {"answered": "yes"})):
+            self.put_spool(f"{uid(n)}.json", {**rec, "command_id": uid(n), **extra}, rejected=True)
+        leg, _ = self.leg(ledger=[self.row(1)], outbox=[(uid(5001), uid(1), "{}", zts(600), zts(599))], facts=[uid(5001)])
+        self.assertEqual({m["id"] for m in leg["misses"]}, {f"command-rejected:{uid(n)}" for n in (9, 10, 11)})
+        self.assertEqual(leg["detail"]["spool_rejected_answered"], {"internal_link": 1})
+        self.assertEqual(leg["detail"]["spool_rejected"], 4)
+
+    def test_an_acknowledged_refusal_is_reported_not_a_miss(self):
+        now = int(NOW.timestamp())
+        for n in (8, 9):
+            self.put_spool(f"{uid(n)}.json", {"version": 1, "command_id": uid(n), "rejected_at": now - 3600,
+                                              "error": {"code": "internal_link"}}, rejected=True)
+        path = self.ack({"command_ledger": {}, "command_rejected": {uid(8): "shared again after the fix"}})
+        leg = ap.leg_command(CommandSources(self.tmp), NOW, self.a(acknowledged=path))
+        self.assertEqual([m["id"] for m in leg["misses"]], [f"command-rejected:{uid(9)}"])
+        self.assertEqual(leg["detail"]["acknowledged_rejected"], {uid(8): "shared again after the fix"})
+
     def test_corrupt_spool_file_is_counted_not_a_crash(self):
         self.put_spool("x.json", "{not json")
         self.put_spool("y.json", json.dumps({"command": "oops"}))
