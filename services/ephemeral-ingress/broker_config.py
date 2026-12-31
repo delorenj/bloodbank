@@ -72,8 +72,8 @@ def render(configs, *, hub, listen, tls) -> str:
         users |= mine
         inboxes += [settings.inbox, *(each["inbox"] for each in settings.callers)]
         private += [f"{each['inbox']}.>" for each in settings.callers]
-    if any(a is not b and (a + ".").startswith(b + ".") for a in inboxes for b in inboxes):
-        raise service.ServiceError("one private inbox contains another")
+    if any((a + ".").startswith(b + ".") for i, a in enumerate(inboxes) for j, b in enumerate(inboxes) if i != j):
+        raise service.ServiceError("one private inbox equals or contains another")
     # JSON strings and arrays are valid here. $NAME, outside quotes, is nats-server's environment variable.
     text = json.dumps
     lines = [

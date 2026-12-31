@@ -38,6 +38,7 @@ import supervisor
 import wire
 
 STREAM = "BLOODBANK_COMMANDS"
+WATCH_SECONDS = 2
 STREAMS_FILE = contract.ROOT / "compose/nats/streams.json"
 _LITERAL = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\Z", re.ASCII)
 log = logging.getLogger("bloodbank.ephemeral")
@@ -188,6 +189,16 @@ class Service:
             return False
         return True
 
+    async def _watch(self):
+        """Return once JetStream cannot be reached or a stream would store the private subjects. This connection can
+        outlive both: behind a leaf it stays up while the main broker is gone."""
+        try:
+            while await self._topology():
+                await asyncio.sleep(WATCH_SECONDS)
+            log.warning("a stream now stores the private subjects")
+        except (OSError, nats.errors.Error, asyncio.TimeoutError):
+            log.warning("JetStream is unreachable")
+
     async def _execute(self, callback):
         wait = self.settings.operation_seconds + 30
         subscription = await self.js.subscribe(self.subject, durable=self.settings.consumer, stream=STREAM, cb=callback, manual_ack=True,
@@ -225,12 +236,16 @@ class Service:
             except (OSError, nats.errors.Error, asyncio.TimeoutError):
                 raise ServiceError("the broker is unavailable or refused this login") from None
             app = runtime.Runtime(self.core, self.broker, self._execute, self._publish, [lambda: encrypted, lambda: separate])
-            serving = asyncio.create_task(app.serve(lambda: self.broker.is_connected))
-            await app.decided.wait()
-            if app.stopping is None:
-                self._announce()
-                announced()
-            return await serving
+            watch = asyncio.create_task(self._watch())
+            try:
+                serving = asyncio.create_task(app.serve(lambda: self.broker.is_connected and not watch.done()))
+                await app.decided.wait()
+                if app.stopping is None:
+                    self._announce()
+                    announced()
+                return await serving
+            finally:
+                watch.cancel()
         finally:
             for each in self.settings.callers:
                 (self.routes / (each["caller"] + ".json")).unlink(missing_ok=True)

@@ -92,7 +92,8 @@ owner, it can be read by another process of the same user, so that user must be 
 
 It starts only on an encrypted connection to a broker whose live streams store none of
 the private subjects. Then it writes `<state>/routes/<caller>.json`, the route file that
-caller gives `bb-emit`, and removes it when it stops. It does not reconnect: a lost
+caller gives `bb-emit`, and removes it when it stops. It also stops, within seconds, when
+JetStream is out of reach or a stream starts to store those subjects. It does not reconnect: a lost
 broker ends the process (exit 1), and systemd starts a new owner. Exit 75 means it
 refused to start.
 

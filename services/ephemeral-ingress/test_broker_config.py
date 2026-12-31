@@ -65,6 +65,7 @@ class Rendering(unittest.TestCase):
             {"broker": {**other["broker"], "user": "service"}},
             {"broker": {**other["broker"], "user": "SERVICE"}},
             {"broker": {**other["broker"], "inbox": "_INBOX.caller"}},
+            {"broker": {**other["broker"], "inbox": values()["callers"][0]["inbox"]}},  # the very same string object
             {"broker": {**other["broker"], "inbox": "_INBOX.caller.deeper"}},
         ):
             with self.subTest(change), self.assertRaises(service.ServiceError):
@@ -160,6 +161,15 @@ class Beside(test_service.Live):
         await client.flush()
         await self.admin.flush()
         self.assertEqual((await self.js.stream_info("WIDE")).state.messages, 0)
+
+    async def test_it_stops_when_the_open_broker_goes_away(self):
+        async with self.running() as (made, task):
+            route = made.routes / "caller.json"
+            self.assertTrue(route.exists())
+            self.main.terminate()
+            self.assertIs(await asyncio.wait_for(asyncio.shield(task), 15), False)
+            self.assertFalse(route.exists())
+            self.assertIsNone(self.server.poll())  # its own broker never went away
 
     async def test_a_login_can_do_only_its_own_part(self):
         for user, password in (("caller", "wrong"), ("nobody", "fixture-password"), (None, None)):
