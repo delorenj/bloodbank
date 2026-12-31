@@ -297,7 +297,8 @@ class Live(unittest.IsolatedAsyncioTestCase):
             writer.close()
         fake = await asyncio.start_server(eavesdrop, "127.0.0.1", 0)
         self.url = f"tls://127.0.0.1:{fake.sockets[0].getsockname()[1]}"
-        await self.refused(service.ServiceError, "not encrypted")
+        # nats-py 2.17 refuses such a server itself; 2.15 would have logged in.
+        await self.refused(service.ServiceError, "broker")
         fake.close()
         await asyncio.sleep(0.1)
         self.assertEqual(seen, [b""])
