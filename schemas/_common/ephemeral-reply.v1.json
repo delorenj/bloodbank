@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/_common/ephemeral-reply.v1.json",
+  "title": "Reply to any bb-ephemeral-1 command",
+  "description": "What a consumer answers to a command that carried a one-time secret handle. It says only which of the four fixed outcomes the command had: never the scope, the handle, tool output or error text. A command's own reply schema (<entity>.<action>.reply.json beside the command) references this and fixes type, subject and producer. success: the effect was confirmed. secret_unavailable: nothing was attempted; a fresh secret in a new command may be sent. execution_uncertain: the effect may have happened; look at the real state before trying again. command_conflict: this command_id or idempotency_key already belongs to a different command. The id is uuid5(NAMESPACE_URL, '<type>|reply|<command_id>|<outcome>'), so a replayed reply is the same reply.",
+  "allOf": [{"$ref": "cloudevent_base.v1.json"}],
+  "type": "object",
+  "properties": {
+    "kind": {"const": "reply"},
+    "datacontenttype": {"const": "application/json"},
+    "causationid": {"$ref": "types.v1.json#/$defs/uuid"},
+    "data": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "command_id": {"$ref": "types.v1.json#/$defs/uuid"},
+        "outcome": {"enum": ["success", "secret_unavailable", "execution_uncertain", "command_conflict"]},
+        "retryable": {"type": "boolean", "description": "True only for secret_unavailable: a new command with a fresh secret may be sent. Never a licence to resend this one."}
+      },
+      "required": ["command_id", "outcome", "retryable"],
+      "if": {"properties": {"outcome": {"const": "secret_unavailable"}}},
+      "then": {"properties": {"retryable": {"const": true}}},
+      "else": {"properties": {"retryable": {"const": false}}}
+    }
+  },
+  "required": ["subject", "causationid", "actor", "schemaref", "dataschema", "datacontenttype"]
+}

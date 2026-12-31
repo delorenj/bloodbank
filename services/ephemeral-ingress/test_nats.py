@@ -89,7 +89,7 @@ class RealNats(unittest.IsolatedAsyncioTestCase):
         async def executor(callback):
             return await self.js.subscribe(testkit.SUBJECT, durable="synthetic", stream="SYNTHETIC", cb=callback, manual_ack=True, config=ConsumerConfig(ack_wait=1))
 
-        async def publish(command_id, outcome):
+        async def publish(command_id, _correlation_id, outcome):
             self.outcomes.put_nowait((command_id, outcome))
         app = runtime.Runtime(c, self.nc, executor, publish, [lambda: True])
         await app.start()

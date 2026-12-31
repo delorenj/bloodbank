@@ -468,7 +468,7 @@ Segment 4 of `type` MUST be one of:
 | `implementation`   | `game`                   | Candidate: `started` once per canonical new-game implementation, not per retry, reservation or revision. |
 | `pack`             | `game`                   | Candidate: `released`, one exact immutable pack/version/hash actually playable on verified channels, not upload/registration/deploy. |
 | `app_launch`     | `project`                | Candidate: `recorded`, first actual native app startup per persisted installation + native bundle/version/final iOS build (§11.5). |
-| `device`         | `project`                | One Android phone in mobile-deploy-hub's device Registry (test target): the `enroll` command, and the facts `enrolled` (the Registry accepted the add), `verified` (its identity was read back over adb and compared) and `collision` (its serial, udid or model clashed with a device already enrolled). `data.device_name` is the bucket key. |
+| `device`         | `project`                | One Android phone in mobile-deploy-hub's device Registry (test target): the `enroll` command, the `pair` command that first authorizes a phone over Wireless debugging, and the facts `enrolled` (the Registry accepted the add), `verified` (its identity was read back over adb and compared) and `collision` (its serial, udid or model clashed with a device already enrolled). `data.device_name` is the bucket key. |
 | `concept_pool`     | `game`                   | Candidate: `breached` projects an existing complete low-water episode; never a competing threshold evaluator. |
 | `item`             | `game`                   | Candidate: `created` once per new ready Thing landed in content main; registry status remains explicit and separate. |
 
@@ -571,7 +571,8 @@ file publishes one, chunk 1 of 1, when that file is up), `mirrored`
 `enroll`,
 `steward` (`cron.candybar.steward`: run one steward task for a candybar),
 `publish` (`audio.harvest.publish`: publish a reviewed transcript harvest as tickets; event pair `published`),
-`delete` (`project.artifact.delete`: remove one artifact location through artifact-service; event pair `deleted`).
+`delete` (`project.artifact.delete`: remove one artifact location through artifact-service; event pair `deleted`),
+`pair` (`project.device.pair`: authorize one phone for the hub's adb with a one-time code; no event pair, the reply is the outcome).
 
 Pairing across kinds is by semantic intent, not lexical: command `start`
 yields event `started`; command `kill` yields event `exited`; command
@@ -739,6 +740,7 @@ watch:<watch_id>                 # watch: every detection and routing outcome of
 evaluation:<evaluation_id>       # evaluation: every revision of one classifier cycle and every operator assessment of it
 project:<project_slug>           # project: one bucket per pjangler project; activity audiences and deployments share it
 device:<device_name>             # project.device.*: every enrollment fact of one device in mobile-deploy-hub's Registry (a device belongs to the hub, not to one project)
+<resource.kind>:<resource.id>    # a command that carries a one-time secret handle (docs/contracts/ephemeral-secret-ingress.md): what its scope names, e.g. android_adb_pairing_service:adb-<serial>-<suffix>
 call:<call_id>                   # telephony: every event of one phone call, recording and transcript included
 line:<line>                      # messaging carrier texts (sms/mms/rcs/imessage) on one line ("cell", "imessage" or a Telnyx E.164)
 messaging:<platform>:<thread_id> # messaging: one platform-native thread; a threadless notified alert uses its notification_id
@@ -921,6 +923,27 @@ before it records anything, so an invalid first command never claims its correla
 corrected command under the same correlation is acted on. Both kinds bucket
 on `device:<device_name>`. The hub acts on a command at most 900 s after its `time`
 and answers `failed`/`expired` past it (docs/command-staleness.md).
+
+`bloodbank.project.device.pair` (MOBI-82) comes before `enroll` for a phone that adb does
+not know yet: it pairs the phone over Wireless debugging and does nothing else. It is the
+first command on the `bb-ephemeral-1` profile
+([contract](contracts/ephemeral-secret-ingress.md)), so the six-digit code is never in a
+command, a reply or a file. `bb-emit --secret-tty` or `--secret-stdin` hands the code to the
+live hub and puts only a one-time handle in `data.secret_ref`. `data.scope` says what to
+pair: operation `wireless_pair`, the `android_adb_pairing_service` whose id is the mDNS
+instance name the phone advertises while its pairing dialog is open (`adb-<serial>-<suffix>`), and the `address` and
+`port` that `adb mdns services` lists for it. The hub compares them as text with what it sees
+itself. Both payloads are closed, in the schema and in the stdlib publish path.
+
+The reply has its own schema beside the command's,
+`schemas/bloodbank/project/device.pair.reply.json`: a command on this profile cannot
+describe its reply in the same document. Every such reply is `_common/ephemeral-reply.v1.json`:
+`command_id`, `retryable`, and an `outcome` of `success`, `secret_unavailable` (nothing was
+done; get a fresh code and send a new command), `execution_uncertain` (look at the phone's
+real state first) or `command_conflict`. Its id is
+`uuid5(NAMESPACE_URL, "<type>|reply|<command_id>|<outcome>")`. Neither carries a reason, a
+device name or adb's output. After `success`, enroll the phone with a separate
+`device.enroll`. This contract does not activate a consumer.
 
 Any producer that must not lose or double a message can publish with `bb-emit --ack`:
 the envelope goes through JetStream (`HPUB` with `Nats-Msg-Id` = the envelope id) and

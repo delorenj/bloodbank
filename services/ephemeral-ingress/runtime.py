@@ -98,20 +98,24 @@ class Runtime:
                 raise RuntimeUnavailable("activation failed") from None
             raise
 
-    async def serve(self):
-        """Run until SIGTERM, SIGINT or lost ownership, then drain."""
+    async def serve(self, healthy=lambda: True):
+        """Run until SIGTERM, SIGINT, lost ownership or ``healthy()`` is false, then drain.
+
+        True if it was asked to stop, False if it had to.
+        """
         loop, asked = asyncio.get_running_loop(), asyncio.Event()
         for number in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(number, asked.set)
         await self.start()
         try:
-            while not asked.is_set() and self.core.ready():
+            while not asked.is_set() and self.core.ready() and healthy():
                 try:
                     await asyncio.wait_for(asked.wait(), 1)
                 except asyncio.TimeoutError:
                     pass
         finally:
             await self.stop()
+        return asked.is_set()
 
     async def stop(self):
         """Idempotent. Returns when the store is wiped and the lock is dropped."""

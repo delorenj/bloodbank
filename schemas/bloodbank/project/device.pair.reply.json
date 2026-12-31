@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/project/device.pair.reply.json",
+  "title": "Project Device Pair Reply",
+  "description": "mobile-deploy-hub's answer to device.pair (MOBI-82). success: the device is authorized for the hub's adb; it is not enrolled, send device.enroll next. secret_unavailable: the code was not used; start again with a fresh one. execution_uncertain: the code was used and adb did not confirm it; look at the phone and at adb devices before trying again. command_conflict: the command id was already used for something else.",
+  "allOf": [
+    {
+      "$ref": "../../_common/ephemeral-reply.v1.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "bloodbank.project.device.pair"
+    },
+    "domain": {
+      "const": "project"
+    },
+    "kind": {
+      "const": "reply"
+    },
+    "subject": {
+      "const": "bloodbank.rpy.project.device.pair"
+    },
+    "dataschema": {
+      "const": "apicurio://holyfields/bloodbank.project.device.pair/versions/1"
+    },
+    "schemaref": {
+      "const": "bloodbank.project.device.pair.v1"
+    },
+    "producer": {
+      "const": "mobile-deploy-hub"
+    },
+    "service": {
+      "const": "mobile-deploy-hub"
+    }
+  }
+}

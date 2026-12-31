@@ -1,12 +1,14 @@
-# Ephemeral secret ingress (BB-85, BB-86)
+# Ephemeral secret ingress (BB-85, BB-86, MOBI-82)
 
 Both sides of `bb-ephemeral-1`
 ([contract](../../docs/contracts/ephemeral-secret-ingress.md)): a caller submits
 a short-lived secret over core NATS, gets an opaque one-time handle, and puts
 only the handle in a durable command. The consumer redeems it in memory.
 
-The consumer is a library plus a process supervisor; the producer is `bb-emit`. **Nothing is deployed, no operation is
-registered, and no real secret may be sent** until the deployment gates below hold.
+The consumer is one owner program under a process supervisor, plus an adapter file for
+each operation; the producer is `bb-emit`. One command is registered,
+`bloodbank.project.device.pair`, whose adapter is mobile-deploy-hub's. **Nothing is
+deployed, and no real secret may be sent** until the deployment gates below hold.
 
 | File | Owns |
 | --- | --- |
@@ -20,6 +22,7 @@ registered, and no real secret may be sent** until the deployment gates below ho
 | `core.py` | Submit and execute |
 | `secret_producer.py` | The producer: read the secret, submit it, publish the command |
 | `nats_ingress.py`, `command_delivery.py`, `runtime.py` | NATS adapters, activation order, draining |
+| `service.py` | The owner program for any consumer: configuration, broker login, checks at start, replies, route files |
 
 ## How the guarantees hold
 
@@ -47,16 +50,42 @@ have an effect that outlives it. No process fence covers that. It is recorded as
 
 ## Using it for an operation
 
-1. Register the command schema on `ephemeral-profile-guard.v1.json`.
-2. Build `contract.Contract([Operation(name, schema_id, authorize, perform)])`.
-   `authorize` reads trusted local state and runs again just before `perform`.
-   Start child processes with `core.owner.spawn`, wait for them in `perform`, and
-   take their argv from code, never from the command.
-3. In the owner program: `lock, fence = supervisor.adopt(consumer)`, build `Core`
-   with both and a fresh instance ID, then `await Runtime(...).serve()`.
+1. Register the command schema on `ephemeral-profile-guard.v1.json`, and beside it
+   `<entity>.<action>.reply.json` on `ephemeral-reply.v1.json`. Declare the consumer's
+   staleness bound in `compose/nats/streams.json`.
+2. Write the adapter, one Python file that imports nothing from here:
+
+   ```python
+   def operations(spawn, settings):
+       return [(name, command_schema_id, authorize, perform)]
+   ```
+
+   `authorize(caller, scope)` reads trusted local state and runs again just before
+   `perform(scope, secret)`. Start child processes with `spawn`, wait for them in
+   `perform`, and take their argv from code, never from the command or the secret.
+   Returning means success; raising means `execution_uncertain`.
+3. Write the configuration. It holds no credentials, only the names of the environment
+   variables that do:
+
+   ```json
+   {"consumer": "...", "host": "...", "state": "/absolute/private/directory",
+    "operation_seconds": 60, "settings": {},
+    "broker": {"url": "tls://...", "user": "...", "password_env": "...", "inbox": "_INBOX.<private prefix>", "ca_file": null},
+    "journal": {"active": "1", "keys": {"1": "<variable>"}},
+    "callers": [{"caller": "...", "key_id": "...", "key_env": "<variable>", "inbox": "_INBOX.<its own prefix>", "user": "..."}]}
+   ```
+
+   `settings` goes to the adapter. A retired journal key stays listed for as long as
+   records made with it do.
 4. Run it as the service, with `KillMode=mixed`, a finite `TimeoutStopSec` longer
    than the operation, and enough `LimitMEMLOCK`:
-   `ExecStart=python3 supervisor.py <consumer> <lock directory> -- <owner program>`
+   `ExecStart=python3 supervisor.py <consumer> <lock directory> -- python3 service.py <config> <adapter>`
+
+It starts only on an encrypted connection to a broker whose live streams store none of
+the private subjects. Then it writes `<state>/routes/<caller>.json`, the route file that
+caller gives `bb-emit`, and removes it when it stops. It does not reconnect: a lost
+broker ends the process (exit 1), and systemd starts a new owner. Exit 75 means it
+refused to start.
 
 ## Sending a command with a secret
 
@@ -90,10 +119,12 @@ the terminal echoes what is typed before it, and the prompt discards that input.
 
 ## Before activation
 
-Broker TLS, per-caller credentials and routes, private reply inboxes, stream
-non-overlap, key custody, a local-filesystem lock directory on the one designated
-host, and the staleness entry in `streams.json` are deployment facts. This code
-cannot prove them; pass the checks in as `activation_checks`.
+`service.py` checks what it can see from its own connection: encryption, the streams'
+subjects, the staleness entry, and that no two callers share a name, login, inbox or
+key. Per-caller broker permissions, account imports, key custody and a local-filesystem
+lock directory on the one designated host are deployment facts it cannot prove. How a
+caller's submit grant follows a restart is still open
+([release gates](../../docs/contracts/ephemeral-secret-ingress.md#activation-decisions-and-release-gates)).
 
 ## Tests
 

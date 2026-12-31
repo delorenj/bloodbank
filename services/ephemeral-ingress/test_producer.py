@@ -427,7 +427,7 @@ class EndToEnd(Case, unittest.IsolatedAsyncioTestCase):
         async def executor(callback):
             return await self.js.subscribe(SUBJECT, durable="synthetic", stream="BLOODBANK_COMMANDS", cb=callback, manual_ack=True, config=ConsumerConfig(ack_wait=5))
 
-        async def publish(command_id, outcome):
+        async def publish(command_id, _correlation_id, outcome):
             self.outcomes.put_nowait((command_id, outcome))
         self.app = runtime.Runtime(live, self.nc, executor, publish, [lambda: True])
         self.running = False

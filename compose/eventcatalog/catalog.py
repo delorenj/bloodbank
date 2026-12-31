@@ -186,6 +186,8 @@ def expected() -> tuple[dict[str, bytes], dict]:
         kind = p["kind"].get("const")
         if kind is None and p["kind"].get("enum") == ["command", "reply"]:
             kind = "command"  # One command document also describes its reply.
+        if kind == "reply" and path.with_name(path.name.removesuffix(".reply.json") + ".json").is_file():
+            continue  # Or a second document beside it does; the command has the page.
         domain = "bloodbank." + ty.split(".")[1]
         producer = p.get("producer", {}).get("const")
         add("bloodbank", kind, ty, domain, local_root, path, sorted(declared_refs(doc, ty)), producer)

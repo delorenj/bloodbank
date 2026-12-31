@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/project/device.pair.json",
+  "title": "Project Device Pair Command",
+  "description": "Pair one Android device with the hub's adb over Wireless debugging (MOBI-82), so that device.enroll, which only takes an already authorized device, can follow as a separate command. The six-digit code never travels in this command: the producer hands it to the live hub over the bb-ephemeral-1 ingress and puts only the one-time handle here (docs/contracts/ephemeral-secret-ingress.md; send it with bb-emit --secret-tty or --secret-stdin). scope.resource.id is the mDNS instance name of the pairing service the phone shows, adb-<serial>-<suffix>; parameters are the address and port adb mdns services lists for it. The hub compares all three as text with what it sees itself, once before it takes the code and again just before it uses it. The answer is device.pair.reply.json. Staleness: at most 300 s, and never longer than the handle (docs/command-staleness.md).",
+  "allOf": [
+    {
+      "$ref": "../../_common/ephemeral-profile-guard.v1.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "bloodbank.project.device.pair"
+    },
+    "domain": {
+      "const": "project"
+    },
+    "kind": {
+      "const": "command"
+    },
+    "subject": {
+      "const": "bloodbank.cmd.project.device.pair"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "apicurio://holyfields/bloodbank.project.device.pair/versions/1"
+    },
+    "schemaref": {
+      "const": "bloodbank.project.device.pair.v1"
+    },
+    "delivery": {
+      "const": "single_consumer"
+    },
+    "ordering_key": {
+      "type": "string",
+      "pattern": "^android_adb_pairing_service:adb-[!-~]+$",
+      "description": "Optional. <resource.kind>:<resource.id>, so the attempts at one pairing service order together."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "const": "wireless_pair"
+            },
+            "resource": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "android_adb_pairing_service"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^adb-[A-Za-z0-9._-]+-[A-Za-z0-9]+$",
+                  "description": "The mDNS instance name, adb-<serial>-<suffix>."
+                }
+              }
+            },
+            "parameters": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253,
+                  "description": "As adb lists it; compared as text, never resolved or normalized."
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              },
+              "required": [
+                "address",
+                "port"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "datacontenttype",
+    "dataschema",
+    "schemaref",
+    "causationid",
+    "actor"
+  ]
+}

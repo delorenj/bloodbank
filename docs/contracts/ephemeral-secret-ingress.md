@@ -2,11 +2,11 @@
 
 **Status:** BB-84 specification. BB-85 implements the consumer side in
 [services/ephemeral-ingress](../../services/ephemeral-ingress/README.md), and
-BB-86 the producer side in `bb-emit --secret-stdin` / `--secret-tty`; nothing
-is deployed. The requirements below are normative for a conforming implementation; they do not
-change existing schemas, validators, stream configuration, or the
-[Bloodbank event naming contract](../event-naming.md). BB-85, BB-86, BB-87 and
-MOBI-82 must deliver and verify their respective parts before this path is used.
+BB-86 the producer side in `bb-emit --secret-stdin` / `--secret-tty`. MOBI-82
+registered the first command on it, `bloodbank.project.device.pair`
+([naming contract](../event-naming.md)), and the owner program that serves one;
+nothing is deployed. The requirements below are normative for a conforming
+implementation. The activation gates at the end must hold before this path is used.
 
 ## Scope and decision
 
@@ -480,6 +480,11 @@ requirements, not deferred format choices. Before enabling them:
 * Choose stricter operational timeout/rate limits and disposal scheduling; prove
   the prescribed single-owner lock, supervisor and fencing before activation.
   Five minutes is a handle maximum, not the command staleness bound.
+* Decide how a caller's submit grant follows a restart. Every start draws a fresh
+  instance token, and that token is part of the submit subject, so a grant for one
+  exact route ends with the instance. Either the broker is given the new route at
+  each start, or this contract is changed to allow a wildcard in the instance
+  position alone, with the consumer and the caller still literal. Neither is chosen.
 * Implement the mandated shared journal and each command's terminal reply mapping
   and external-state reconciliation; establish the effective retention horizon
   and how callers obtain a genuinely fresh secret.

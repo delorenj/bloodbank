@@ -203,6 +203,8 @@ COMMAND_ACTIONS = frozenset({
     "publish",
     # project.artifact.delete: remove one artifact location through artifact-service (event pair: deleted)
     "delete",
+    # project.device.pair: authorize one device for the hub's adb with a one-time code (MOBI-82; no event pair)
+    "pair",
 })
 
 # (domain, entity) pairs that are allowlisted individually but retired together.
@@ -423,14 +425,16 @@ PROJECT_DEVICE_COLLISION_TYPE = "bloodbank.project.device.collision"
 # MOBI-60: an enroll command whose device identity disagreed (adb readback or Registry record); caused by
 # that command and sharing its correlation.
 PROJECT_DEVICE_MISMATCH_TYPE = "bloodbank.project.device.mismatch"
+# Carries a one-time secret handle (MOBI-82): the ephemeral rules, not a project's.
+PROJECT_DEVICE_PAIR_TYPE = "bloodbank.project.device.pair"
 PROJECT_DEVICE_EVENT_TYPES = frozenset({
     PROJECT_DEVICE_ENROLL_ENROLLED_TYPE,
     PROJECT_DEVICE_ENROLL_VERIFIED_TYPE,
     PROJECT_DEVICE_COLLISION_TYPE,
     PROJECT_DEVICE_MISMATCH_TYPE,
 })
-# project.device registers exactly these actions: the enroll command (and its reply) and the four facts.
-PROJECT_DEVICE_ACTIONS = frozenset({"enroll", "enrolled", "verified", "collision", "mismatch"})
+# project.device registers exactly these actions: the enroll and pair commands (and their replies) and the four facts.
+PROJECT_DEVICE_ACTIONS = frozenset({"enroll", "pair", "enrolled", "verified", "collision", "mismatch"})
 # `collision` and `mismatch` are nouns, the only event actions the past-tense rule (§8.1) lets through, and
 # only for these (entity, action) pairs: mobile-deploy-hub emitted collision before the contract existed,
 # and MOBI-60's acceptance criteria name device.mismatch.
@@ -2379,6 +2383,44 @@ def assert_project_device_invariants(envelope: dict) -> None:
                 )
 
 
+EPHEMERAL_REPLY_OUTCOMES = frozenset({"success", "secret_unavailable", "execution_uncertain", "command_conflict"})
+
+
+def ephemeral_reply_id(ce_type: str, command_id: str, outcome: str) -> str:
+    """The id of a reply to a bb-ephemeral-1 command: one per command and outcome, so a replay dedupes."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{ce_type}|reply|{command_id}|{outcome}"))
+
+
+def _assert_ephemeral_exchange(envelope: dict) -> None:
+    """A command that carries a one-time secret handle, or its reply (docs/contracts/ephemeral-secret-ingress.md).
+
+    The same for every such type. The schema closes both payloads; the stdlib path
+    repeats that much here, so nothing beside the handle can carry a secret either.
+    """
+    what, data, kind = envelope.get("type"), envelope.get("data"), envelope.get("kind")
+    if not isinstance(data, dict):
+        raise ContractViolation(f"{what} data must be an object")
+    wanted = {"command": {"secret_ref", "scope"}, "reply": {"command_id", "outcome", "retryable"}}.get(kind)
+    if wanted is None:
+        raise ContractViolation(f"{what} kind must be command or reply, got {kind!r}")
+    if set(data) != wanted:
+        # Names only what belongs here: an unexpected key could be a mistyped secret.
+        raise ContractViolation(f"{what} {kind} data must hold exactly {sorted(wanted)}")
+    if kind == "command":
+        if envelope.get("id") != _create_uuid(envelope.get("command_id"), f"{what} envelope.command_id"):
+            raise ContractViolation(f"{what} envelope.id must equal command_id")
+        return
+    command_id, outcome = _create_uuid(data["command_id"], f"{what} data.command_id"), data["outcome"]
+    if not isinstance(outcome, str) or outcome not in EPHEMERAL_REPLY_OUTCOMES:
+        raise ContractViolation(f"{what} reply data.outcome must be one of {sorted(EPHEMERAL_REPLY_OUTCOMES)}")
+    if data["retryable"] is not (outcome == "secret_unavailable"):
+        raise ContractViolation(f"{what} reply data.retryable is true for secret_unavailable and false otherwise")
+    if envelope.get("causationid") != command_id:
+        raise ContractViolation(f"{what} reply envelope.causationid must equal data.command_id")
+    if envelope.get("id") != ephemeral_reply_id(what, command_id, outcome):
+        raise ContractViolation(f"{what} reply envelope.id must be uuid5(NAMESPACE_URL, '{what}|reply|<command_id>|<outcome>')")
+
+
 def assert_project_invariants(envelope: dict) -> None:
     """Enforce cross-field invariants for the project domain (§11.4).
 
@@ -2401,6 +2443,10 @@ def assert_project_invariants(envelope: dict) -> None:
     if envelope.get("type") == PROJECT_DEVICE_ENROLL_TYPE:
         # Command and reply share one type; neither carries a project object.
         _assert_project_device_enroll(envelope)
+        return
+
+    if envelope.get("type") == PROJECT_DEVICE_PAIR_TYPE:
+        _assert_ephemeral_exchange(envelope)
         return
 
     if envelope.get("type") == PROJECT_ARTIFACT_CREATE_TYPE:
@@ -2904,15 +2950,19 @@ def _schemas_root() -> Path:
     return Path.home() / "code" / "33GOD" / "holyfields" / "schemas"
 
 
-def _schema_path_for(ce_type: str) -> Path:
-    """Map a CE type to its schema file: schemas/bloodbank/<domain>/<entity>.<action>.json."""
+def _schema_path_for(ce_type: str, kind: str | None = None) -> Path:
+    """Map a CE type to its schema file: schemas/bloodbank/<domain>/<entity>.<action>.json.
+
+    A reply shares its command's file, unless <entity>.<action>.reply.json is there:
+    a command on the ephemeral profile cannot describe its reply in one document.
+    """
     _, domain, entity, action = _split_type(ce_type)
-    return (
-        _schemas_root()
-        / "bloodbank"
-        / domain
-        / f"{entity}.{action}.json"
-    )
+    folder = _schemas_root() / "bloodbank" / domain
+    if kind == "reply":
+        own = folder / f"{entity}.{action}.reply.json"
+        if own.is_file():
+            return own
+    return folder / f"{entity}.{action}.json"
 
 
 @lru_cache(maxsize=64)
@@ -3234,7 +3284,7 @@ def validate_envelope(envelope: dict) -> None:
             "jsonschema is not installed; set BLOODBANK_HOOK_VALIDATE=0 to skip"
         ) from exc
 
-    schema_path = _schema_path_for(envelope["type"])
+    schema_path = _schema_path_for(envelope["type"], envelope["kind"])
     try:
         schema = _load_schema(str(schema_path))
     except (FileNotFoundError, OSError, json.JSONDecodeError) as exc:
@@ -3279,6 +3329,8 @@ __all__ = [
     "EVENT_NOUN_ACTIONS",
     "PROJECT_DEVICE_ACTIONS",
     "PROJECT_DEVICE_EVENT_TYPES",
+    "PROJECT_DEVICE_PAIR_TYPE",
+    "EPHEMERAL_REPLY_OUTCOMES",
     "ENTITY_DOMAINS",
     "GAME_ENTITY_ACTIONS",
     "APP_LAUNCH_TYPE",
@@ -3319,6 +3371,7 @@ __all__ = [
     "project_artifact_location",
     "project_artifact_manifest_sha256",
     "project_artifact_published_ids",
+    "ephemeral_reply_id",
     "game_event_id",
     "game_ordering_key",
     "subject_for",

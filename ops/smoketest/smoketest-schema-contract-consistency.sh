@@ -115,6 +115,10 @@ def minimal_envelope(ce_type: str, kind: str) -> dict:
         # MOBI-60: command and reply share one type and one schema, as artifact.create's do.
         fixture = {"command": "command.android", "reply": "reply.confirmed"}[kind]
         return json.loads(Path(f"services/agent-hooks/tests/fixtures/project.device.enroll.{fixture}.json").read_text())
+    if ce_type == "bloodbank.project.device.pair":
+        # MOBI-82: a command with a one-time secret handle, and a reply in a schema file of its own.
+        fixture = {"command": "command", "reply": "reply.success"}[kind]
+        return json.loads(Path(f"services/agent-hooks/tests/fixtures/project.device.pair.{fixture}.json").read_text())
     if ce_type == "bloodbank.project.artifact.deleted":
         return json.loads(Path("services/agent-hooks/tests/fixtures/project.artifact.deleted.projects.json").read_text())
     if domain == "project":
@@ -191,6 +195,8 @@ for sp in schemas:
     # type -> file 1:1; event-naming.md §5: a reply mirrors the command it
     # answers), so a command schema may declare kind as enum [command, reply].
     # Any other enum (e.g. mixing event with command) is a naming defect.
+    # A command on the ephemeral profile has its reply beside it instead, in
+    # <entity>.<action>.reply.json.
     if "const" in kind_prop:
         kinds = [kind_prop["const"]]
     elif isinstance(kind_prop.get("enum"), list) and kind_prop["enum"]:

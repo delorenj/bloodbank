@@ -99,7 +99,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         async def executor(callback):
             return await self.broker.subscribe("executor", callback)
 
-        async def publish(command_id, outcome):
+        async def publish(command_id, _correlation_id, outcome):
             self.broker.events.append("publish")
             self.published.append((command_id, outcome))
         return runtime.Runtime(self.core, self.broker, executor, publish, list(checks), **kwargs)
@@ -197,7 +197,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.j.db.execute("SELECT outcome FROM executions").fetchall(), [(None,)])
 
     async def test_failed_publish_is_not_acknowledged_or_quoted(self):
-        async def refuse(command_id, outcome):
+        async def refuse(command_id, _correlation_id, _outcome):
             raise RuntimeError("quotes " + command_id)
         self.app.publish_outcome = refuse
         await self.app.start()

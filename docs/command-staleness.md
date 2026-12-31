@@ -36,6 +36,7 @@ acts on a command declares its own staleness bound and, past it, **answers `expi
 | `pilot-harvest-worker` | `harvest.start` 24 h (`START_MAX_AGE_MS`); `harvest.publish` exempt | `audio.harvest.failed` reason `expired: ...`; ack. Publish files what a person accepted, idempotent by journal | `pilot/src/harvest/worker.js`, `test/harvest-worker.test.js` |
 | `zellij-sentinel` | 10 min (`STALE_COMMAND_S`) | `multiplexer.resumed` outcome `noop`, `error: expired: ...`; ack | `infra/scripts/zellij-sentinel`, `tests/test_zellij_sentinel_staleness.py` |
 | `mobile-deploy-hub-enroll` (`project.device.enroll`) | 900 s (`COMMAND_MAX_AGE_MS`) | reply `failed`, `error.code: expired` (retryable); ack | `mobile-deploy-hub` `tools/device/enroll-consumer.mjs`, its test |
+| `mobile-deploy-hub-pair` (`project.device.pair`) | 300 s, read from its `streams.json` entry | reply `secret_unavailable` (retryable with a fresh code); ack. Not deployed yet | `services/ephemeral-ingress/service.py`, `test_service.py` |
 | `bloodbank-artifact-service` | exempt (see below) | n/a | `tests/test_epic1_gate.py`, `tests/test_delete.py` |
 
 ### Why artifact-service is exempt

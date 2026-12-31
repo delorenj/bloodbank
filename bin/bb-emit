@@ -407,6 +407,11 @@ def _derive_ordering_key(domain, entity, data, tid):
     # project.device.*: a device belongs to the hub's Registry, not one project; every fact about it orders on its name
     if domain == "project" and entity == "device" and isinstance(data.get("device_name"), str) and data["device_name"].strip():
         return f"device:{data['device_name'].strip()}"
+    # a command with a one-time secret (bb-ephemeral-1): attempts at the same resource order together
+    scope = data.get("scope")
+    resource = scope.get("resource") if isinstance(scope, dict) and isinstance(scope.get("operation"), str) else None
+    if isinstance(resource, dict) and all(isinstance(resource.get(k), str) and resource[k] for k in ("kind", "id")):
+        return f"{resource['kind']}:{resource['id']}"
     if domain == "project" and isinstance(data.get("project"), dict) and data["project"].get("slug"):
         return f"project:{data['project']['slug']}"
     # watch.target.*: every fact about one watched target orders together
@@ -838,7 +843,8 @@ def main():
 
     if _ASSERT_CONTRACT is not None:
         try:
-            _ASSERT_CONTRACT(envelope)
+            # The secret reference is filled in later, once there is a handle.
+            _ASSERT_CONTRACT({**envelope, "data": {"secret_ref": None, **data}} if secret_mode else envelope)
         except ContractViolation as e:
             detail = "" if secret_mode else f": {e}"
             print(f"bb-emit: envelope violates the naming contract{detail}", file=sys.stderr)

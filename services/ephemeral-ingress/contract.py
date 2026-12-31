@@ -8,9 +8,11 @@ the command that later refers to it, so the two cannot disagree.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import datetime as dt
 from pathlib import Path
 import re
 import sys
+import uuid
 from typing import Any, Callable
 
 import jsonschema
@@ -24,6 +26,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import secret_topology_guard as guard  # noqa: E402
 
 PROFILE = guard.COMMON + "ephemeral-profile-guard.v1.json"
+REPLY = guard.COMMON + "ephemeral-reply.v1.json"
+OUTCOMES = ("success", "secret_unavailable", "execution_uncertain", "command_conflict")
 
 
 class ContractError(ValueError):
@@ -59,6 +63,28 @@ def _without_dialect(document: Any) -> Any:
     return document
 
 
+class Reply:
+    """The registered reply to one command: its fixed fields, and nothing a caller chose but two ids."""
+    def __init__(self, document: dict[str, Any], validator):
+        self._fixed = {name: node["const"] for name, node in document["properties"].items() if "const" in node}
+        self._validator = validator
+        self.subject = self._fixed["subject"]
+
+    def envelope(self, command_id: str, correlation_id: str | None, outcome: str) -> dict[str, Any]:
+        kind, producer = self._fixed["type"], self._fixed["producer"]
+        value = {
+            **self._fixed, "specversion": "1.0", "datacontenttype": "application/json", "source": f"urn:33god:service:{producer}",
+            # The same command and outcome always give the same id, so a repeat is a duplicate.
+            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{kind}|reply|{command_id}|{outcome}")),
+            "time": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "correlationid": correlation_id or command_id, "causationid": command_id,
+            "actor": {"type": "service", "agent_id": f"bloodbank.service.{producer}"},
+            "data": {"command_id": command_id, "outcome": outcome, "retryable": outcome == "secret_unavailable"}}
+        if not self._validator.is_valid(value):
+            raise ContractError("reply does not match its schema")
+        return value
+
+
 class Contract:
     def __init__(self, operations: list[Operation], *, schemas: Path = ROOT / "schemas"):
         if not operations:
@@ -74,6 +100,7 @@ class Contract:
             for ident, document in tree.by_id.items())
         self._operations: dict[str, tuple[Operation, Any]] = {}
         self._commands: dict[str, Any] = {}
+        self._tree, self._registry, self._idents = tree, registry, {}
         for operation in operations:
             ident = operation.schema_id
             if not wire.token(operation.name) or operation.name in self._operations or ident not in registered:
@@ -96,6 +123,28 @@ class Contract:
             self._operations[operation.name] = (operation, _Validator(
                 {"allOf": [{"$ref": PROFILE + where}, {"$ref": ident + where}]}, registry=registry))
             self._commands[subject] = _Validator({"$ref": ident}, registry=registry)
+            self._idents[subject] = ident
+
+    @property
+    def subjects(self) -> tuple[str, ...]:
+        return tuple(self._commands)
+
+    def reply(self, subject: str) -> Reply:
+        """The reply schema beside the command's, <entity>.<action>.reply.json, once it can say every outcome."""
+        command = self._tree.by_id[self._idents[subject]]
+        ident = self._idents[subject].removesuffix(".json") + ".reply.json"
+        try:
+            document = self._tree.by_id[ident]
+            if not self._tree.required_ref(document, ident, REPLY):
+                raise ContractError("reply is not on the ephemeral reply schema")
+            found = Reply(document, _Validator({"$ref": ident}, registry=self._registry))
+            if found.subject != subject.replace(".cmd.", ".rpy.", 1) or document["properties"]["type"] != command["properties"]["type"]:
+                raise ContractError("reply and command disagree")
+            for outcome in OUTCOMES:
+                found.envelope(str(uuid.uuid4()), None, outcome)
+        except (guard.GuardError, KeyError, TypeError):
+            raise ContractError("no usable reply schema") from None
+        return found
 
     def valid_scope(self, scope: Any) -> bool:
         name = scope.get("operation") if type(scope) is dict else None
