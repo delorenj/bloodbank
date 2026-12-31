@@ -1,0 +1,61 @@
+# Contract and live probe for the atom `artifact.write` (BB-124, I-21).
+# How to run and read the probes: contracts/atoms/README.md.
+[atom]
+name = "artifact.write"
+major = 1
+minor = 0
+owner = "bloodbank"
+component = "artifact-service"   # the Atlas record that links here
+summary = "Store or remove an artifact. One command in, one reply out, one fact when storage changed. The service is the only storage writer."
+
+[atom.interface]
+create = "bloodbank.cmd.project.artifact.create"            # schemas/bloodbank/project/artifact.create.json
+delete = "bloodbank.cmd.project.artifact.delete"            # schemas/bloodbank/project/artifact.delete.json
+reply_create = "bloodbank.rpy.project.artifact.create"      # match the reply on causationid == command_id
+reply_delete = "bloodbank.rpy.project.artifact.delete"
+fact_published = "bloodbank.evt.project.artifact.published" # schemas/bloodbank/project/artifact.published.json
+fact_deleted = "bloodbank.evt.project.artifact.deleted"     # schemas/bloodbank/project/artifact.deleted.json
+cli = "python3 ~/.agents/skills/artifacts/scripts/publish.py PATH --name NAME --project SLUG"
+cli_delete = "python3 ~/.agents/skills/artifacts/scripts/publish.py --delete NAME --project SLUG --date YYYY-MM-DD"
+
+# The receipt the client prints on stdout; the entry URL is always the last line.
+[atom.returns]
+ok = "bool"
+state = "string"
+command_id = "uuid"
+idempotency_key = "uuid?"
+event_ids = "uuid[]?"
+entry_url = "https url"
+
+# What each answer to a create means. Storage changed and a fact follows only for `published`.
+[atom.states]
+published = "bytes stored and read back; the fact is on its way"
+duplicate = "the same bytes were already there; nothing written, no new fact"
+superseded = "a newer publish owns the place; nothing written"
+pending = "client side only: no answer yet, the command is spooled and will be resent; exit 0, URL not verified"
+rejected = "refused for good (contract, content policy, digest mismatch); nothing written; exit 1"
+failed = "storage or verification kept failing; may be resent when `retryable`; exit 1"
+
+[[probe]]
+name = "one command stores, announces and removes a page, and nothing else can write"
+run = ["python3", "ops/live/artifact-atom-observe.py", "write"]
+expect = [
+  '.before.statuses | length == 2 and all(. == 404)',
+  '.publish.exit == 0 and .publish.ok == true and .publish.state == "published"',
+  '.publish.last_line == .publish.entry_url',
+  '.served | length == 2 and all(.status == 200 and .sha256 == .sent_sha256)',
+  '.published_facts | length == 1',
+  '.published_facts[0].producer == "artifact-service" and .published_facts[0].service == "artifact-service"',
+  '.published_facts[0].data.origin.basis == "artifact_service"',
+  '.published_facts[0].causationid == .publish.command_id',
+  '.published_facts[0].id == .publish.event_ids[0]',
+  '.published_facts[0].data.artifact.entry_url == .publish.entry_url',
+  '.direct_writes | length > 0 and all(.result == "AccessDenied" and .served_status == 404)',
+  '.delete.state == "deleted" and .delete.objects_deleted == 2',
+  '.after.statuses | length == 2 and all(. == 404)',
+  '.deleted_facts | length == 1',
+  '.deleted_facts[0].producer == "artifact-service"',
+  '.deleted_facts[0].causationid == .delete.command_id',
+  '.deleted_facts[0].data.artifact.artifact_id == .published_facts[0].data.artifact.artifact_id',
+  '.cleanup.clean == true',
+]

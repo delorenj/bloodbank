@@ -1,0 +1,45 @@
+# Contract and live probe for the atom `artifact.identity` (BB-125, I-21).
+# How to run and read the probes: contracts/atoms/README.md.
+[atom]
+name = "artifact.identity"
+major = 1
+minor = 0
+owner = "bloodbank"
+component = "artifact-service"   # the Atlas record that links here
+summary = "Two ids name an artifact: artifact_id is the place, manifest_sha256 is the bytes."
+
+[atom.interface]
+fact = "bloodbank.evt.project.artifact.published"   # data.artifact.*, schemas/bloodbank/project/artifact.published.json
+lookup = "Candystore: events where type = 'bloodbank.project.artifact.published' and data->'artifact'->>'artifact_id' = ID"
+
+[atom.returns]
+artifact_id = "uuid"            # stays the same when the bytes at a place change
+manifest_sha256 = "sha256 hex"  # stays the same when the same files are published somewhere else
+
+# Anyone holding a fact can recompute both ids. The probe does, with the namespace below and its own code.
+[atom.formula]
+namespace = "6f1b0c4e-3d2a-5b8e-9c71-a0b1c2d3e4f5"
+location = "host|project slug|url_date or empty|name; a minio-share location also ends in |sha256(share token)"
+artifact_id = "uuid5(namespace, location)"
+manifest_sha256 = "sha256 of the sorted lines '<path> <sha256 or etag:ETAG>\\n', one per file"
+event_id = "uuid5(namespace, location|manifest_sha256); a list of files too long for one fact and r2-video differ, see services/artifact-service/artifact_service/contract.py"
+
+[[probe]]
+name = "the place and the bytes are named independently"
+run = ["python3", "ops/live/artifact-atom-observe.py", "identity"]
+# first: page one. again: the same bytes at the same place. edited: new bytes at the same place.
+# elsewhere: the first bytes under another name.
+expect = [
+  '[.first, .edited, .elsewhere] | all(.receipt.state == "published" and (.facts | length == 1))',
+  '[.first, .edited, .elsewhere] | all(.facts[0].causationid == .receipt.command_id)',
+  '[.first, .edited, .elsewhere] | all(.facts[0].data.artifact.artifact_id == .recomputed.artifact_id)',
+  '[.first, .edited, .elsewhere] | all(.facts[0].data.artifact.manifest_sha256 == .recomputed.manifest_sha256)',
+  '[.first, .edited, .elsewhere] | all(.facts[0].id == .recomputed.event_id)',
+  '.again.receipt.state == "duplicate" and .again.receipt.command_id != .first.receipt.command_id',
+  '.again.receipt.idempotency_key == .first.receipt.idempotency_key and (.again.facts | length == 0)',
+  '.edited.facts[0].data.artifact.artifact_id == .first.facts[0].data.artifact.artifact_id',
+  '.edited.facts[0].data.artifact.manifest_sha256 != .first.facts[0].data.artifact.manifest_sha256',
+  '.elsewhere.facts[0].data.artifact.artifact_id != .first.facts[0].data.artifact.artifact_id',
+  '.elsewhere.facts[0].data.artifact.manifest_sha256 == .first.facts[0].data.artifact.manifest_sha256',
+  '.cleanup.clean == true',
+]
