@@ -1,5 +1,9 @@
 # BB-40 — omission of unproved trace context
 
+## Checkpoint status — not accepted
+
+The locally reviewed source candidate is `01f6d07d9910a6aecaa2e4b5bb3e9c7703a1833a`. Nothing has landed on main and BB-40 is not accepted. The first-candidate SPEC review failed ([record](bb40-spec-review.md)); the independent repair QUALITY review remains **changes requested**, with confirmed P1 ([record](bb40-quality-review.md)). There is no successful review of the repair. The separately owned 33GOD session-report correction remains pending with its PM.
+
 ## Outcome and boundary
 
 The shared agent-hooks envelope builder now omits `traceparent` on every new
@@ -29,7 +33,7 @@ valid value, malformed value, zero trace ID, zero span ID and both zero.
 - `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s services/turn-enricher -p test_main.py -v` — exit 0, 31 tests.
 - `BLOODBANK_ASM=false BB_HOOK_HUB=off PYTHONDONTWRITEBYTECODE=1 mise exec -- python3 -m pytest -q -p no:cacheprovider services/agent-hooks/tests/test_puback_bb39.py services/agent-hooks/tests/test_publish_replay_idempotent.py services/agent-hooks/tests/test_bb_emit_ack.py services/agent-hooks/tests/test_traceparent_removal.py services/agent-hooks/tests/test_conversation_signal_contract.py services/agent-hooks/tests/test_incident_contract.py services/agent-hooks/tests/test_hermes_adapter.py services/agent-hooks/tests/test_reply_text.py` — exit 0, 81 tests and 82 subtests, after the local repair.
 - `BLOODBANK_ASM=false BB_HOOK_HUB=off PYTHONDONTWRITEBYTECODE=1 mise exec -- python3 -m pytest -q -p no:cacheprovider services/hook-hub/tests/test_bb39_matrix.py` — exit 0, 39 tests.
-- The schema smoke above was rerun on the repair worktree and exited 0; the repair subsequently changed publisher/session code and tests, not schema files. CI runs the new removal and isolated publisher/retry suites under unittest; checkout fetches history for the old-producer fixture.
+- The parent subsequently reran the schema smoke on final reviewed source `01f6d07d9910a6aecaa2e4b5bb3e9c7703a1833a`: exit 0; also reran the focused 81 tests / 82 subtests and turn-enricher 31 tests successfully. CI runs the new removal and isolated publisher/retry suites under unittest; checkout fetches history for the old-producer fixture.
 
 ## Legacy recovery hold
 
@@ -54,4 +58,24 @@ is **not achieved**, and requires that owner's correction and its own review;
 this candidate alone must not be represented as satisfying that AC. Other
 unaffected producers such as n8n and heartbeat still contain placeholders.
 
-Independent SPEC and QUALITY review of this repair commit remain outstanding. A worker review identified a limit: if an earlier self-rooted event's incomplete ledger is first encountered during a *different* hook, the ledger records only the hub pin, not the original adapter-chosen envelope ID; the hold can protect the pin but cannot establish the other ID without additional evidence. Operators must preserve the associated spool and reconcile that uncertainty. The local files also rely on the existing hub per-session serialization; no concurrent-writer or filesystem-failure injection proof was added.
+## Confirmed local P1 and next correction
+
+The repair did **not** close replay identity safety. The independent QUALITY reviewer and parent each reproduced a prior incomplete self-root session-start encountered first through a different hook: the hold fences the prior hub pin but not the already-issued self-root CloudEvent ID. A later session-start can reuse that ID with a different body. The old-to-new fixture used real producer entrypoints and a synthetic missing-prepared, send-before-marker state with loopback fake NATS; it does not prove actual broker persistence or historical corruption.
+
+The reviewer's proposed **unimplemented** correction is to fence all identities the prior incomplete entry could have issued, including its potential self-root correlation ID derived from retained original session state and adapter, before allowing another hook to overwrite the ledger. If identity cannot be established soundly, fail closed for potentially colliding starts or the session until reconciliation. Preserve exact-pin holds and complete prepared-envelope retries; do not invent original bytes or a new ID. Add positive real-entrypoint regressions for old self-root A → unrelated B → same-correlation start C held, direct A retry held, a safely unrelated new fact permitted, complete prepared retries, fresh omission, and unknown identity fail-closed. See [QUALITY review](bb40-quality-review.md) for the detailed correction and evidence. Existing hub session serialization is assumed; concurrency and filesystem-failure proofs are not established.
+
+## Resume commands
+
+Only after a separately authorized correction, work from the isolated branch (do not reset or alter other worktrees). The prior probe is a **defect observation**, not a passing acceptance test; scratch files may be pruned, so recover or recreate it as a test fixture if absent. Run the newly added positive regressions and applicable focused gates on the new candidate, then obtain fresh independent SPEC and QUALITY reviews before any landing. Do not run production traffic or rewrite stored events.
+
+```sh
+cd /home/delorenj/code/33GOD/bloodbank/.worktrees/fix-bb40-omit-traceparent
+git status --short --branch
+git rev-parse HEAD
+BLOODBANK_ASM=false BB_HOOK_HUB=off PYTHONDONTWRITEBYTECODE=1 mise exec -- python3 -m pytest -q -p no:cacheprovider services/agent-hooks/tests/test_puback_bb39.py services/agent-hooks/tests/test_publish_replay_idempotent.py services/agent-hooks/tests/test_bb_emit_ack.py services/agent-hooks/tests/test_traceparent_removal.py services/agent-hooks/tests/test_conversation_signal_contract.py services/agent-hooks/tests/test_incident_contract.py services/agent-hooks/tests/test_hermes_adapter.py services/agent-hooks/tests/test_reply_text.py
+BLOODBANK_ASM=false BB_HOOK_HUB=off PYTHONDONTWRITEBYTECODE=1 mise exec -- python3 -m pytest -q -p no:cacheprovider services/hook-hub/tests/test_bb39_matrix.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s services/turn-enricher -p test_main.py -v
+PYTHONDONTWRITEBYTECODE=1 mise run smoketest:schemas
+```
+
+The parent coordinates the separately owned 33GOD report gap; its owner ticket link will be added to the durable handback separately.
