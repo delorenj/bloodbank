@@ -644,10 +644,28 @@ export class Fleet implements INodeType {
           };
           if (this.getNodeParameter('publishSkips', i, true) !== false) {
             try {
+              const skipEventId = causationId
+                ? deterministicUuid(`agent.invocation.skipped:${operation}:${causationId}`)
+                : undefined;
+              // n8n workflow static data is saved at successful execution end.
+              // Keep a bounded cache keyed by the deterministic fact ID so a
+              // later redelivery doesn't re-resolve mutable registry bindings.
+              let cache: Record<string, Record<string, string>> | undefined;
+              try {
+                const store = this.getWorkflowStaticData('node');
+                if (!store.agentAttribution || typeof store.agentAttribution !== 'object') store.agentAttribution = {};
+                cache = store.agentAttribution as Record<string, Record<string, string>>;
+              } catch { /* unit harnesses and unsupported runners may lack static data */ }
+              const attribution = (skipEventId && cache?.[skipEventId]) || await agentAttribution(target);
+              if (skipEventId && cache && !cache[skipEventId]) {
+                cache[skipEventId] = attribution;
+                const keys = Object.keys(cache);
+                for (const key of keys.slice(0, Math.max(0, keys.length - 2048))) delete cache[key];
+              }
               const result = await send({
                 type: INVOCATION_SKIPPED_TYPE,
                 kind: 'event',
-                extensions: await agentAttribution(target),
+                extensions: attribution,
                 validate: true,
                 data: {
                   reason,
@@ -667,9 +685,7 @@ export class Fleet implements INodeType {
                     provider_event_type: facts.providerEventType || null,
                   },
                 },
-                eventId: causationId
-                  ? deterministicUuid(`agent.invocation.skipped:${operation}:${causationId}`)
-                  : undefined,
+                eventId: skipEventId,
                 correlationId,
                 causationId,
                 observedAt,
