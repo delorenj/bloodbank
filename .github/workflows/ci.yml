@@ -63,6 +63,14 @@ jobs:
       - name: Validate conversation signal contract and metadata-only guard
         run: python -m unittest discover -s services/agent-hooks/tests -p 'test_conversation_signal_contract.py' -v
 
+      - name: Validate optional trace context and replay preservation
+        env:
+          BLOODBANK_ASM: "false"
+          BB_HOOK_HUB: "off"
+        run: |
+          python -m unittest discover -s services/agent-hooks/tests -p 'test_traceparent_removal.py' -v
+          python -m unittest discover -s services/agent-hooks/tests -p 'test_publish_replay_idempotent.py' -v
+
       - name: Validate incident fact contracts and exact-envelope replay
         run: python -m unittest discover -s services/agent-hooks/tests -p 'test_incident_contract.py' -v
 

@@ -30,10 +30,6 @@ from .validate import (
     subject_for,
 )
 
-# W3C Trace Context zero-trace placeholder.
-ZERO_TRACEPARENT = "00-00000000000000000000000000000000-0000000000000000-00"
-
-
 def now_iso() -> str:
     return (
         datetime.now(timezone.utc)
@@ -93,7 +89,8 @@ def build_envelope(
         delivery    — "single_consumer" for kind=command
         dataschema  — apicurio://holyfields/<ce_type>/versions/1
         schemaref   — <ce_type>.v1
-        traceparent — ZERO_TRACEPARENT
+        traceparent — accepted for caller compatibility but always omitted; this
+                      builder does not establish turn-scoped trace context
         time        — now, unless ``occurred_at`` (RFC 3339 UTC) names when the
                       occurrence happened; never the broker/receipt time
 
@@ -136,7 +133,6 @@ def build_envelope(
         "service": service,
         "domain": domain,
         "schemaref": schemaref or f"{ce_type}.v1",
-        "traceparent": traceparent or ZERO_TRACEPARENT,
         "kind": kind,
         "actor": actor,
         "data": data,

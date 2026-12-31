@@ -28,7 +28,7 @@ carries three identifiers the operator uses to follow a workflow:
 |-----------------|----------------------------------------|-------------------------------------------------------------------------|
 | `correlationid` | Envelope field on every envelope.   | Identifies the business transaction that ties related messages together. |
 | `causationid`   | Envelope field; nullable.              | The immediate parent message's `id`. Null for root messages.            |
-| `traceparent`   | Envelope field; W3C Trace Context.     | Distributed trace id + span id + flags, per the W3C spec.               |
+| `traceparent`   | Optional historical envelope field.   | Trace context only when valid; placeholders are not usable context. |
 
 The command envelope uses `correlation_id` and `causation_id` (underscored)
 for historical reasons; semantically identical to their CloudEvents cousins.
@@ -52,10 +52,13 @@ for historical reasons; semantically identical to their CloudEvents cousins.
 - Every event and command MUST carry `correlationid` / `correlation_id`.
 - Every derived event or command MUST carry `causationid` /
   `causation_id` when the upstream message is known.
-- `traceparent` MUST be propagated unchanged when a runtime can forward the
-  existing trace context. Adapters that cannot forward (e.g. a webhook
-  entry-point with no inbound trace) MUST start a fresh trace but still
-  attach the new root span to the same `correlationid`.
+- New agent-hook and turn-enricher envelopes omit `traceparent`, including
+  when the builder receives a value: no turn-scoped propagation is established.
+  No trace-id joins are available for these envelopes until real tracing exists.
+  Historical placeholders are not valid trace context. Other producers have not
+  been migrated by this change.
+- Forwarding or replaying an existing complete envelope preserves it unchanged,
+  including any historical `traceparent`; it is not a new derived envelope.
 - Do not invent a new `correlationid` simply because an adapter is
   translating a payload. Translation preserves correlation.
 

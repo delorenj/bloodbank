@@ -133,7 +133,7 @@
     "traceparent": {
       "type": "string",
       "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-      "description": "W3C Trace Context traceparent header. Zero-trace placeholder is '00-00000000000000000000000000000000-0000000000000000-00'.",
+      "description": "Optional trace context. New agent-hook and turn-enricher envelopes omit this field until real propagation is established. The pattern remains permissive for historical placeholder values; do not treat them as usable trace context.",
       "examples": [
         "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
       ]

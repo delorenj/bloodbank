@@ -139,6 +139,48 @@ class ReplayIdempotent(unittest.TestCase):
         frame, = self.nats.published()
         self.assertIn(json.dumps(prepared).encode(), frame)
 
+    def test_prepared_legacy_envelope_retry_preserves_traceparent(self):
+        payload = {"session_id": "s1", "tool_name": "Bash", "tool_input": {},
+                   "hook_event_name": "PostToolUse", "cwd": self.home}
+        self.run_publisher("PostToolUse", port=dead_port(), payload=payload)
+        path, = Path(self.home, "st/33god/agent-hooks/claude/sessions").glob("*.json")
+        state = json.loads(path.read_text())
+        prepared = state["prepared_publication"]["envelope"]
+        prepared["traceparent"] = "00-00000000000000000000000000000000-0000000000000000-00"
+        path.write_text(json.dumps(state))
+        self.run_publisher("PostToolUse", payload=payload)
+        frame, = self.nats.published()
+        self.assertIn(json.dumps(prepared).encode(), frame)
+        self.assertEqual(self.session()["prepared_publication"]["envelope"], prepared)
+
+    def test_new_stop_wire_reaches_turn_enricher_without_traceparent(self):
+        import asyncio
+        import importlib.util
+        payload = {"session_id": "s1", "hook_event_name": "Stop", "cwd": self.home,
+                   "last_assistant_message": "Completed the isolated task."}
+        self.run_publisher("Stop", payload=payload)
+        frame, = self.nats.published()
+        source, = [json.loads(line) for line in frame.split(b"\r\n")
+                   if line.startswith(b'{') and b'"specversion"' in line]
+        self.assertEqual(source["type"], "bloodbank.conversation.turn.completed")
+        self.assertNotIn("traceparent", source)
+        spec = importlib.util.spec_from_file_location("bb40_turn_wire", HERE.parent / "turn-enricher" / "main.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        captured = []
+        async def gate(_):
+            return 200, {"answers": {"signal": {"noul": 0.9}}}, None
+        async def publish(subject, body):
+            captured.append((subject, json.loads(body)))
+        worker = module.TurnEnricher(gate=gate, extract=None, publish=publish)
+        self.assertEqual(asyncio.run(worker.handle(source)), "annotated")
+        subject, derived = captured[0]
+        self.assertEqual(subject, module.PUBLISH_SUBJECT)
+        self.assertNotIn("traceparent", derived)
+        self.assertEqual(derived["causationid"], source["id"])
+        self.assertEqual(derived["correlationid"], source["correlationid"])
+
     def test_a_next_event_with_its_own_id_still_counts_its_own_turn(self):
         self.run_publisher()
         self.run_publisher(event_id="22222222-2222-5333-8444-555555555555")
