@@ -86,6 +86,13 @@ class Fence:
     def covers(self, consumer: str) -> bool:
         return self.consumer == consumer and self.pid == os.getpid()
 
+    def swapless(self) -> bool:
+        """No process of this service can be written to swap."""
+        try:
+            return (self.path / "memory.swap.max").read_text().strip() == "0"
+        except OSError:
+            return False
+
     def members(self) -> set[int]:
         found: set[int] = set()
         try:

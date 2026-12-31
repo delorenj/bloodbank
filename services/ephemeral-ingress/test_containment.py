@@ -91,6 +91,7 @@ class Contained(unittest.TestCase):
     def test_killed_supervisor_takes_everything_and_a_replacement_starts(self):
         self.start()
         first = self.ready()
+        self.assertFalse(first["swapless"], "nothing said so")
         with self.assertRaises(ownership.OwnershipError):
             ownership.OwnerLock(self.dir, "fixture")
         os.kill(first["supervisor"], signal.SIGKILL)
@@ -101,8 +102,10 @@ class Contained(unittest.TestCase):
         self.assertNotEqual(self.ready()["owner"], first["owner"])
 
     def test_killed_owner_ends_the_service(self):
-        self.start()
-        os.kill(self.ready()["owner"], signal.SIGKILL)
+        self.start(properties=(*CONTAINED, "MemorySwapMax=0"))
+        ready = self.ready()
+        self.assertTrue(ready["swapless"])
+        os.kill(ready["owner"], signal.SIGKILL)
         self.ended()
         self.assertEqual(self.show("ExecMainStatus"), str(128 + signal.SIGKILL))
 

@@ -14,15 +14,20 @@ class MemoryProtectionError(RuntimeError):
 
 
 def refuse_dumps() -> None:
-    """Keep this process out of core dumps and other processes' reach."""
+    """Keep this process out of core dumps and other processes' reach.
+
+    Its children keep only the limit. One byte refuses a dump to a file and a dump
+    to a crash handler such as apport; zero would let the handler have it.
+    """
     try:
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        limit = 1 if resource.getrlimit(resource.RLIMIT_CORE)[1] else 0
+        resource.setrlimit(resource.RLIMIT_CORE, (limit, limit))
         if sys.platform.startswith("linux"):
             libc = ctypes.CDLL(None, use_errno=True)
             # PR_SET_DUMPABLE, then PR_GET_DUMPABLE
             if libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0:
                 raise MemoryProtectionError("memory protection unavailable")
-        if resource.getrlimit(resource.RLIMIT_CORE) != (0, 0):
+        if resource.getrlimit(resource.RLIMIT_CORE) != (limit, limit):
             raise MemoryProtectionError("memory protection unavailable")
     except (OSError, ValueError):
         raise MemoryProtectionError("memory protection unavailable") from None

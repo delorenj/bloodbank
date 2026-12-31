@@ -1,27 +1,22 @@
 """Owner program for any consumer: its broker login, its callers and its replies.
 
-    supervisor.py CONSUMER LOCK_DIRECTORY -- python3 service.py CONFIG ADAPTER
+    supervisor.py CONSUMER LOCK_DIRECTORY -- python3 service.py CONFIG PROGRAM [ARG...]
 
 CONFIG is one JSON file without a credential in it: it names the environment
-variables that hold them. ADAPTER is the consumer's own Python file, with
-
-    def operations(spawn, settings):
-        return [(name, command_schema_id, authorize, perform), ...]
-
-See ``contract.Operation`` for the two callables. ``spawn`` starts a child inside
-the ownership fence, and ``settings`` is that object of the config. Everything
-else is the same for every consumer, so an adapter never touches the broker.
+variables that hold them. PROGRAM is the consumer's own adapter, in any language
+(see ``program``). Everything else is the same for every consumer, so an adapter
+never touches the broker.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib.util
 import json
 import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import ssl
 import stat
 import sys
@@ -37,6 +32,7 @@ import core
 import journal
 import memory
 import ownership
+import program
 import runtime
 import supervisor
 import wire
@@ -84,8 +80,8 @@ def _credential(environ, name, *, key=False):
 
 class Settings:
     def __init__(self, values, environ=os.environ):
-        (self.consumer, self.host, broker, keys, callers, state, self.operation_seconds, self.adapter) = _exact(
-            values, "consumer", "host", "broker", "journal", "callers", "state", "operation_seconds", "settings")
+        (self.consumer, self.host, broker, keys, callers, state, self.operations, self.operation_seconds, self.adapter) = _exact(
+            values, "consumer", "host", "broker", "journal", "callers", "state", "operations", "operation_seconds", "settings")
         self.url, self.user, password, self.inbox, self.ca_file = _exact(broker, "url", "user", "password_env", "inbox", "ca_file")
         self.journal_active, journal_keys = _exact(keys, "active", "keys")
         if type(callers) is not list or not callers or type(journal_keys) is not dict:
@@ -101,6 +97,7 @@ class Settings:
                 or not (self.ca_file is None or type(self.ca_file) is str and os.path.isabs(self.ca_file))
                 or type(state) is not str or not os.path.isabs(state)
                 or type(self.operation_seconds) is not int or not 1 <= self.operation_seconds <= 600
+                or type(self.operations) is not dict or not all(type(each) is str for each in self.operations.values())
                 or type(self.adapter) is not dict):
             raise ServiceError("the configuration has an invalid value")
         self.state = Path(state)
@@ -142,15 +139,6 @@ def private_directory(path: Path) -> Path:
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise ServiceError("the state directory must be private to this user")
     return path
-
-
-def load_adapter(path, spawn, settings) -> list[contract.Operation]:
-    spec = importlib.util.spec_from_file_location("ephemeral_adapter", path)
-    if spec is None:
-        raise ServiceError("the adapter is not a Python file")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return [contract.Operation(*each) for each in module.operations(spawn, settings)]
 
 
 class Service:
@@ -251,7 +239,7 @@ class Service:
             self.journal.close()
 
 
-def main(config, adapter) -> int:
+def main(config, *argv) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(name)s: %(message)s")
     logging.getLogger("nats").setLevel(logging.CRITICAL)
     os.umask(0o077)
@@ -259,7 +247,12 @@ def main(config, adapter) -> int:
         memory.refuse_dumps()
         settings = Settings.load(config)
         owner, fence = supervisor.adopt(settings.consumer)
-        service = Service(settings, load_adapter(adapter, owner.spawn, settings.adapter), owner=owner, fence=fence)
+        if not fence.swapless():
+            raise ServiceError("the service needs MemorySwapMax=0")  # the adapter's memory is not locked as this process's is
+        if shutil.which(argv[0]) is None:
+            raise ServiceError("the adapter is not a program")
+        operations = program.operations(argv, owner.spawn, settings.adapter, settings.operations, settings.operation_seconds)
+        service = Service(settings, operations, owner=owner, fence=fence)
         return 0 if asyncio.run(service.run()) else 1
     except (ServiceError, contract.ContractError, ownership.OwnershipError, containment.ContainmentError, memory.MemoryProtectionError, runtime.RuntimeUnavailable) as error:
         print(f"ephemeral service refused: {error}", file=sys.stderr)
@@ -267,7 +260,7 @@ def main(config, adapter) -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print("usage: service.py CONFIG ADAPTER", file=sys.stderr)
+    if len(sys.argv) < 3:
+        print("usage: service.py CONFIG PROGRAM [ARG...]", file=sys.stderr)
         raise SystemExit(2)
     raise SystemExit(main(*sys.argv[1:]))

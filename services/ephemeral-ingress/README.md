@@ -5,8 +5,8 @@ Both sides of `bb-ephemeral-1`
 a short-lived secret over core NATS, gets an opaque one-time handle, and puts
 only the handle in a durable command. The consumer redeems it in memory.
 
-The consumer is one owner program under a process supervisor, plus an adapter file for
-each operation; the producer is `bb-emit`. One command is registered,
+The consumer is one owner program under a process supervisor, plus the application's own
+adapter, a program in any language; the producer is `bb-emit`. One command is registered,
 `bloodbank.project.device.pair`, whose adapter is mobile-deploy-hub's. **Nothing is
 deployed, and no real secret may be sent** until the deployment gates below hold.
 
@@ -22,6 +22,7 @@ deployed, and no real secret may be sent** until the deployment gates below hold
 | `core.py` | Submit and execute |
 | `secret_producer.py` | The producer: read the secret, submit it, publish the command |
 | `nats_ingress.py`, `command_delivery.py`, `runtime.py` | NATS adapters, activation order, draining |
+| `program.py` | The adapter seam: what an adapter program is given and what counts as its answer |
 | `service.py` | The owner program for any consumer: configuration, broker login, checks at start, replies, route files |
 
 ## How the guarantees hold
@@ -49,28 +50,35 @@ A process that asks another daemon to act (`adb pair` talks to the adb server) c
 have an effect that outlives it. No process fence covers that. It is recorded as
 `execution_uncertain`, and the application reconciles the real state.
 
+The adapter holds the secret too, while it runs. No swap and a one-byte core limit cover
+it (a limit of 0 would still let a crash handler such as apport take a dump). Unlike the
+owner, it can be read by another process of the same user, so that user must be trusted.
+
 ## Using it for an operation
 
 1. Register the command schema on `ephemeral-profile-guard.v1.json`, and beside it
    `<entity>.<action>.reply.json` on `ephemeral-reply.v1.json`. Declare the consumer's
    staleness bound in `compose/nats/streams.json`.
-2. Write the adapter, one Python file that imports nothing from here:
+2. Write the adapter, a program in any language. It runs once per question or effect,
+   with one more argument, and answers with its exit code only:
 
-   ```python
-   def operations(spawn, settings):
-       return [(name, command_schema_id, authorize, perform)]
-   ```
+   | Argument | Standard input | Exit code |
+   | --- | --- | --- |
+   | `authorize` | one JSON line: `operation`, `caller`, `scope`, `settings` | 0 allowed, 1 not allowed, within 5 seconds |
+   | `perform` | one JSON line: `operation`, `scope`, `settings`; then the secret's bytes to the end | 0 done; anything else is `execution_uncertain`, and so is taking longer than `operation_seconds` |
 
-   `authorize(caller, scope)` reads trusted local state and runs again just before
-   `perform(scope, secret)`. Start child processes with `spawn`, wait for them in
-   `perform`, and take their argv from code, never from the command or the secret.
-   Returning means success; raising means `execution_uncertain`.
-3. Write the configuration. It holds no credentials, only the names of the environment
+   `authorize` reads trusted local state, and runs again just before `perform`. Its
+   output is discarded, because it could quote the secret. Keep the secret out of files, arguments and
+   environment variables, and wait for every process you start. Take their arguments
+   from code or a checked scope.
+3. Try it behind the real ingress, on a private broker: `try_program.py <program>` (its
+   docstring has the input).
+4. Write the configuration. It holds no credentials, only the names of the environment
    variables that do:
 
    ```json
    {"consumer": "...", "host": "...", "state": "/absolute/private/directory",
-    "operation_seconds": 60, "settings": {},
+    "operations": {"<name>": "<command schema id>"}, "operation_seconds": 60, "settings": {},
     "broker": {"url": "tls://...", "user": "...", "password_env": "...", "inbox": "_INBOX.<private prefix>", "ca_file": null},
     "journal": {"active": "1", "keys": {"1": "<variable>"}},
     "callers": [{"caller": "...", "key_id": "...", "key_env": "<variable>", "inbox": "_INBOX.<its own prefix>", "user": "..."}]}
@@ -78,9 +86,9 @@ have an effect that outlives it. No process fence covers that. It is recorded as
 
    `settings` goes to the adapter. A retired journal key stays listed for as long as
    records made with it do.
-4. Run it as the service, with `KillMode=mixed`, a finite `TimeoutStopSec` longer
-   than the operation, and enough `LimitMEMLOCK`:
-   `ExecStart=python3 supervisor.py <consumer> <lock directory> -- python3 service.py <config> <adapter>`
+5. Run it as the service, with `KillMode=mixed`, a finite `TimeoutStopSec` longer
+   than the operation, `MemorySwapMax=0`, enough `LimitMEMLOCK`, and no `LimitCORE=0`:
+   `ExecStart=python3 supervisor.py <consumer> <lock directory> -- python3 service.py <config> <program>`
 
 It starts only on an encrypted connection to a broker whose live streams store none of
 the private subjects. Then it writes `<state>/routes/<caller>.json`, the route file that

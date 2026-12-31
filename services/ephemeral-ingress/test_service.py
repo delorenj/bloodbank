@@ -39,7 +39,7 @@ ENVIRONMENT = {"FIXTURE_NATS": "service-password", "FIXTURE_JOURNAL": wire.b64en
 
 
 def values(**changes):
-    return {"consumer": CONSUMER, "host": "host", "state": "/nonexistent", "operation_seconds": 5, "settings": {},
+    return {"consumer": CONSUMER, "host": "host", "state": "/nonexistent", "operations": {"wireless_pair": PAIR}, "operation_seconds": 5, "settings": {},
             "broker": {"url": "tls://127.0.0.1:1", "user": "service", "password_env": "FIXTURE_NATS", "inbox": "_INBOX.service", "ca_file": None},
             "journal": {"active": "j", "keys": {"j": "FIXTURE_JOURNAL"}},
             "callers": [{"caller": "caller", "key_id": "signer", "key_env": "FIXTURE_CALLER", "inbox": "_INBOX.caller", "user": "caller"}], **changes}
@@ -53,7 +53,7 @@ class Effects(testkit.Effects):
     def authorize(self, caller, scope):
         return caller == "caller" and scope == SCOPE
 
-    def operations(self):
+    def operations(self, _spawn=None):
         return [contract.Operation("wireless_pair", PAIR, lambda *a: self.authorize(*a), lambda *a: self.perform(*a))]
 
 
@@ -77,6 +77,7 @@ class Configuration(unittest.TestCase):
             "a missing credential": {"callers": [{**caller, "key_env": "FIXTURE_ABSENT"}]},
             "a short key": {"callers": [{**caller, "key_env": "FIXTURE_SHORT"}]},
             "no callers": {"callers": []},
+            "an operation without a schema": {"operations": {"wireless_pair": None}},
             "an endless operation": {"operation_seconds": 86400},
             "a relative state directory": {"state": "state"},
         }.items():
@@ -94,7 +95,7 @@ class Configuration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "config.json"
             config.write_text(json.dumps(values(state=directory + "/state")))
-            done = subprocess.run([sys.executable, service.__file__, str(config), "/nonexistent.py"], env={**os.environ, **ENVIRONMENT}, capture_output=True, text=True, timeout=30)
+            done = subprocess.run([sys.executable, service.__file__, str(config), "/nonexistent"], env={**os.environ, **ENVIRONMENT}, capture_output=True, text=True, timeout=30)
             self.assertEqual((done.returncode, done.stderr), (75, "ephemeral service refused: not started by the supervisor\n"))
             self.assertFalse((Path(directory) / "state").exists())
 
@@ -174,7 +175,8 @@ class Live(unittest.IsolatedAsyncioTestCase):
 
     def make(self):
         settings = service.Settings(values(state=str(self.dir / "state"), broker={**values()["broker"], "url": self.url, "ca_file": self.cert}), dict(ENVIRONMENT))
-        return service.Service(settings, self.effects.operations(), owner=ownership.OwnerLock(self.dir, CONSUMER), fence=testkit.fence(CONSUMER))
+        owner = ownership.OwnerLock(self.dir, CONSUMER)
+        return service.Service(settings, self.effects.operations(owner.spawn), owner=owner, fence=testkit.fence(CONSUMER))
 
     @contextlib.asynccontextmanager
     async def running(self):

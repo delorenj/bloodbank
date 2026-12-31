@@ -37,7 +37,7 @@ def drain(_number, _frame):
 signal.signal(signal.SIGTERM, drain)
 while not (directory / "escaped").exists():
     time.sleep(0.01)
-(directory / "ready.tmp").write_text(json.dumps({"owner": os.getpid(), "supervisor": os.getppid()}))
+(directory / "ready.tmp").write_text(json.dumps({"owner": os.getpid(), "supervisor": os.getppid(), "swapless": fence.swapless()}))
 (directory / "ready.tmp").rename(directory / "ready")
 if mode == "exit":
     raise SystemExit(7)
