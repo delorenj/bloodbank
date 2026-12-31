@@ -261,7 +261,7 @@ def test_inventory_keeps_codex_native_trust_scoped_to_its_config_home(tmp_path, 
 
 def test_cli_discovery_works_with_user_service_path(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
     data = tmp_path / "mise"
     monkeypatch.setenv("MISE_DATA_DIR", str(data))
     copilot = data / "installs/node/26.5.0/bin/copilot"

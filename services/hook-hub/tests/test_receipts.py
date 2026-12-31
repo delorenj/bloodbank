@@ -287,7 +287,9 @@ def test_central_publisher_emits_one_event_for_duplicate_native_delivery(tmp_pat
                 body_start = wire.index(b"\r\n", header) + 2
                 size = int(wire[header:body_start].split()[-1])
                 captured.append(json.loads(wire[body_start:body_start + size]))
-                conn.sendall(b"PONG\r\n")
+                inbox = wire.split(b"SUB ", 1)[1].split(b" ", 1)[0]
+                ack = b'{"stream":"BLOODBANK_EVENTS","seq":1}'
+                conn.sendall(b"MSG " + inbox + b" 1 " + str(len(ack)).encode() + b"\r\n" + ack + b"\r\n")
         finally:
             listener.close()
 
@@ -313,7 +315,9 @@ def test_central_publisher_emits_one_event_for_duplicate_native_delivery(tmp_pat
             time.sleep(.02)
         assert receipt["status"] == "succeeded", receipt
         assert receipt["executions"][0]["handler_id"] == "bloodbank-publisher"
-        assert receipt["executions"][0]["publish_status"] == "sent"
+        execution = receipt["executions"][0]
+        assert execution["publish_status"] == "stored"
+        assert (execution["stream"], execution["seq"]) == ("BLOODBANK_EVENTS", 1)
         assert len(captured) == 1
         assert captured[0]["actor"]["cli"] == "codex"
         assert captured[0]["type"] == "bloodbank.agent.tool.completed"

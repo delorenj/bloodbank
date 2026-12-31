@@ -29,7 +29,7 @@ CALLS = [f"toolu_proc_{n}" for n in range(4)]
 
 
 class Broker:
-    """A NATS stand-in: records every PUB, answers PING (PONG) only once `acknowledge` is set."""
+    """A NATS stand-in: records every PUB and sends PubAck when allowed."""
 
     def __init__(self) -> None:
         self.sock = socket.socket()
@@ -72,7 +72,9 @@ class Broker:
                 with self.lock:
                     self.frames.append(json.loads(wire[start:start + size]))
                 if self.acknowledge.wait(9):
-                    conn.sendall(b"PONG\r\n")
+                    inbox = wire.split(b"SUB ", 1)[1].split(b" ", 1)[0]
+                    ack = b'{"stream":"BLOODBANK_EVENTS","seq":1}'
+                    conn.sendall(b"MSG " + inbox + b" 1 " + str(len(ack)).encode() + b"\r\n" + ack + b"\r\n")
             except (OSError, ValueError):
                 return
 
@@ -154,7 +156,7 @@ def test_a_real_restart_mid_queue_publishes_each_hook_once_by_event_id(tmp_path)
     assert sorted(wire.values()) == [1, 1, 1, 2]
     for item in store.history()["items"]:
         publisher = next(e for e in item["executions"] if e["handler_id"] == "bloodbank-publisher")
-        assert (publisher["status"], publisher["publish_status"]) == ("succeeded", "sent")
+        assert (publisher["status"], publisher["publish_status"], publisher["stream"], publisher["seq"]) == ("succeeded", "stored", "BLOODBANK_EVENTS", 1)
         assert publisher["event_id"] == publish_event_id(item["invocation_id"])
         assert not any(t["status"] == "interrupted" for t in store.detail(item["invocation_id"])["timeline"])
     wait_until(lambda: not list((tmp_path / "publish-spool").glob("spool-*.json")), 5, "spool files spent")

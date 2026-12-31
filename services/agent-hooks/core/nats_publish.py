@@ -1,9 +1,8 @@
-"""Stdlib-only NATS text-protocol publisher.
+"""Stdlib-only NATS text-protocol transports for one-shot agent hooks.
 
-Justified by the one-shot fire-and-forget shape of agent CLI hooks:
-open one TCP connection, PUB, drain with PING/PONG, close. No nats-py,
-no virtualenv, no extra install steps. The NATS wire protocol is simple
-enough that ~40 lines of socket code is fine.
+Lifecycle publication subscribes a unique inbox and validates a JetStream
+PubAck under one DNS-through-ack deadline. Deckard attention remains a separate,
+bounded core-NATS PUB/PING/PONG best-effort path; PONG is not storage proof.
 """
 from __future__ import annotations
 
@@ -256,13 +255,18 @@ def publish_stored(subject: str, body: bytes, *, client_name: str = "bloodbank-a
                         raise RuntimeError("malformed NATS message trailer")
                     if len(parts) < 4 or parts[1] != inbox.encode() or parts[2] != b"1":
                         continue
-                    if is_header and b" 503" in payload[:header_len].split(b"\r\n", 1)[0]:
-                        raise RuntimeError("NATS no responders")
+                    if is_header:
+                        header = payload[:header_len]
+                        if not header.endswith(b"\r\n\r\n"):
+                            raise RuntimeError("malformed NATS header")
+                        first = header.split(b"\r\n", 1)[0]
+                        if first != b"NATS/1.0":
+                            raise RuntimeError("NATS status response or malformed header")
                     try:
                         ack = json.loads(payload[header_len:])
                     except (ValueError, UnicodeDecodeError):
                         raise RuntimeError("malformed PubAck") from None
-                    if not isinstance(ack, dict) or ack.get("error") is not None:
+                    if not isinstance(ack, dict) or "error" in ack:
                         raise RuntimeError("JetStream rejected publish")
                     seq = ack.get("seq")
                     if ack.get("stream") != "BLOODBANK_EVENTS" or type(seq) is not int or seq <= 0:

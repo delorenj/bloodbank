@@ -66,7 +66,7 @@ def test_fragmented_ack():
     assert execute(send(b'{"stream":"BLOODBANK_EVENTS","seq":9}', fragment=True)) == {'stream': 'BLOODBANK_EVENTS', 'seq': 9}
 
 
-@pytest.mark.parametrize('payload', [b'{}', b'not-json', b'{"stream":"OTHER","seq":1}', b'{"stream":"BLOODBANK_EVENTS","seq":true}', b'{"error":{"code":500}}'])
+@pytest.mark.parametrize('payload', [b'{}', b'not-json', b'{"stream":"OTHER","seq":1}', b'{"stream":"BLOODBANK_EVENTS","seq":true}', b'{"stream":"BLOODBANK_EVENTS","seq":0}', b'{"stream":"BLOODBANK_EVENTS","seq":1,"error":null}', b'{"error":{"code":500}}'])
 def test_invalid_ack(payload):
     with pytest.raises(RuntimeError):
         execute(send(payload))
@@ -85,3 +85,23 @@ def test_pong_only_times_out():
 def test_eof():
     with pytest.raises(RuntimeError):
         execute(lambda conn, inbox: None)
+
+
+@pytest.mark.parametrize('header', [b'NATS/1.0 503 No Responders\r\n\r\n',
+                                     b'NATS/1.0 400 Bad Request\r\n\r\n',
+                                     b'garbage\r\n\r\n'])
+def test_header_status_cannot_claim_storage(header):
+    body = b'{"stream":"BLOODBANK_EVENTS","seq":1}'
+    def reply(conn, inbox):
+        conn.sendall(b'HMSG ' + inbox + b' 1 ' + str(len(header)).encode() + b' ' +
+                     str(len(header) + len(body)).encode() + b'\r\n' + header + body + b'\r\n')
+    with pytest.raises(RuntimeError):
+        execute(reply)
+
+
+def test_unrelated_reply_not_accepted():
+    def reply(conn, inbox):
+        send(b'{"stream":"BLOODBANK_EVENTS","seq":1}', subject=b'_INBOX.other')(conn, inbox)
+        time.sleep(.2)
+    with pytest.raises(SentUnacked):
+        execute(reply, .05)

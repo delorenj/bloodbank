@@ -1,18 +1,20 @@
-# BB-39 candidate checkpoint — incomplete
+# BB-39 candidate verification — incomplete
 
-Base: `eab8c66c0b241f0c1ee4bf97bc56958c4b7f1a3f`. This is an unfinished candidate, not an acceptance or release claim.
+Base `eab8c66c0b241f0c1ee4bf97bc56958c4b7f1a3f`; initial checkpoint `08fefd0f2d0c8f9d4aba838f53149eec9df35cdd`. This is not a landing or complete acceptance claim.
 
-The shared lifecycle transport uses a unique inbox and requires a positive integer PubAck from `BLOODBANK_EVENTS`; the separate Deckard publisher retains PING/PONG best effort. The hub carries optional stream and sequence through SQLite and observation projection, with nullable legacy fields. A timeout after send is reported as `sent_unacked`, not loss.
+The shared lifecycle publisher uses a unique inbox and requires a positive integer PubAck from `BLOODBANK_EVENTS`; Deckard attention retains bounded core-NATS best effort. SQLite receipt migration and observation projection carry nullable stream and sequence; `sent_unacked` does not claim loss. A later local error must not erase confirmed storage.
 
-## Executed checks
+## Executed evidence
 
-- `uv run --no-project --with pytest --with jsonschema python -m pytest -q services/hook-hub/tests/test_publisher_receipts.py services/hook-hub/tests/test_bb39_puback.py services/agent-hooks/tests/test_puback_bb39.py services/agent-hooks/tests/test_attention_transport.py services/agent-hooks/tests/test_attention_fanout.py services/agent-hooks/tests/test_turn_identity_survives_restart.py`: 58 passed, 8 subtests passed, with `BLOODBANK_ASM=false BB_HOOK_HUB=off` and active-profile scratch TMPDIR.
-- `test_observations.py -k 'not offline_observation_worker'`: 25 passed, 1 deselected. The complete run failed because the scratch-root-derived Unix socket exceeded the OS path length.
-- Disposable `nats:2-alpine` server on a random loopback port, memory-only stream, stopped after run: direct lifecycle transport event `c81c6b2a-eb3f-4c17-980b-0a5e15b123f3` received `BLOODBANK_EVENTS` seq 1; stream sequence retrieval returned the exact 134 bytes. An unmatched subject raised RuntimeError and had no sequence. This used a minimal synthetic event and the transport function, not the full hook/report/receipt path; it does not complete AC6.
-- `mise run smoketest:schemas` failed in project-artifact contracts: two tests initially patched the old publisher seam (subsequently updated) and one assumes `/usr/bin/python3` cannot import nats, contrary to this host. A retry with `PYTHONNOUSERSITE=1` instead could not import nats in the suite itself. Schema validation, naming and earlier component gates passed, but the full chain did not.
+All disposable data used active-profile scratch; no production broker or hooks were invoked. Logs are `bb39-*` under `/home/delorenj/.hermes/profiles/bloodbank-pm/cache/scratch`.
 
-## Required before handback as complete
+- `TMPDIR=$SCRATCH BLOODBANK_ASM=false BB_HOOK_HUB=off mise run smoketest:schemas` exited 0 (`bb39-schemas-final2.log`). This follows an earlier failed run caused by host-installed nats; the interpreter-negative test now uses an isolated stdlib venv.
+- Isolated full `services/agent-hooks/tests`: exit 0, 718 passed and 1293 subtests passed (`bb39-agent-full7.log`). Used scratch HOME/XDG/TMPDIR, ASM false, hub off, loopback port 1 and `SKILLEX_ALL_SKILLS=/home/delorenj/code/skillex/all-skills`.
+- Isolated relevant hook-hub tests (`test_bb39_puback.py test_publisher_receipts.py test_receipts.py test_observations.py test_publish_replay_process.py test_socket_activation.py`): exit 0, 72 passed (`bb39-hub-relevant.log`). Python 3.14 was used for socket activation; HOME/XDG/TMPDIR were scratch and broker default loopback port 1.
+- Full hook-hub suite: exit 1, 614 passed, 23 skipped, 212 subtests passed; one unrelated existing `test_crank_keys_guard.py::CrankKeysGuard::test_alias_unwrapping` failed (`bb39-hub-full8.log`). No guard code was changed.
+- `TMPDIR=$SCRATCH python3 ops/smoketest/bb39_jetstream_puback.py`: exit 0 (`bb39-canonical-integration-final.log`). Disposable `nats:2-alpine` container, random loopback port, memory-only stream, stopped on exit. Canonical `publish.py --client claude --hook PostToolUse --report` emitted event `c61ca50f-80b8-485a-96bb-6da9c11fe444`, acknowledged `BLOODBANK_EVENTS` seq 1; the retrieved 1375 bytes matched the pinned generated envelope exactly. Parsed report, reopened SQLite receipt, and schema-validated observation projection retained the same ID/status/stream/seq. An unmatched lifecycle subject reported failed, with no sequence, also persisted and projected.
+- Initial transport-only proof event `c81c6b2a-eb3f-4c17-980b-0a5e15b123f3`: 134 exact bytes at seq 1; unmatched subject rejected. This historical result is superseded by the canonical publisher proof above.
 
-Exercise full real lifecycle publisher/report to stream readback, test all negative reports through persisted receipts, DNS/connect/greeting deadlines including finite configuration edge cases, and post-publish errors. Run comprehensive isolated agent-hooks and hook-hub suites without touching live ASM/data; solve Unix socket path length without writing under `/tmp`. Resolve the schema gate's interpreter isolation and run all gates. Review transport message framing, timeout and replay semantics independently. The current commit is not ready for landing.
+## Remaining gaps
 
-Logs: active-profile scratch `bb39-focused-final.log`, `bb39-integration-final.log`, `bb39-observations.log`, `bb39-schemas.log`, `bb39-schemas-rerun.log`. Temporary integration runner is `bb39-integration.py` in the same scratch directory.
+The full negative matrix has not been exercised end-to-end through reports and persisted receipts: unrelated/malformed/fragmented broker responses, DNS/connect/greeting/ack deadlines, explicit errors, disabled/unsupported skips, and post-publish local failure need comprehensive correlated tests. Existing transport and focused receipt tests cover subsets only. Full hub suite retains the unrelated guard failure above. Independent SPEC and QUALITY reviews are still required. Do not treat this checkpoint as review-ready completion.
