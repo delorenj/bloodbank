@@ -138,9 +138,12 @@ class Live(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(temp.cleanup)
         self.dir, self.effects = Path(temp.name), Effects()
         await self.broker()
-        self.admin = await nats.connect(self.url, user="admin", password="admin-password", tls=ssl.create_default_context(cafile=self.cert), allow_reconnect=False, error_cb=quiet)
+        self.admin = await self.administrator()
         self.js = self.admin.jetstream()
         await self.js.add_stream(config=StreamConfig(name=service.STREAM, subjects=["bloodbank.cmd.>", "bloodbank.rpy.>"], storage=StorageType.FILE))
+
+    async def administrator(self):
+        return await nats.connect(self.url, user="admin", password="admin-password", tls=ssl.create_default_context(cafile=self.cert), allow_reconnect=False, error_cb=quiet)
 
     async def broker(self, tls=True):
         with socket.socket() as sock:

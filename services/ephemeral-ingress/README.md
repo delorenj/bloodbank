@@ -126,13 +126,31 @@ means the command was published but nothing could read its ids. 128+n: stopped b
 Type the secret only after the `Secret (not shown): ` prompt. As with any program,
 the terminal echoes what is typed before it, and the prompt discards that input.
 
+## The broker
+
+The open broker has no logins, so submissions go through a second, small one: TLS, a login
+per caller and consumer, no JetStream, joined to the open broker as a leaf. Submissions and
+their answers stay on it; commands, replies and JetStream cross. One command writes its
+configuration for all consumers, from the same files `service.py` reads:
+
+```sh
+python3 broker_config.py CONFIG... > ephemeral.conf        # never holds a password
+python3 broker_config.py --logins CONFIG... > logins       # the variables that do, one per line
+```
+
+`33god-platform/compose.yaml` has the server as `bloodbank-nats-ephemeral`, behind the
+profile `ephemeral`, so it is off. It reads `ephemeral.conf`, `logins`, `tls/cert.pem` and
+`tls/key.pem` from `BLOODBANK_EPHEMERAL_DIR` (default `~/.config/bloodbank/ephemeral`), and
+the passwords from the environment `docker compose` runs in, normally through `op run`. A
+password is 32 or more letters and digits, a letter first. The server does not start while one
+is missing or different; plain `nats-server` would accept an empty one. After adding a consumer or a caller, write both files again and recreate it.
+
 ## Before activation
 
 `service.py` checks what it can see from its own connection: encryption, the streams'
 subjects, the staleness entry, and that no two callers share a name, login, inbox or
 key. Per-caller broker permissions, account imports, key custody and a local-filesystem
-lock directory on the one designated host are deployment facts it cannot prove. How a
-caller's submit grant follows a restart is still open
+lock directory on the one designated host are deployment facts it cannot prove
 ([release gates](../../docs/contracts/ephemeral-secret-ingress.md#activation-decisions-and-release-gates)).
 
 ## Tests
@@ -140,6 +158,9 @@ caller's submit grant follows a restart is still open
 ```sh
 mise run test:ephemeral-ingress
 ```
+
+`test_broker_config.py` runs every service test a second time on a generated broker beside
+an open one.
 
 The containment tests start real transient user services. The NATS tests start a
 private server from `BB_NATS_SERVER`, `PATH`, or the local `nats:2.10-alpine`

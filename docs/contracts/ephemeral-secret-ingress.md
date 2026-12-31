@@ -48,6 +48,20 @@ need review. Core NATS publish is not a persistence guarantee when a stream
 matches it. No logs, wire taps, bridges or diagnostic subscribers may capture
 these payloads either.
 
+The open Bloodbank broker has no logins, so it cannot carry this namespace.
+Submissions use a second NATS server without JetStream, joined to the open one
+as a leaf node. It requires TLS and a login, and its leaf link refuses this
+namespace in both directions and never sends a caller's private inbox to the
+open side. The open broker therefore never carries a submission or its answer,
+and a stream, trace or client there can neither see one nor forge a submission.
+Commands, their replies and JetStream still cross. JetStream answers have to
+enter the private inboxes from the open side, so a client there can disturb a
+caller or a consumer with a forged answer; it learns no secret that way, and
+redemption still needs the caller's proof.
+[`broker_config.py`](../../services/ephemeral-ingress/broker_config.py) writes
+that server's whole configuration, permissions included, from the consumers'
+own configurations.
+
 NATS normally does **not** expose a trustworthy publisher principal to the
 subscriber. A plaintext caller or host field is not authentication. A viable
 baseline requires all of the following, provisioned before use:
@@ -55,10 +69,14 @@ baseline requires all of the following, provisioned before use:
 1. TLS with server authentication on every network hop, including clients to
    NATS and broker-to-broker links carrying the traffic. Broker authentication
    gives each caller its own non-shared credential and NATS authorization grants
-   it publish on only its own exact submit route(s). The consumer subscribes
-   only to its provisioned routes and maps the received subject to the caller
-   and allowed host/operation via trusted local configuration. No other
-   principal may publish to that route. Wildcard publish grants, shared caller
+   it publish on only its own submit route(s). Such a grant names the consumer
+   and the caller literally and has `*` for the instance, and only there: every
+   start draws a fresh instance token, so a grant for one exact route would end
+   with it. A submission for an instance that is gone reaches nobody. The
+   consumer subscribes only to its provisioned routes and maps the received
+   subject to the caller and allowed host/operation via trusted local
+   configuration. No other principal may publish to that route. Any wider
+   publish grant, such as `>` or a wildcard consumer or caller, shared caller
    credentials, untrusted account imports, or a route with an ambiguous mapping
    make it unsafe. Verify effective permissions, not just intended policy.
 2. The consumer is authorized for its instance and host. It authorizes the
@@ -480,11 +498,6 @@ requirements, not deferred format choices. Before enabling them:
 * Choose stricter operational timeout/rate limits and disposal scheduling; prove
   the prescribed single-owner lock, supervisor and fencing before activation.
   Five minutes is a handle maximum, not the command staleness bound.
-* Decide how a caller's submit grant follows a restart. Every start draws a fresh
-  instance token, and that token is part of the submit subject, so a grant for one
-  exact route ends with the instance. Either the broker is given the new route at
-  each start, or this contract is changed to allow a wildcard in the instance
-  position alone, with the consumer and the caller still literal. Neither is chosen.
 * Implement the mandated shared journal and each command's terminal reply mapping
   and external-state reconciliation; establish the effective retention horizon
   and how callers obtain a genuinely fresh secret.

@@ -32,7 +32,6 @@ services:
       - "/data/jetstream"
       - "-m"
       - "8222"
-      - "-DV"
     environment:
       BLOODBANK_NATS_URL: "nats://nats:4222"
     ports:
