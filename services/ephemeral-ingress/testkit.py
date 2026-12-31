@@ -63,10 +63,7 @@ def request(scope=SCOPE, instance="instance", secret=SECRET):
 
 
 def sign(envelope):
-    envelope = copy.deepcopy(envelope)
-    envelope["ephemeralproof"].pop("mac", None)
-    envelope["ephemeralproof"]["mac"] = wire.b64encode(wire._digest(SIGNING_KEY, wire.COMMAND_DOMAIN, envelope))
-    return envelope
+    return wire.sign_command(envelope, envelope["ephemeralproof"]["key_id"], SIGNING_KEY)
 
 
 def command(cid, handle, *, idem=None, instance="instance", when=None):

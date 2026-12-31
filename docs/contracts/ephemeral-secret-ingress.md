@@ -1,7 +1,8 @@
 # Ephemeral secret ingress and one-time handle contract
 
 **Status:** BB-84 specification. BB-85 implements the consumer side in
-[services/ephemeral-ingress](../../services/ephemeral-ingress/README.md); nothing
+[services/ephemeral-ingress](../../services/ephemeral-ingress/README.md), and
+BB-86 the producer side in `bb-emit --secret-stdin` / `--secret-tty`; nothing
 is deployed. The requirements below are normative for a conforming implementation; they do not
 change existing schemas, validators, stream configuration, or the
 [Bloodbank event naming contract](../event-naming.md). BB-85, BB-86, BB-87 and
@@ -397,10 +398,9 @@ streams, events, logs, metrics labels, traces, error reports or diagnostics.
 
 1. The producer obtains a fresh secret via protected stdin or an interactive
    TTY with echo disabled; never argv, environment variables, shell history,
-   temporary files, or ordinary stdout. `bb-emit` currently accepts JSON via
-   stdin or `--data`; that is **not** a secret ingress interface. BB-86 must
-   implement the protected intake and avoid terminal echo, error or subprocess
-   leakage. No secret-bearing example command is provided here.
+   temporary files, or ordinary stdout. `bb-emit --secret-stdin` and
+   `--secret-tty` (BB-86) do this; its ordinary JSON input via stdin or
+   `--data` is **not** a secret ingress interface.
 2. It allocates a command ID, selects an authorized target instance/host and
    operation, submits over its protected ingress route and receives a handle on
    its private reply inbox. An unconfirmed submission never causes command send.

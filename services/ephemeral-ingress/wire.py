@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import re
+import uuid
 from typing import Any
 
 VERSION = "bb-ephemeral-1"
@@ -108,6 +109,28 @@ def token(value: Any) -> bool:
     return type(value) is str and _TOKEN.fullmatch(value) is not None
 
 
+def uuid_ok(value: Any) -> bool:
+    try:
+        return type(value) is str and str(uuid.UUID(value)) == value
+    except (ValueError, AttributeError):
+        return False
+
+
+def scope_bytes(scope: Any) -> bytes:
+    if type(scope) is not dict or set(scope) != {"operation", "resource", "parameters"}:
+        raise WireError()
+    resource = scope["resource"]
+    if not token(scope["operation"]) or type(resource) is not dict or set(resource) != {"kind", "id"} or not token(resource["kind"]):
+        raise WireError()
+    identity = resource["id"]
+    if type(identity) is not str or not 1 <= len(identity) <= 128 or not all(33 <= ord(c) <= 126 for c in identity) or type(scope["parameters"]) is not dict:
+        raise WireError()
+    data = canonical(scope)
+    if len(data) > 4096:
+        raise WireError()
+    return data
+
+
 def b64encode(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
@@ -143,6 +166,13 @@ def _digest(key: bytes, domain: bytes, envelope: dict[str, Any]) -> bytes:
     if type(key) is not bytes or len(key) != 32:
         raise WireError()
     return hmac.digest(key, domain + canonical(envelope), hashlib.sha256)
+
+
+def sign_command(envelope: dict[str, Any], key_id: str, key: bytes) -> dict[str, Any]:
+    """Copy the envelope with the caller's proof over everything in it."""
+    unsigned = {**envelope, "ephemeralproof": {"version": VERSION, "key_id": key_id}}
+    mac = b64encode(_digest(key, COMMAND_DOMAIN, unsigned))
+    return {**unsigned, "ephemeralproof": {**unsigned["ephemeralproof"], "mac": mac}}
 
 
 def verify_command(envelope: dict[str, Any], key: bytes) -> bool:

@@ -198,11 +198,14 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider .
 
       - name: Ephemeral secret ingress suite
-        # Locks its memory, so the step lifts the runner's memlock limit; the pulled image gives the
-        # live-path tests their private nats-server.
+        # Locks its memory, so the step lifts the memlock limit of this shell and of the user service
+        # manager that starts the containment units; the pulled image gives the live-path tests their
+        # private nats-server.
         run: |
           docker pull -q nats:2.10-alpine
-          sudo prlimit --pid $$ --memlock=unlimited:unlimited
+          for pid in $$ "$(systemctl show "user@$(id -u)" -p MainPID --value)"; do
+            sudo prlimit --pid "$pid" --memlock=unlimited:unlimited
+          done
           python -m unittest discover -s services/ephemeral-ingress -p 'test_*.py'
 
   # ---------------------------------------------------------------------------

@@ -18,7 +18,7 @@ import ownership
 
 HERE = Path(__file__).resolve().parent
 UNIT = containment.unit_name("fixture")
-CONTAINED = ("KillMode=mixed", "TimeoutStopSec=10")
+CONTAINED = ("KillMode=mixed", "TimeoutStopSec=10", "LimitMEMLOCK=infinity")
 
 
 def user_manager():

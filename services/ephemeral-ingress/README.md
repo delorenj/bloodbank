@@ -1,11 +1,11 @@
-# Ephemeral secret ingress (BB-85)
+# Ephemeral secret ingress (BB-85, BB-86)
 
-The live-consumer side of `bb-ephemeral-1`
+Both sides of `bb-ephemeral-1`
 ([contract](../../docs/contracts/ephemeral-secret-ingress.md)): a caller submits
 a short-lived secret over core NATS, gets an opaque one-time handle, and puts
 only the handle in a durable command. The consumer redeems it in memory.
 
-It is a library plus a process supervisor. **Nothing is deployed, no operation is
+The consumer is a library plus a process supervisor; the producer is `bb-emit`. **Nothing is deployed, no operation is
 registered, and no real secret may be sent** until the deployment gates below hold.
 
 | File | Owns |
@@ -18,6 +18,7 @@ registered, and no real secret may be sent** until the deployment gates below ho
 | `containment.py` | Proof from systemd and cgroup v2 that an earlier owner is gone |
 | `supervisor.py` | The service's main process: lock, one owner, proven end |
 | `core.py` | Submit and execute |
+| `secret_producer.py` | The producer: read the secret, submit it, publish the command |
 | `nats_ingress.py`, `command_delivery.py`, `runtime.py` | NATS adapters, activation order, draining |
 
 ## How the guarantees hold
@@ -56,6 +57,32 @@ have an effect that outlives it. No process fence covers that. It is recorded as
 4. Run it as the service, with `KillMode=mixed`, a finite `TimeoutStopSec` longer
    than the operation, and enough `LimitMEMLOCK`:
    `ExecStart=python3 supervisor.py <consumer> <lock directory> -- <owner program>`
+
+## Sending a command with a secret
+
+```sh
+get-code | bb-emit --secret-stdin --secret-route route.json --kind command \
+  --type bloodbank.<domain>.<entity>.<action> --data '{"scope": {...}}'
+bb-emit --secret-tty ...   # asks on the terminal, without showing it
+```
+
+`--data` holds the scope only; `bb-emit` adds the secret reference and the proof. Add
+`--check` to validate everything without being asked for a secret. The route file
+holds no credentials:
+
+```json
+{"consumer": "...", "instance": "...", "host": "...", "caller": "...", "key_id": "...",
+ "inbox": "_INBOX.<private prefix>", "user": "<broker login>", "ca_file": null}
+```
+
+The caller's two provisioned credentials come from the environment, normally through
+`op run`: `BB_EPHEMERAL_SIGNING_KEY` (32 bytes, unpadded base64url) and
+`BB_EPHEMERAL_NATS_PASSWORD`. They are not the secret being sent. `--host` and
+`--port` name the broker, which must speak TLS.
+
+One line ending is stripped from the end of the secret, which may be 1 to 1024 bytes.
+Nothing is retried. Exit 1: no command was published. Exit 3: one may have been, so
+check its outcome before starting again with a fresh secret. 128+n: stopped by signal n.
 
 ## Before activation
 

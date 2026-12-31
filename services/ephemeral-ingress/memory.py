@@ -13,6 +13,21 @@ class MemoryProtectionError(RuntimeError):
     pass
 
 
+def refuse_dumps() -> None:
+    """Keep this process out of core dumps and other processes' reach."""
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        if sys.platform.startswith("linux"):
+            libc = ctypes.CDLL(None, use_errno=True)
+            # PR_SET_DUMPABLE, then PR_GET_DUMPABLE
+            if libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0:
+                raise MemoryProtectionError("memory protection unavailable")
+        if resource.getrlimit(resource.RLIMIT_CORE) != (0, 0):
+            raise MemoryProtectionError("memory protection unavailable")
+    except (OSError, ValueError):
+        raise MemoryProtectionError("memory protection unavailable") from None
+
+
 def protect() -> None:
     """Disable dumps and lock current and future pages, failing closed.
 
@@ -23,17 +38,9 @@ def protect() -> None:
     _protected_pid = None
     if not sys.platform.startswith("linux"):
         raise MemoryProtectionError("memory protection unavailable")
-    try:
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        libc = ctypes.CDLL(None, use_errno=True)
-        if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
-            raise MemoryProtectionError("memory protection unavailable")
-        if libc.mlockall(1 | 2) != 0:  # MCL_CURRENT | MCL_FUTURE
-            raise MemoryProtectionError("memory protection unavailable")
-        if resource.getrlimit(resource.RLIMIT_CORE) != (0, 0) or libc.prctl(3, 0, 0, 0, 0) != 0:
-            raise MemoryProtectionError("memory protection unavailable")
-    except (OSError, ValueError):
-        raise MemoryProtectionError("memory protection unavailable") from None
+    refuse_dumps()
+    if ctypes.CDLL(None, use_errno=True).mlockall(1 | 2) != 0:  # MCL_CURRENT | MCL_FUTURE
+        raise MemoryProtectionError("memory protection unavailable")
     _protected_pid = os.getpid()
 
 

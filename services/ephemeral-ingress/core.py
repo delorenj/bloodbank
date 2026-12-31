@@ -8,7 +8,6 @@ from __future__ import annotations
 import datetime as dt
 import threading
 import time
-import uuid
 
 import containment
 import contract
@@ -16,31 +15,10 @@ import memory
 import wire
 from ownership import OwnerLock, OwnershipLost
 from store import Store, wipe
+from wire import scope_bytes, uuid_ok
 
 # Producers on other hosts may run slightly ahead of this clock.
 CLOCK_SKEW_SECONDS = 5
-
-
-def uuid_ok(value):
-    try:
-        return type(value) is str and str(uuid.UUID(value)) == value
-    except (ValueError, AttributeError):
-        return False
-
-
-def scope_bytes(scope):
-    if type(scope) is not dict or set(scope) != {"operation", "resource", "parameters"}:
-        raise wire.WireError()
-    resource = scope["resource"]
-    if not wire.token(scope["operation"]) or type(resource) is not dict or set(resource) != {"kind", "id"} or not wire.token(resource["kind"]):
-        raise wire.WireError()
-    identity = resource["id"]
-    if type(identity) is not str or not 1 <= len(identity) <= 128 or not all(33 <= ord(c) <= 126 for c in identity) or type(scope["parameters"]) is not dict:
-        raise wire.WireError()
-    data = wire.canonical(scope)
-    if len(data) > 4096:
-        raise wire.WireError()
-    return data
 
 
 class Core:

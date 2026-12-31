@@ -68,7 +68,20 @@ same check every other producer answers to). A contract violation is a
 caller-side bug, so it exits non-zero regardless of --strict — the same split
 that already applies to a malformed --type.
 
+Secret commands (BB-86): --secret-stdin reads a short-lived secret from a pipe,
+--secret-tty asks for it on the terminal without showing it. The secret goes to
+the live consumer named in --secret-route over TLS; the published command
+carries only the one-time handle that came back. There is no flag, variable or
+file that takes the secret itself. Nothing is retried, and every failure exits
+non-zero whatever --strict says: 1 when no command was published, 3 when one may
+have been (check its outcome before trying again), 128+n on signal n.
+docs/contracts/ephemeral-secret-ingress.md has the rules,
+services/ephemeral-ingress/README.md the route file.
+
 Usage:
+  get-code | bb-emit --secret-stdin --secret-route route.json --kind command \
+    --type bloodbank.<domain>.<entity>.<action> --data '{"scope": {...}}'
+
   echo '{"transcription_id":"42","file_path":"/x.mp3","transcript_text":""}' \
     | bb-emit --type bloodbank.audio.transcription.completed
 
@@ -325,6 +338,48 @@ def _feedback_evidence(data):
             "error_code": fact_data.get("error_code") if isinstance(fact_data, dict) else None}
 
 
+_INGRESS_DIR = Path(__file__).resolve().parent.parent / "services" / "ephemeral-ingress"
+_STREAMS_FILE = Path(__file__).resolve().parent.parent / "compose" / "nats" / "streams.json"
+
+
+def _secret_command(envelope, route_path, environ):
+    """Everything that can be settled before a secret is asked for.
+
+    Returns the validated placeholder command and the function that sends the
+    real one. Raises SecretCommandError with a fixed message, never the input.
+    """
+    # Appended, not inserted: `core` must stay the agent-hooks package.
+    if str(_INGRESS_DIR) not in sys.path:
+        sys.path.append(str(_INGRESS_DIR))
+    import memory
+    import secret_producer as producer
+    from core.validate import _schemas_root, load_schema_for
+    try:
+        memory.refuse_dumps()
+    except memory.MemoryProtectionError:
+        raise producer.SecretCommandError("unprotected", "this process could not be kept out of core dumps; nothing was sent") from None
+    route = producer.Route.load(route_path, environ)
+    command = producer.prepare(envelope, route)
+    try:
+        schema_id = load_schema_for(envelope["type"])["$id"]
+    except (OSError, ValueError, KeyError):
+        raise producer.SecretCommandError("invalid_command", "the command's type has no registered schema") from None
+    valid = producer.require_registered(schema_id, command["data"]["scope"]["operation"], _schemas_root(), _STREAMS_FILE, route.inbox)
+    try:
+        _VALIDATE_ENVELOPE(command)
+        accepted = valid(command, command["subject"])
+    except EnvelopeInvalid:
+        accepted = False
+    if not accepted:
+        raise producer.SecretCommandError("invalid_command", "the command fails its registered schema; no secret was asked for")
+
+    def send(host, port, terminal):
+        return producer.send(
+            envelope, route, read=producer.read_terminal if terminal else producer.read_stdin, valid_command=valid,
+            connect=lambda chosen: producer.Connection(chosen, host, port), stream=_ACK_STREAMS["command"], terminal=terminal)
+    return command, send
+
+
 CARRIER_TRANSPORTS = frozenset({"sms", "mms", "rcs", "imessage"})
 
 
@@ -361,9 +416,14 @@ def main():
     # argparse's default diagnostics echo malformed argument values. Only the
     # offline evidence mode needs the private, fixed diagnostic on parser errors.
     evidence_requested = False
+    secret_requested = False
 
     class EvidenceParser(argparse.ArgumentParser):
         def error(self, message):
+            if secret_requested:
+                # The offending word may be the secret itself.
+                print("bb-emit: invalid arguments; a secret is never an argument, only stdin or the terminal", file=sys.stderr)
+                raise SystemExit(1)
             if evidence_requested:
                 print("bb-emit: feedback evidence unavailable", file=sys.stderr)
                 raise SystemExit(1)
@@ -417,6 +477,13 @@ def main():
     ap.add_argument("--print-ids", action="store_true",
                     help="after a successful publish (or --check), print one JSON line on stdout "
                          "with id, command_id, idempotency_key, correlationid, subject, type")
+    ap.add_argument("--secret-stdin", action="store_true",
+                    help="BB-86: read a short-lived secret from stdin, give it to the live consumer and publish "
+                         "the command with its one-time handle; needs --secret-route and --data")
+    ap.add_argument("--secret-tty", action="store_true",
+                    help="as --secret-stdin, but ask for the secret on the terminal without showing it")
+    ap.add_argument("--secret-route", metavar="PATH",
+                    help="JSON file naming the provisioned route to the consumer (no credentials in it)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=4222)
     ap.add_argument("--strict", action="store_true",
@@ -424,13 +491,14 @@ def main():
     # Select the private diagnostic using argparse's own option resolution,
     # including unique abbreviations and malformed --feedback-evidence=value.
     # This is done before parse_args so errors in any argv position are safe.
-    evidence_requested = False
     for token in sys.argv[1:]:
         if token == "--":
             break
         if not token.startswith("--"):
             continue
         matches = ap._get_option_tuples(token)
+        if token.startswith("--secret") or any(match[0].dest.startswith("secret_") for match in matches):
+            secret_requested = True
         if len(matches) == 1 and matches[0][0].dest == "feedback_evidence":
             evidence_requested = True
     a = ap.parse_args()
@@ -444,6 +512,21 @@ def main():
     # and reports success while nothing was ever published.
     fail_rc = 1 if a.strict else 0   # bus-boundary failures only
     usage_rc = 1                     # caller-side errors, always loud
+
+    secret_mode = a.secret_stdin or a.secret_tty
+    if secret_mode or a.secret_route is not None:
+        problem = None
+        if a.secret_stdin and a.secret_tty:
+            problem = "choose --secret-stdin or --secret-tty, not both"
+        elif not secret_mode or a.secret_route is None:
+            problem = "a secret command needs --secret-route and one of --secret-stdin or --secret-tty"
+        elif a.replay_envelope or a.feedback_submission or a.feedback_evidence or a.event_id is not None:
+            problem = "a secret command cannot be combined with --replay-envelope, --feedback-* or --id"
+        elif a.secret_stdin and a.data is None:
+            problem = "--secret-stdin needs --data, because stdin is the secret"
+        if problem:
+            print(f"bb-emit: {problem}", file=sys.stderr)
+            return usage_rc
 
     if a.replay_envelope:
         if (a.type is not None or a.data is not None or a.kind is not None or
@@ -487,7 +570,8 @@ def main():
         print(json.dumps({"id": envelope["id"], "type": event_type, "subject": subject, **receipt}, separators=(",", ":")))
         return 0
     if not a.type:
-        print("bb-emit: --type is required unless replaying an envelope", file=sys.stderr)
+        print("bb-emit: feedback evidence unavailable" if a.feedback_evidence
+              else "bb-emit: --type is required unless replaying an envelope", file=sys.stderr)
         return usage_rc
 
     if a.feedback_evidence:
@@ -711,6 +795,12 @@ def main():
                 envelope["idempotency_key"] = _DEVICE_ENROLL_KEY(data)
             except (KeyError, TypeError):
                 pass
+        if secret_mode:
+            # One submission, one command: every identity is the command_id.
+            envelope["id"] = envelope["idempotency_key"] = command_id
+            if not a.correlation:
+                correlationid = envelope["correlationid"] = (
+                    os.environ.get("BLOODBANK_CORRELATION_ID", "").strip() or command_id)
     if kind == "reply" and _DEVICE_ENROLL_TYPE is not None and ce_type == _DEVICE_ENROLL_TYPE:
         # A device.enroll reply is caused by its command and carries one id per (command, state),
         # so a reply the hub replays after a crash carries the same id and a reader dedupes on it.
@@ -733,7 +823,8 @@ def main():
         try:
             _ASSERT_CONTRACT(envelope)
         except ContractViolation as e:
-            print(f"bb-emit: envelope violates the naming contract: {e}", file=sys.stderr)
+            detail = "" if secret_mode else f": {e}"
+            print(f"bb-emit: envelope violates the naming contract{detail}", file=sys.stderr)
             print("bb-emit: run `bb contract` to see the legal domains, entities "
                   "and actions.", file=sys.stderr)
             return usage_rc
@@ -756,6 +847,33 @@ def main():
     if a.command_id is not None and kind != "command":
         print("bb-emit: --command-id only applies to --kind command", file=sys.stderr)
         return usage_rc
+
+    if secret_mode:
+        if kind != "command" or _VALIDATE_ENVELOPE is None:
+            print("bb-emit: a secret command needs --kind command" if kind != "command"
+                  else "bb-emit: contract validation is unavailable; no secret was asked for", file=sys.stderr)
+            return usage_rc
+        # Never a traceback or exception text from here on: fixed messages only.
+        rc = 1
+        try:
+            command, send_secret = _secret_command(envelope, a.secret_route, os.environ)
+            if not a.check:
+                rc = 3
+                receipt = send_secret(a.host, a.port, a.secret_tty)
+        except Exception as e:  # noqa: BLE001
+            code = getattr(e, "exit_code", None)
+            if code is None:
+                print("bb-emit: the secret command failed unexpectedly; "
+                      + ("no secret was asked for" if rc == 1 else f"check the outcome of {envelope['command_id']} before trying again"), file=sys.stderr)
+                return rc
+            print(f"bb-emit: {e}", file=sys.stderr)
+            return code
+        if not a.check:
+            print(f"bb-emit: published {ce_type} -> {subject} (command {envelope['command_id']}, {receipt['stream']} seq {receipt['seq']})", file=sys.stderr)
+            if a.print_ids:
+                print(_ids_line(receipt))
+            return 0
+        envelope = command
 
     if a.check:
         # Dry run. Everything above already ran, so a PASS here means the very
