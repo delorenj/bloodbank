@@ -63,6 +63,15 @@ curl --fail http://localhost:3000/docs/events/gib.game.session.opened/0.0.0/
 curl --fail http://localhost:3000/contracts/events/gib.game.session.opened/schemas/gib/game/session.opened.json
 ```
 
+Port 3000 is only the default. Set `BLOODBANK_EVENTCATALOG_PORT` in the ignored
+`compose/.env` when another service owns it. On big-chungus the catalog is
+`http://localhost:3073`, because `intelliforia-local-web-1` holds 3000.
+
+When a shared checkout has uncommitted schema edits, generate and build in a
+clean worktree at `origin/main` with `GIB_REPO` on a clean checkout, then copy
+`site/` (without `node_modules`) into the checkout that runs compose. The
+manifest then names committed bytes only.
+
 The configured consumer is nginx with the built directory mounted read-only;
 it does not consume the uncompiled source. For the handoff, retain the served
 manifest, URL, content revision and both source revisions, and verify rendered
