@@ -897,7 +897,14 @@ Scope is authorized-only: the device must already be authorized for adb on the h
 host, and both payloads are closed (in the schema and in `_assert_project_device_enroll`,
 so the stdlib publish path refuses a pairing code too; the pairing journey is MOBI-82).
 Command data: `platform` (`android|ios`), `device_name`, `requested_by`, and for
-android `model` + `serial`; optional `display_name`, `host`, `why`, `udid` (ios).
+android `model` + `serial`; optional `display_name`, `host`, `why`, `udid` (ios),
+and `kind` (`phone|tablet`). Omitted `kind` remains valid and follows legacy hub
+behavior. Failed `kind_conflict` replies carry `error.stored_kind` and
+`error.requested_kind`, each `phone|tablet`; those fields are not used for other
+errors. The kind selection does not change the idempotency key. Before any
+producer sends these fields or conflict replies, coordinate and verify that the
+hub's strict schema and stdlib validator copies accept them; source availability
+alone is not deployed availability. This contract does not activate a producer.
 The envelope id is the `command_id`, the correlation defaults to it, and
 `idempotency_key = uuid5(NAMESPACE_URL, "bloodbank.project.device.enroll|<platform>|<device_name>|<serial>|<udid>")`;
 `bb-emit` derives all three. A reply comes from `mobile-deploy-hub`, is caused by its

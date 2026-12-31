@@ -256,6 +256,22 @@ class TestVerifyEnvelopeSchema(unittest.TestCase):
         r = run(BB, "verify-envelope", "--schema", stdin="[]")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
+    def test_enrollment_kind_and_conflict(self):
+        env = self.envelope()
+        for value, accepted in (("phone", True), ("tablet", True), (None, False), ("watch", False)):
+            env["data"]["kind"] = value
+            r = run(BB, "verify-envelope", "--schema", stdin=json.dumps(env))
+            with self.subTest(kind=value):
+                self.assertEqual(r.returncode, 0 if accepted else 1, r.stdout + r.stderr)
+        reply_path = self.FIXTURE.with_name("project.device.enroll.reply.failed.json")
+        reply = json.loads(reply_path.read_text())
+        reply["data"]["error"].update(code="kind_conflict", stored_kind="phone", requested_kind="tablet")
+        r = run(BB, "verify-envelope", "--schema", stdin=json.dumps(reply))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        del reply["data"]["error"]["requested_kind"]
+        r = run(BB, "verify-envelope", "--schema", stdin=json.dumps(reply))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
     def test_a_missing_registered_schema_is_cannot_check_not_fail(self):
         # The checker's own fault must never read as a refusal of a valid command (exit 1 would make a consumer refuse it for good).
         import os

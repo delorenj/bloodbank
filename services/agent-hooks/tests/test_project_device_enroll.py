@@ -16,7 +16,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from jsonschema import Draft202012Validator, FormatChecker
+
 from core.validate import (  # noqa: E402
+    _build_registry,
+    load_schema_for,
     ContractViolation,
     assert_contract,
     project_device_enroll_idempotency_key,
@@ -202,6 +206,76 @@ class DeviceEnrollReplyTests(unittest.TestCase):
         env = load("reply.failed")
         env["data"]["error"]["stderr"] = "adb: error"
         refused(self, env, "error with extra fields")
+
+
+class DeviceEnrollKindParityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.schema = Draft202012Validator(
+            load_schema_for("bloodbank.project.device.enroll"),
+            registry=_build_registry(), format_checker=FormatChecker(),
+        )
+
+    def check_gates(self, env, accepted):
+        errors = list(self.schema.iter_errors(env))
+        self.assertEqual(not errors, accepted, [error.message for error in errors])
+        if accepted:
+            assert_contract(env)
+        else:
+            with self.assertRaises(ContractViolation):
+                assert_contract(env)
+
+    def test_command_kind_and_identity(self):
+        for fixture in COMMANDS:
+            original = load(fixture)
+            self.check_gates(original, True)
+            for value in ("phone", "tablet", "watch", "", None, True, 1, [], {}):
+                env = copy.deepcopy(original)
+                env["data"]["kind"] = value
+                with self.subTest(fixture=fixture, kind=value):
+                    self.check_gates(env, value in ("phone", "tablet"))
+                    self.assertEqual(project_device_enroll_idempotency_key(env["data"]), original["idempotency_key"])
+
+    def test_conflict_shapes_and_closed_error(self):
+        original = load("reply.failed")
+        self.check_gates(original, True)
+        for stored in ("phone", "tablet"):
+            for requested in ("phone", "tablet"):
+                env = copy.deepcopy(original)
+                env["data"]["error"].update(code="kind_conflict", stored_kind=stored, requested_kind=requested)
+                with self.subTest(stored=stored, requested=requested):
+                    self.check_gates(env, True)
+        valid = copy.deepcopy(original)
+        valid["data"]["error"].update(code="kind_conflict", stored_kind="phone", requested_kind="tablet")
+        for field in ("stored_kind", "requested_kind"):
+            for value in (None, "watch", "", True, 1, [], {}):
+                env = copy.deepcopy(valid)
+                env["data"]["error"][field] = value
+                with self.subTest(field=field, value=value):
+                    self.check_gates(env, False)
+            env = copy.deepcopy(valid)
+            del env["data"]["error"][field]
+            self.check_gates(env, False)
+            env = copy.deepcopy(original)
+            env["data"]["error"][field] = "phone"
+            self.check_gates(env, False)
+        for field, bad_values in (("message", (None, "", 1, "bad\x01text", "x" * 501)),
+                                  ("retryable", (None, "yes", 1))):
+            for value in bad_values:
+                env = copy.deepcopy(valid)
+                env["data"]["error"][field] = value
+                with self.subTest(field=field, value=repr(value)[:40]):
+                    self.check_gates(env, False)
+            env = copy.deepcopy(valid)
+            del env["data"]["error"][field]
+            self.check_gates(env, False)
+        env = copy.deepcopy(valid)
+        env["data"]["error"]["pairing_code"] = "123456"
+        self.check_gates(env, False)
+        env = copy.deepcopy(valid)
+        env["data"]["state"] = "unavailable"
+        reid(env)
+        self.check_gates(env, False)
 
 
 if __name__ == "__main__":

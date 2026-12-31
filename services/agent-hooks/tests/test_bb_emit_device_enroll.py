@@ -63,6 +63,16 @@ class BbEmitDeviceEnroll(unittest.TestCase):
                 self.assertIn(f"causationid   {reply['data']['command_id']}", proc.stdout)
                 self.assertIn("schema      yes", proc.stdout)
 
+    def test_kind_dry_run_keeps_device_identity(self):
+        cmd = fixture("command.android")
+        for kind in ("phone", "tablet"):
+            cmd["data"]["kind"] = kind
+            proc = run("--type", TYPE, "--kind", "command", "--command-id", cmd["command_id"], data=cmd["data"])
+            with self.subTest(kind=kind):
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                self.assertEqual(ids(proc)["idempotency_key"], cmd["idempotency_key"])
+                self.assertIn("schema      yes", proc.stdout)
+
     def test_pairing_material_is_refused(self):
         cmd = fixture("command.android")
         cmd["data"]["pairing_code"] = "123456"

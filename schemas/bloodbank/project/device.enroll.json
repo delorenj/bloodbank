@@ -144,7 +144,11 @@
             "android",
             "ios"
           ],
-          "description": "android: verified over adb and registered as kind phone. ios: always answered unavailable (no iOS enrollment exists)."
+          "description": "android: verified over adb and registered by the hub. ios: always answered unavailable (no iOS enrollment exists)."
+        },
+        "kind": {
+          "enum": ["phone", "tablet"],
+          "description": "Optional requested Registry device kind. Omission preserves legacy behavior."
         },
         "device_name": {
           "$ref": "#/$defs/device_name"
@@ -248,6 +252,9 @@
         }
       ]
     },
+    "device_kind": {
+      "enum": ["phone", "tablet"]
+    },
     "reply_error": {
       "type": "object",
       "additionalProperties": false,
@@ -257,6 +264,7 @@
             "invalid_request",
             "expired",
             "idempotency_conflict",
+            "kind_conflict",
             "identity_mismatch",
             "device_unreachable",
             "registry_collision",
@@ -277,13 +285,18 @@
         "retryable": {
           "type": "boolean",
           "description": "True when the same request may succeed later (device unplugged, Registry down)."
-        }
+        },
+        "stored_kind": {"$ref": "#/$defs/device_kind"},
+        "requested_kind": {"$ref": "#/$defs/device_kind"}
       },
       "required": [
         "code",
         "message",
         "retryable"
-      ]
+      ],
+      "if": {"properties": {"code": {"const": "kind_conflict"}}, "required": ["code"]},
+      "then": {"required": ["stored_kind", "requested_kind"]},
+      "else": {"not": {"anyOf": [{"required": ["stored_kind"]}, {"required": ["requested_kind"]}]}}
     },
     "reply_data": {
       "type": "object",

@@ -2173,13 +2173,14 @@ PROJECT_DEVICE_ENROLL_STATES = frozenset({"pending", "confirmed", "failed", "una
 # field too: bb-emit runs the JSON Schema only under --check, and this is what keeps a pairing code,
 # pairing handle or secret reference off the bus (authorized-only scope; the pairing journey is MOBI-82).
 PROJECT_DEVICE_ENROLL_COMMAND_KEYS = frozenset({
-    "platform", "device_name", "display_name", "model", "serial", "udid", "host", "why", "requested_by",
+    "platform", "device_name", "display_name", "model", "serial", "udid", "host", "why", "requested_by", "kind",
 })
 PROJECT_DEVICE_ENROLL_REPLY_KEYS = frozenset({
     "command_id", "idempotency_key", "device_name", "state", "device_id", "host", "already_enrolled",
     "event_ids", "error", "timestamp",
 })
-PROJECT_DEVICE_ENROLL_ERROR_KEYS = frozenset({"code", "message", "retryable"})
+PROJECT_DEVICE_ENROLL_ERROR_KEYS = frozenset({"code", "message", "retryable", "stored_kind", "requested_kind"})
+PROJECT_DEVICE_KINDS = frozenset({"phone", "tablet"})
 
 
 def project_device_enroll_idempotency_key(data: dict) -> str:
@@ -2236,7 +2237,22 @@ def _assert_project_device_enroll(envelope: dict) -> None:
             f"project device.enroll reply data.error carries unknown field(s) "
             f"{sorted(set(error) - PROJECT_DEVICE_ENROLL_ERROR_KEYS)}"
         )
+    if isinstance(error, dict):
+        conflict_fields = ("stored_kind", "requested_kind")
+        if error.get("code") == "kind_conflict":
+            message = error.get("message")
+            if (data.get("state") != "failed"
+                    or not isinstance(message, str) or not 1 <= len(message) <= 500
+                    or re.search(r"[\x00-\x08\x0b-\x1f\x7f]", message)
+                    or not isinstance(error.get("retryable"), bool)
+                    or any(not isinstance(error.get(field), str) or error[field] not in PROJECT_DEVICE_KINDS
+                           for field in conflict_fields)):
+                raise ContractViolation("project device.enroll kind_conflict requires a failed reply and complete error")
+        elif any(field in error for field in conflict_fields):
+            raise ContractViolation("project device.enroll kind fields are only valid for kind_conflict")
     if kind == "command":
+        if "kind" in data and (not isinstance(data["kind"], str) or data["kind"] not in PROJECT_DEVICE_KINDS):
+            raise ContractViolation("project device.enroll command data.kind must be phone or tablet")
         command_id = _create_uuid(envelope.get("command_id"), "device.enroll envelope.command_id")
         if envelope.get("id") != command_id:
             raise ContractViolation(

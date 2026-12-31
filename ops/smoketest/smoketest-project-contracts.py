@@ -476,7 +476,7 @@ class ProjectDeviceContractTests(unittest.TestCase):
 # MOBI-60: the device.enroll command/reply suites run with the device facts (unittest.main collects
 # every TestCase in this module's namespace).
 sys.path.insert(0, str(ROOT / "services" / "agent-hooks" / "tests"))
-from test_project_device_enroll import DeviceEnrollCommandTests, DeviceEnrollReplyTests  # noqa: E402,F401
+from test_project_device_enroll import DeviceEnrollCommandTests, DeviceEnrollReplyTests, DeviceEnrollKindParityTests  # noqa: E402,F401
 from test_bb_emit_device_enroll import BbEmitDeviceEnroll  # noqa: E402,F401
 from test_bb_emit_ack import BbEmitAck  # noqa: E402,F401
 
