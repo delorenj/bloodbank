@@ -19,9 +19,11 @@ Stdlib-only.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
+import tempfile
 import subprocess
 import sys
 import time
@@ -232,6 +234,49 @@ def _report(report: dict | None, status: str, reason: str | None = None,
         report.update(stream=ack["stream"], seq=ack["seq"])
 
 
+def _legacy_hold_path(session: SessionState, event_id: str) -> Path:
+    return session.path.parent / "publication-holds" / f"{event_id}.json"
+
+
+def _retain_legacy_hold(session: SessionState, event_id: str, ce_type: str) -> Path:
+    """Retain the original session bytes once, before later hooks can replace the ledger."""
+    path = _legacy_hold_path(session, event_id)
+    if path.exists():
+        existing = json.loads(path.read_text())
+        if existing.get("event_id") != event_id or not existing.get("session_state_base64"):
+            raise ValueError("existing hold is invalid")
+        return path
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parent = os.open(session.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+    raw = session.path.read_bytes()
+    record = {"version": 1, "reason": "legacy_envelope_unknown", "event_id": event_id,
+              "event_type": ce_type, "session_state_base64": base64.b64encode(raw).decode("ascii")}
+    fd, name = tempfile.mkstemp(prefix=".hold-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as out:
+            json.dump(record, out, separators=(",", ":"))
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.link(name, path)  # never replace the first retained evidence
+        except FileExistsError:
+            existing = json.loads(path.read_text())
+            if existing.get("event_id") != event_id or not existing.get("session_state_base64"):
+                raise ValueError("existing hold is invalid")
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    return path
+
+
 def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) -> int:
     """Execute the full publish pipeline for *adapter* with *argv*.
 
@@ -270,11 +315,36 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     session = SessionState(path=adapter.get_session_path(payload), native_id=native_id,
                            archive_dir=adapter.sessions_dir)
 
+    # Inspect the incoming ledger before reset, turn bookkeeping or shaping can
+    # overwrite it. A started legacy attempt without its prepared fact may
+    # already have been sent; no reconstruction can prove the original bytes.
+    # Test for the stable adapter-chosen ID as well as the hub pin. Some
+    # adapters self-root and can choose an ID different from the hub pin.
+    possible_id = adapter.get_event_id(session, ce_type, adapter.get_correlation_id(session, payload)) or pinned
+    done = session.replay_steps(pinned)
+    incomplete_id = session.incomplete_publication_id()
+    try:
+        # Retain even a different pending legacy ID before this new invocation
+        # can overwrite the session's single-slot ledger.
+        if incomplete_id:
+            _retain_legacy_hold(session, incomplete_id, ce_type if incomplete_id == pinned else "unknown")
+            if incomplete_id == pinned and possible_id and possible_id != pinned:
+                _retain_legacy_hold(session, possible_id, ce_type)
+        held_id = next((key for key in (pinned, possible_id)
+                        if pinned and key and _legacy_hold_path(session, key).exists()), None)
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        adapter.log(f"publication hold persistence failed id={incomplete_id or pinned} error={type(exc).__name__}")
+        _report(report, "failed", "legacy_hold_persist_failed", {"id": pinned, "type": ce_type}, publish_status="unknown")
+        return 1 if os.environ.get("BLOODBANK_HOOK_STRICT") == "1" else 0
+    if held_id:
+        _report(report, "failed", "legacy_envelope_unknown", {"id": pinned, "type": ce_type}, publish_status="unknown")
+        adapter.log(f"publication held id={pinned} reason=legacy_envelope_unknown; reconcile original envelope")
+        return 1 if os.environ.get("BLOODBANK_HOOK_STRICT") == "1" else 0
+
     resume = isinstance(payload, dict) and payload.get("source") == "resume"
     if adapter.should_reset_session(ce_type, hook_name) and not (resume and native_id == session.session_id):
         session.reset(native_id)
-    # What this publication (the hub's pinned event id) already did, when the hub replays it after a restart
-    # (DW-55): empty for a first run and for a publisher run outside the hub.
+    # Empty for a first run and for a publisher run outside the hub.
     done = session.replay_steps(pinned)
     if ce_type == "bloodbank.conversation.turn.started" and "turn" not in done:
         session.begin_turn(adapter.native_turn_id(payload), event_id=pinned)
@@ -304,9 +374,6 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
         envelope = session.publication_envelope(pinned)
         if envelope is None:
             native_cwd, named_agent = native_context(payload, cli=adapter.name)
-            # A prior publisher ledger without a saved envelope predates this rollout.
-            # Do not add new attribution fields to that legacy fact on its retry.
-            legacy_replay = bool(pinned and done)
             envelope = build_envelope(
                 ce_type=ce_type,
                 kind="event",
@@ -322,7 +389,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
                 occurred_at=observed_time(),
                 attribution=resolve_attribution(cwd=native_cwd, agent=named_agent,
                                                 service=adapter.service)
-                            if ce_type.startswith("bloodbank.agent.") and not legacy_replay else None,
+                            if ce_type.startswith("bloodbank.agent.") else None,
                 ephemeral=ephemeral_context(
                     cwd=session.working_directory,
                     harness=adapter.name,

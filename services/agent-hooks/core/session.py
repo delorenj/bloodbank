@@ -212,6 +212,17 @@ class SessionState:
             return set()
         return {s for s in ledger.get("steps", []) if isinstance(s, str)}
 
+    def incomplete_publication_id(self) -> str | None:
+        """Find a ledger whose original prepared fact is no longer available."""
+        ledger = self._data.get("replay_ledger")
+        if not isinstance(ledger, dict) or not ledger.get("steps"):
+            return None
+        try:
+            event_id = str(uuid.UUID(ledger.get("event_id")))
+        except (ValueError, TypeError, AttributeError):
+            return None
+        return event_id if self.publication_envelope(event_id) is None else None
+
     def _note_step(self, event_id: str | None, step: str) -> None:
         if not event_id:
             return

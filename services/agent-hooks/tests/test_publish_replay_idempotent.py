@@ -13,6 +13,8 @@ Each test runs the real claude publisher as a subprocess against a fake NATS ser
 """
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import socket
@@ -139,6 +141,80 @@ class ReplayIdempotent(unittest.TestCase):
         frame, = self.nats.published()
         self.assertIn(json.dumps(prepared).encode(), frame)
 
+    def test_old_producer_incomplete_ledger_is_durably_held(self):
+        # Execute the actual BB-39 base producer, then model the older-format
+        # missing-prepared crash state from its recorded output.
+        import tarfile
+        root = HERE.parents[1]
+        archive = subprocess.run(["git", "archive", "602bad966f0a301c844ab96f706fe1d3ae5654d9",
+                                  "services/agent-hooks"], cwd=root, capture_output=True, check=True).stdout
+        old = Path(self.home, "old")
+        old.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(old, filter="data")
+        payload = {"session_id": "s1", "prompt": "hi", "hook_event_name": "UserPromptSubmit", "cwd": self.home}
+        env = {**os.environ, "HOME": self.home, "XDG_STATE_HOME": self.home + "/st",
+               "BLOODBANK_NATS_HOST": "127.0.0.1", "BLOODBANK_NATS_PORT": str(self.nats.port),
+               "BB_HOOK_HUB": "off", "BB_HOOK_OWNERSHIP": self.home + "/none",
+               "REDIS_URL": "redis://127.0.0.1:1", "BLOODBANK_ENABLED": "true",
+               "BLOODBANK_ASM": "false", "BB_HOOK_EVENT_ID": EVENT_ID, "PYTHONDONTWRITEBYTECODE": "1"}
+        result = subprocess.run([sys.executable, str(old / "services/agent-hooks/claude/publish.py"), "UserPromptSubmit"],
+                                input=json.dumps(payload).encode(), env=env, cwd=self.home, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        frame, = self.nats.published()
+        prior, = [json.loads(line) for line in frame.split(b"\r\n") if line.startswith(b'{') and b'"specversion"' in line]
+        self.assertEqual(prior["id"], EVENT_ID)
+        self.assertEqual(prior["traceparent"], "00-00000000000000000000000000000000-0000000000000000-00")
+        self.assertIn(f"Nats-Msg-Id: {EVENT_ID}".encode(), frame)
+        path, = Path(self.home, "st/33god/agent-hooks/claude/sessions").glob("*.json")
+        state = json.loads(path.read_text())
+        state.pop("prepared_publication")
+        state["replay_ledger"]["steps"] = [s for s in state["replay_ledger"]["steps"] if s not in ("published", "post")]
+        state["last_event_id"] = ""
+        legacy_bytes = json.dumps(state).encode()
+        path.write_bytes(legacy_bytes)
+        # The canonical report is what the hub journals; no reconstructed send.
+        command = [sys.executable, str(HERE / "publish.py"), "--client", "claude", "--hook", "UserPromptSubmit", "--report"]
+        def attempt():
+            result = subprocess.run(command, input=json.dumps(payload).encode(), env=env, cwd=self.home,
+                                    capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        report = attempt()
+        self.assertEqual((report["status"], report["reason"], report["publish_status"], report["event_id"]),
+                         ("failed", "legacy_envelope_unknown", "unknown", EVENT_ID))
+        self.assertEqual(path.read_bytes(), legacy_bytes)
+        hold = path.parent / "publication-holds" / f"{EVENT_ID}.json"
+        held = hold.read_bytes()
+        self.assertEqual(base64.b64decode(json.loads(held)["session_state_base64"]), legacy_bytes)
+        self.assertEqual(len(self.nats.published()), 1)
+        # A later healthy fact can advance the session without destroying the hold;
+        # retrying the old ID must still refuse after the single-slot ledger moves.
+        new_id = "22222222-2222-5333-8444-555555555555"
+        self.run_publisher(event_id=new_id, payload=payload)
+        self.assertEqual(len(self.nats.published()), 2)
+        new_frame = self.nats.published()[1]
+        new_event, = [json.loads(line) for line in new_frame.split(b"\r\n") if line.startswith(b'{') and b'"specversion"' in line]
+        self.assertEqual(new_event["id"], new_id)
+        self.assertNotIn("traceparent", new_event)
+        self.assertEqual(attempt()["reason"], "legacy_envelope_unknown")
+        self.assertEqual(len(self.nats.published()), 2)
+        self.assertEqual(hold.read_bytes(), held)
+
+    def test_new_fact_first_retains_other_incomplete_legacy_ledger(self):
+        self.run_publisher(port=dead_port())
+        path, = Path(self.home, "st/33god/agent-hooks/claude/sessions").glob("*.json")
+        state = json.loads(path.read_text())
+        state.pop("prepared_publication")
+        original = json.dumps(state).encode()
+        path.write_bytes(original)
+        new_id = "22222222-2222-5333-8444-555555555555"
+        self.run_publisher(event_id=new_id)
+        hold = path.parent / "publication-holds" / f"{EVENT_ID}.json"
+        self.assertEqual(base64.b64decode(json.loads(hold.read_text())["session_state_base64"]), original)
+        self.run_publisher(event_id=EVENT_ID)
+        self.assertEqual(self.ids(), [new_id.encode()])
+
     def test_prepared_legacy_envelope_retry_preserves_traceparent(self):
         payload = {"session_id": "s1", "tool_name": "Bash", "tool_input": {},
                    "hook_event_name": "PostToolUse", "cwd": self.home}
@@ -150,7 +226,8 @@ class ReplayIdempotent(unittest.TestCase):
         path.write_text(json.dumps(state))
         self.run_publisher("PostToolUse", payload=payload)
         frame, = self.nats.published()
-        self.assertIn(json.dumps(prepared).encode(), frame)
+        wire = next(line for line in frame.split(b"\r\n") if line.startswith(b'{') and b'"specversion"' in line)
+        self.assertEqual(wire, json.dumps(prepared).encode())
         self.assertEqual(self.session()["prepared_publication"]["envelope"], prepared)
 
     def test_new_stop_wire_reaches_turn_enricher_without_traceparent(self):
