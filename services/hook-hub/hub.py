@@ -1099,12 +1099,23 @@ class Server:
         except Exception as exc:
             warn(f"receipt attribution unavailable: {error_name(exc)}")
             value, kind = "hook-hub", "service"
+        referenced = None
+        try:
+            from core.attribution import fresh_registry, verified_workspace_project
+            binding = self.cfg.bindings.get((req.get("cli"), req.get("native")))
+            if binding and binding.get("support_status", "supported") == "supported":
+                registry = await asyncio.to_thread(fresh_registry)
+                if registry is not None:
+                    referenced = await asyncio.to_thread(verified_workspace_project, req.get("payload"),
+                                                         cli=req.get("cli"), registry=registry)
+        except Exception as exc:
+            warn(f"referenced workspace unavailable: {error_name(exc)}")
         # A temporary journal lock must not strand all revisions until restart.
         # Retry only in this background task, retaining the resolved pair and
         # never adding latency to the native hook response.
         for attempt in range(4):
             try:
-                await self.journal("pin_attribution", iid, value, kind)
+                await self.journal("pin_attribution", iid, value, kind, referenced)
                 self.observations.wake.set()
                 return
             except Exception as exc:

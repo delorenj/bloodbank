@@ -195,6 +195,7 @@ class ReceiptStore:
             # Attribution is pinned once, off the native response path. NULL/NULL
             # preserves old rows and identifies a new row awaiting resolution.
             for name, sql_type in (("project", "TEXT"), ("project_kind", "TEXT"),
+                                   ("referenced_project", "TEXT"),
                                    ("attribution_pending", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in columns:
                     try:
@@ -392,15 +393,19 @@ class ReceiptStore:
             self._observe(db, invocation["invocation_id"], at)
             return fresh
 
-    def pin_attribution(self, iid: str, value: str, kind: str) -> bool:
+    def pin_attribution(self, iid: str, value: str, kind: str, referenced_project: str | None = None) -> bool:
         """Resolve once; subsequent revisions and duplicate deliveries keep the pair."""
+        if referenced_project is not None:
+            from core.attribution import _id
+            if not _id(referenced_project):
+                raise ValueError("invalid referenced project")
         if not isinstance(value, str) or not value or "\x00" in value or kind not in {
             "project", "domain", "agent", "directory", "service"
         }:
             raise ValueError("invalid attribution")
         with self.connect() as db:
-            cur = db.execute("""UPDATE invocations SET project=?, project_kind=?, attribution_pending=0
-                WHERE invocation_id=? AND attribution_pending=1""", (value, kind, iid))
+            cur = db.execute("""UPDATE invocations SET project=?, project_kind=?, referenced_project=?, attribution_pending=0
+                WHERE invocation_id=? AND attribution_pending=1""", (value, kind, referenced_project, iid))
             if cur.rowcount:
                 self._observe(db, iid, now_iso())
             return bool(cur.rowcount)
@@ -654,6 +659,7 @@ class ReceiptStore:
         # Read using the SAME transaction as the receipt mutation. A process
         # crash can leave both committed or neither, never a missing fact.
         item = dict(db.execute("SELECT * FROM invocations WHERE invocation_id=?", (iid,)).fetchone())
+        referenced_project = item.pop("referenced_project", None)
         if item.pop("attribution_pending", 0):
             return
         # Preserve legacy invocation shape and previously saved outbox bytes.
@@ -667,7 +673,8 @@ class ReceiptStore:
         item["timeline"] = [dict(r) for r in reversed(timeline)]
         item["timeline_total"] = db.execute("SELECT COUNT(*) FROM receipt_events WHERE invocation_id=?", (iid,)).fetchone()[0]
         item["timeline_truncated"] = item["timeline_total"] > len(timeline)
-        data = {"invocation": item, **({"backfill": True} if backfill else {})}
+        data = {"invocation": item, **({"project": referenced_project} if referenced_project else {}),
+                **({"backfill": True} if backfill else {})}
         settled = item["status"] != "received" and not any(
             execution["status"] in PENDING_EXECUTION for execution in item["executions"])
         sequence = self._enqueue(db, INVOCATION_TYPE, data, at, key="invocation:" + iid, settled=settled)
