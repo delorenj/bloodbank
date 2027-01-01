@@ -1,4 +1,6 @@
-# BB-113 execution — source candidate
+# BB-113 execution — historical source candidate
+
+**Final disposition:** The candidate notes below are historical, including the early omission/consumer gap and unreviewed status. The accepted three-state carrier uses explicit null for looked-but-unknown and omission only for legacy never-looked receipts; CANDYS-113 supplied the consumer contract. Exact reviewed source and integration evidence are recorded in `bb-113-handback.md` and `bb-113-review.md`. No live deployment is claimed.
 
 Pillar `belsky-doctrine`: strict referenced-workspace attribution is shared for supported native hooks; identity remains owned by PJangler and existing Bloodbank resolver.
 

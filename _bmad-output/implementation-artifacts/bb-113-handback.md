@@ -1,4 +1,4 @@
-# BB-113 candidate handback — repair round, not accepted
+# BB-113 handback — accepted source, no live deployment
 
 Pillar `belsky-doctrine`: native workspace attribution is shared for supported hooks; project identity remains PJangler-owned.
 
@@ -49,6 +49,8 @@ The real-socket regression sets the cap to two, injects persistent accounting fa
 - `PYTHONNOUSERSITE=1 "$TMPDIR/bb113-venv/bin/python" -m pytest services/hook-hub/tests/test_duplicate_coalescing.py services/hook-hub/tests/test_referenced_workspace.py services/hook-hub/tests/test_observations.py services/agent-hooks/tests/test_attribution.py services/hook-hub/tests/test_receipts.py services/hook-hub/tests/test_publisher_receipts.py services/hook-hub/tests/test_bb39_matrix.py -q --basetemp="$TMPDIR/b113-cap-final-focused"`: exit 0, 130 passed.
 - `PYTHONNOUSERSITE=1 MISE_DISABLE_TOOLS=python PATH="$TMPDIR/bb113-venv/bin:$PATH" PYTEST_ADDOPTS="--basetemp=$TMPDIR/b113-cap-final-hub" mise run hub:test`: exit 0, 49 passed, 2 subtests.
 
-## Next
+## Source delivery and remaining scope
 
-One narrow independent QUALITY review of the exact final commit; no main landing, installation, live-service change, history rewrite, board write or deployment in this worker turn.
+Exact source `a488832164225afc233e2fbbffd9ab7a7a46ef96` passed independent SPEC and narrow QUALITY reviews; see `bb-113-review.md`. It was merged without source edits in integration commit `a1a3f3add649a10a99a6e19181d4b53f4740898f`, with prior main `ddefff739fed229ef70b9b104399c8ffbc57a8fb` as first parent. In that integration tree, `mise run hub:test` passed 49 tests and 2 subtests; seven focused suites passed 130 tests; the unchanged `mise run smoketest:schemas` passed with 263 schemas, 250 consistency checks and 76 hook bindings. All exited 0 using the isolated Python environment and private fixtures.
+
+The source delivery is not an installation or live acceptance: no native clients, production registry, service deployment, historical data or subscriptions were changed or tested live. Duplicate accounting and fail-open durability limitations above remain.
