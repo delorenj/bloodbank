@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import importlib.util
@@ -70,6 +71,11 @@ MAX_REQUEST_BYTES = 4 << 20
 READ_CHUNK = 1 << 18
 ASYNC_SLOTS = int(os.environ.get("HOOK_HUB_ASYNC_SLOTS", "8"))
 PUBLISH_SLOTS = max(1, int(os.environ.get("HOOK_HUB_PUBLISH_SLOTS", "2")))
+# Admission includes running resolution and journal retries: no unbounded queue of
+# native payloads or work submitted to the executor under registry contention.
+ATTRIBUTION_SLOTS = 4
+# Duplicate accounting is best-effort, payload-free and bounded across IDs.
+DUPLICATE_AGGREGATE_LIMIT = 512
 SHUTDOWN_GRACE = min(2.0, max(0.0, float(os.environ.get("HOOK_HUB_SHUTDOWN_GRACE", "2.0"))))
 SYNC_BUDGET = float(os.environ.get("HOOK_HUB_SYNC_BUDGET", "2.5"))
 MAX_SYNC_BUDGET = float(os.environ.get("HOOK_HUB_MAX_SYNC_BUDGET", "14.0"))
@@ -715,11 +721,23 @@ class Server:
         self.cfg = Config()
         self.slots = asyncio.Semaphore(ASYNC_SLOTS)
         self.publish_slots = asyncio.Semaphore(PUBLISH_SLOTS)
+        self.attribution_pool = ThreadPoolExecutor(max_workers=ATTRIBUTION_SLOTS, thread_name_prefix="hook-attribution")
+        self.attribution_tasks: set[asyncio.Task] = set()
+        self.attribution_active: set[str] = set()
+        self.attribution_admissions: dict[str, int] = {}
+        self.attribution_reserved = 0
+        self.fallback_task: asyncio.Task | None = None
+        self.fallback_wake = asyncio.Event()
         self.background: set[asyncio.Task] = set()
         self.connections: set[asyncio.Task] = set()
         self.draining = False
         self.pending: dict[str, asyncio.Future] = {}
+        self.duplicate_counts: dict[str, int] = {}
+        self.duplicate_done: dict[str, asyncio.Future] = {}
+        self.duplicate_flusher: asyncio.Task | None = None
+        self.duplicate_retry_after = 0.0
         self.replies: OrderedDict[str, dict] = OrderedDict()
+        self.unjournaled_replies: set[str] = set()
         self.session_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self.session_tasks: dict[tuple[str, str], dict[asyncio.Task, str]] = {}
         self.store = ReceiptStore(RECEIPT_PATH, debounce=OBSERVATION_DEBOUNCE,
@@ -753,13 +771,17 @@ class Server:
         self.inflight: dict[tuple[str, str], tuple[str, HandlerResult, int] | None] = {}
         self.unrecorded_selections: dict[str, tuple[list[tuple[str, str, str | None]], int]] = {}
         self.accountability = {"journal_failures": 0, "unjournaled_invocations": 0,
-                               "outcomes_rewritten": 0, "outcomes_abandoned": 0, "orphaned": 0}
+                               "outcomes_rewritten": 0, "outcomes_abandoned": 0, "orphaned": 0,
+                               "duplicate_accounting_dropped": 0}
 
-    async def journal(self, method: str, *args, **kwargs):
+    async def journal(self, method: str, *args, _native: bool = False, **kwargs):
         try:
-            result = await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
+            if _native:
+                result = await asyncio.to_thread(self.store.native_call, method, *args, **kwargs)
+            else:
+                result = await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
             self.journal_error = None
-            if method in {"claim", "select", "select_all", "update", "finish", "interrupt", "interrupt_pending",
+            if method in {"claim", "record_duplicate", "select", "select_all", "update", "finish", "interrupt", "interrupt_pending",
                           "observe_snapshot", "orphan", "spool"}:
                 self.observations.wake.set()
             return result
@@ -776,7 +798,7 @@ class Server:
         handler is never silently lost between two receipts (DW-55).
         """
         try:
-            await self.journal(method, iid, *args, **kwargs)
+            await self.journal(method, iid, *args, _native=True, **kwargs)
             return True
         except asyncio.CancelledError:
             raise
@@ -920,7 +942,15 @@ class Server:
                 break
             await asyncio.wait(active, timeout=max(0.0, deadline - time.monotonic()),
                                return_when=asyncio.FIRST_COMPLETED)
+        # A duplicate flusher may have failed while the journal was busy.
+        # Give its coalesced counts one final bounded-drain attempt.
+        self.start_duplicate_flusher(force=True)
         remaining = {task for task in self.connections | self.background if not task.done()}
+        if self.duplicate_flusher in remaining and time.monotonic() < deadline:
+            await asyncio.wait({self.duplicate_flusher}, timeout=max(0.0, deadline - time.monotonic()))
+            remaining = {task for task in self.connections | self.background if not task.done()}
+        if self.duplicate_counts:
+            warn(f"shutdown leaving {sum(self.duplicate_counts.values())} duplicate counts unrecorded")
         # Publisher work still queued or running is written down before anything is cancelled, so the
         # next hub publishes it instead of the stop losing it (DW-55).
         spooled_tasks = {w["task"] for key, w in self.publish_work.items()
@@ -939,6 +969,7 @@ class Server:
                 # The spool file is the authority: the next start keeps these rows pending anyway.
                 warn(f"receipt spool lost: {len(spooled)} publishers stay as they are ({error_name(exc)})")
         await self.journal("interrupt_pending", keep=sorted(spooled))
+        self.attribution_pool.shutdown(wait=False, cancel_futures=True)
         log(f"shutdown drain finished; spooled {len(spooled)} publishers for replay; "
             f"interrupted {len(remaining - spooled_tasks)} remaining tasks")
 
@@ -1013,6 +1044,26 @@ class Server:
            with nothing left running is settled. Whatever loses a handler in
            future (a dropped task, a dispatch bug), it cannot vanish silently.
         """
+        # Retry coalesced duplicate counts after transient journal failures.
+        self.start_duplicate_flusher()
+        # Revisit durable pending pins only after their owning worker has ended.
+        # Context is intentionally not retained; unresolved rows become unknown.
+        try:
+            pending_pins = await self.journal("pending_attribution")
+            for iid, state in pending_pins:
+                if state == 1 and iid not in self.attribution_active and iid not in self.attribution_admissions:
+                    try:
+                        await self.journal("pin_attribution", iid, "hook-hub", "service", None)
+                        self.observations.wake.set()
+                    except Exception as exc:
+                        warn(f"attribution pin retry deferred: {error_name(exc)}")
+            if any(state == 2 for _, state in pending_pins):
+                self.fallback_wake.set()
+                if self.fallback_task is None or self.fallback_task.done():
+                    self.fallback_task = self.task(self.drain_fallback_attribution())
+        except Exception as exc:
+            warn(f"attribution reconciliation deferred: {error_name(exc)}")
+
         for iid, (rows, attempts) in list(self.unrecorded_selections.items()):
             try:
                 await self.journal("select_all", iid, rows)
@@ -1089,8 +1140,8 @@ class Server:
             "timeout_ms": 10000,
         })
 
-    async def resolve_receipt_attribution(self, iid: str, req: dict[str, Any]) -> None:
-        """Resolve a receipt once after claim, without delaying the native reply."""
+    def _resolve_attribution(self, req: dict[str, Any]) -> tuple[str, str, str | None]:
+        """Run every filesystem, subprocess and registry operation in the isolated pool."""
         try:
             from core.attribution import native_context, resolve_attribution
             payload = req.get("payload")
@@ -1102,17 +1153,32 @@ class Server:
                 home = env.get("HERMES_HOME", "")
                 if isinstance(home, str) and Path(home).parent.name == "profiles":
                     agent = Path(home).name
-            value, kind = await asyncio.to_thread(resolve_attribution, cwd=cwd, agent=agent,
-                                                   service="hook-hub")
+            value, kind = resolve_attribution(cwd=cwd, agent=agent, service="hook-hub")
         except Exception as exc:
             warn(f"receipt attribution unavailable: {error_name(exc)}")
             value, kind = "hook-hub", "service"
+        referenced = None
+        try:
+            from core.attribution import fresh_registry, verified_workspace_project
+            binding = self.cfg.bindings.get((req.get("cli"), req.get("native")))
+            if binding and binding.get("support_status", "supported") == "supported":
+                registry = fresh_registry()
+                if registry is not None:
+                    referenced = verified_workspace_project(req.get("payload"), cli=req.get("cli"), registry=registry)
+        except Exception as exc:
+            warn(f"referenced workspace unavailable: {error_name(exc)}")
+        return value, kind, referenced
+
+    async def resolve_receipt_attribution(self, iid: str, req: dict[str, Any]) -> None:
+        """Resolve once in a dedicated executor, then pin before materialization."""
+        value, kind, referenced = await asyncio.get_running_loop().run_in_executor(
+            self.attribution_pool, self._resolve_attribution, req)
         # A temporary journal lock must not strand all revisions until restart.
         # Retry only in this background task, retaining the resolved pair and
         # never adding latency to the native hook response.
         for attempt in range(4):
             try:
-                await self.journal("pin_attribution", iid, value, kind)
+                await self.journal("pin_attribution", iid, value, kind, referenced)
                 self.observations.wake.set()
                 return
             except Exception as exc:
@@ -1122,7 +1188,107 @@ class Server:
                     return
                 await asyncio.sleep(0.1 * (2 ** attempt))
 
+    async def drain_fallback_attribution(self) -> None:
+        """Drain durable overload markers; no per-request payload queue."""
+        while True:
+            self.fallback_wake.clear()
+            for attempt in range(4):
+                try:
+                    count = await self.journal("fallback_attribution_batch")
+                    if count:
+                        self.observations.wake.set()
+                    break
+                except Exception as exc:
+                    if attempt == 3:
+                        warn(f"fallback attribution failed after 4 attempts: {error_name(exc)}; startup recovery will retry")
+                        return
+                    await asyncio.sleep(0.1 * (2 ** attempt))
+            if count or self.fallback_wake.is_set():
+                continue
+            return
+
+    def start_duplicate_flusher(self, *, force: bool = False) -> None:
+        if ((force or time.monotonic() >= self.duplicate_retry_after)
+                and any(iid not in self.pending and iid not in self.attribution_admissions
+                for iid in self.duplicate_counts)
+                and (self.duplicate_flusher is None or self.duplicate_flusher.done())):
+            self.duplicate_flusher = self.task(self.flush_duplicate_counts())
+
+    async def flush_duplicate_counts(self) -> None:
+        """One worker batches counts per admission; never retain native payloads."""
+        while True:
+            ready = next((iid for iid in self.duplicate_counts
+                          if iid not in self.pending and iid not in self.attribution_admissions), None)
+            if ready is None:
+                return
+            iid = ready
+            count = self.duplicate_counts[iid]
+            try:
+                await self.journal("record_duplicate", iid, count, _native=True)
+            except Exception as exc:
+                self.duplicate_retry_after = time.monotonic() + RECONCILE_INTERVAL
+                warn(f"duplicate accounting deferred: invocation={iid} error={error_name(exc)}")
+                return
+            remaining = self.duplicate_counts[iid] - count
+            if remaining:
+                self.duplicate_counts[iid] = remaining
+            else:
+                del self.duplicate_counts[iid]
+                done = self.duplicate_done.pop(iid)
+                if not done.done():
+                    done.set_result(None)
+
     async def dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
+        if req.get("op") == "status" or not req.get("cli") or not req.get("native"):
+            return await self._dispatch(req)
+        iid, identity_kind = invocation_identity(req)
+        base = {"v": 1, "invocation_id": iid, "stdout": "", "exit_code": 0, "handled": []}
+        future = self.pending.get(iid)
+        if future is not None:
+            requested = req.get("budget_s", SYNC_BUDGET)
+            budget = min(MAX_SYNC_BUDGET, max(float(requested), 0.1)) if isinstance(requested, (int, float)) else SYNC_BUDGET
+            deadline = time.monotonic() + budget
+
+            accounting = None
+            if iid in self.duplicate_counts or len(self.duplicate_counts) < DUPLICATE_AGGREGATE_LIMIT:
+                if iid not in self.duplicate_counts:
+                    self.duplicate_counts[iid] = 0
+                    self.duplicate_done[iid] = asyncio.get_running_loop().create_future()
+                self.duplicate_counts[iid] += 1
+                accounting = self.duplicate_done[iid]
+            else:
+                dropped = self.accountability["duplicate_accounting_dropped"] = self.accountability["duplicate_accounting_dropped"] + 1
+                if dropped & (dropped - 1) == 0:
+                    warn(f"duplicate accounting capacity exceeded: dropped={dropped}")
+            try:
+                reply = await asyncio.wait_for(asyncio.shield(future), budget)
+                remaining = deadline - time.monotonic()
+                if remaining > 0 and accounting is not None:
+                    try:
+                        await asyncio.wait_for(asyncio.shield(accounting), remaining)
+                    except asyncio.TimeoutError:
+                        pass
+            except asyncio.TimeoutError:
+                reply = base
+            return {**reply, "deduplicated": True}
+        # Publish admission synchronously before the first journal await, so
+        # duplicates have a bounded wait even while the claim is in progress.
+        future = asyncio.get_running_loop().create_future()
+        self.pending[iid] = future
+        req = {**req, "_dispatch_identity": (iid, identity_kind)}
+        try:
+            reply = await self._dispatch(req)
+            if not future.done():
+                future.set_result(reply)
+            return reply
+        finally:
+            if self.pending.get(iid) is future:
+                self.pending.pop(iid, None)
+            if not future.done():
+                future.set_result(base)
+            self.start_duplicate_flusher()
+
+    async def _dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
         if req.get("op") == "status":
             return await self.status()
         self.cfg.maybe_reload()
@@ -1136,18 +1302,46 @@ class Server:
                if isinstance(k, str) and isinstance(v, str)}
         binding = self.cfg.bindings.get((cli, native))
         role = binding.get("role") if binding else None
-        iid, identity_kind = invocation_identity(req)
+        iid, identity_kind = req.get("_dispatch_identity") or invocation_identity(req)
         base = {"v": 1, "invocation_id": iid, "stdout": "", "exit_code": 0, "handled": []}
+        if iid in self.unjournaled_replies:
+            return {**self.replies.get(iid, base), "deduplicated": True}
         received_at = now_iso()
         journaled = True
+        fresh = False
+        resolve_workspace = self.attribution_reserved + len(self.attribution_tasks) < ATTRIBUTION_SLOTS
+        def release_admission():
+            remaining = self.attribution_admissions[iid] - 1
+            if remaining:
+                self.attribution_admissions[iid] = remaining
+            else:
+                del self.attribution_admissions[iid]
+        if resolve_workspace:
+            self.attribution_reserved += 1
+            self.attribution_admissions[iid] = self.attribution_admissions.get(iid, 0) + 1
+        claim_task = None
+        admission_deferred = False
         try:
-            fresh = await self.journal("claim", {
+            claim_task = asyncio.create_task(self.journal("claim", {
                 "invocation_id": iid, "cli": cli, "native": native, "role": role,
                 "event_type": binding.get("event_type") if binding else None,
                 "session_id": native_session_id(req) or None,
                 "identity_kind": identity_kind, "received_at": received_at,
-                "project": None, "project_kind": None, "attribution_pending": 1,
-            }, selection_open=True)
+                "project": None, "project_kind": None, "attribution_pending": 1 if resolve_workspace else 2,
+            }, selection_open=True, _native=True))
+            fresh = await asyncio.shield(claim_task)
+        except asyncio.CancelledError:
+            # A thread-backed claim may commit after its waiter is cancelled.
+            # Fence it until completion; the reconciler then owns recovery.
+            if resolve_workspace and claim_task is not None:
+                admission_deferred = True
+                def release_cancelled_claim(task):
+                    release_admission()
+                    if not task.cancelled():
+                        task.exception()
+                    self.start_duplicate_flusher()
+                claim_task.add_done_callback(release_cancelled_claim)
+            raise
         except Exception as exc:
             # The claim only suppresses redelivery (0 of 67,201 invocations on
             # 2026-12-05 were redelivered). Losing every handler of the hook,
@@ -1158,27 +1352,39 @@ class Server:
             self.accountability["unjournaled_invocations"] += 1
             warn(f"receipt claim lost: invocation={iid} cli={cli} native={native} "
                  f"error={error_name(exc)}; dispatching unjournaled")
-            fresh = iid not in self.pending and iid not in self.replies
+            try:
+                existing = await asyncio.to_thread(self.store.detail, iid)
+            except Exception:
+                existing = None
+            fresh = existing is None and iid not in self.replies
             journaled = False
+        finally:
+            if resolve_workspace:
+                self.attribution_reserved -= 1
+                if fresh and journaled:
+                    self.attribution_active.add(iid)
+                if not admission_deferred:
+                    release_admission()
         if not fresh:
-            # In-memory replies may contain context; the durable receipt does
-            # not. Never rerun a side effect merely to reconstruct old output.
-            future = self.pending.get(iid)
-            if future is not None:
-                try:
-                    reply = await asyncio.wait_for(asyncio.shield(future), min(MAX_SYNC_BUDGET, max(float(req.get("budget_s", SYNC_BUDGET)), 0.1)))
-                except asyncio.TimeoutError:
-                    reply = base
-            else:
-                reply = self.replies.get(iid, base)
-            return {**reply, "deduplicated": True}
+            # No local owner exists: durable redelivery cannot reconstruct output.
+            return {**self.replies.get(iid, base), "deduplicated": True}
 
         if journaled:
-            # Resolution is deliberately background-only; hook response and
-            # handler execution never wait for the registry or git subprocess.
-            self.task(self.resolve_receipt_attribution(iid, req))
-        future = asyncio.get_running_loop().create_future()
-        self.pending[iid] = future
+            # The claim durably marks overload before handlers; one background
+            # drainer handles all fallback pins without retaining request bodies.
+            if resolve_workspace:
+                try:
+                    task = self.task(self.resolve_receipt_attribution(iid, req))
+                except BaseException:
+                    self.attribution_active.discard(iid)
+                    raise
+                self.attribution_tasks.add(task)
+                task.add_done_callback(self.attribution_tasks.discard)
+                task.add_done_callback(lambda _: self.attribution_active.discard(iid))
+            else:
+                self.fallback_wake.set()
+                if self.fallback_task is None or self.fallback_task.done():
+                    self.fallback_task = self.task(self.drain_fallback_attribution())
         req = {**req, "cli": cli, "native": native, "env": env, "invocation_id": iid,
                "observed_at": received_at, "journaled": journaled}
         selected: list[Handler] = []
@@ -1235,20 +1441,19 @@ class Server:
             if stderr:
                 reply["stderr"] = "\n".join(stderr)
             self.replies[iid] = reply
+            if not journaled:
+                self.unjournaled_replies.add(iid)
             if len(self.replies) > 512:
-                self.replies.popitem(last=False)
-            future.set_result(reply)
+                removed, _ = self.replies.popitem(last=False)
+                self.unjournaled_replies.discard(removed)
             return reply
         finally:
-            self.pending.pop(iid, None)
             # A dispatch that died before launching a handler gives up its
             # claim on it, so the reconciler records the loss instead of the
             # handler sitting `selected` behind a stale owner.
             for h in selected:
                 if h.id not in launched and self.inflight.get((iid, h.id), 0) is None:
                     self.inflight.pop((iid, h.id), None)
-            if not future.done():
-                future.set_result(base)
 
     async def status(self) -> dict[str, Any]:
         self.cfg.maybe_reload()

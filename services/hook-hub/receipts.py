@@ -150,6 +150,7 @@ class ReceiptStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.busy_timeout = BUSY_TIMEOUT
         self._local = threading.local()
+        self._native_local = threading.local()
         # Reentrant so an accidental nested write commits early instead of
         # deadlocking the daemon.
         self._write_lock = threading.RLock()
@@ -209,6 +210,8 @@ class ReceiptStore:
             # Attribution is pinned once, off the native response path. NULL/NULL
             # preserves old rows and identifies a new row awaiting resolution.
             for name, sql_type in (("project", "TEXT"), ("project_kind", "TEXT"),
+                                   ("referenced_project", "TEXT"),
+                                   ("referenced_project_looked", "INTEGER NOT NULL DEFAULT 0"),
                                    ("attribution_pending", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in columns:
                     try:
@@ -235,6 +238,8 @@ class ReceiptStore:
                        "WHERE status IN ('selected','started')")
             db.execute("CREATE INDEX IF NOT EXISTS invocations_received ON invocations(received_at) "
                        "WHERE status='received'")
+            db.execute("CREATE INDEX IF NOT EXISTS invocations_attribution_pending ON invocations(attribution_pending) "
+                       "WHERE attribution_pending IN (1,2)")
             # Nullable additions do not classify or rewrite historical evidence.
             columns = {row[1] for row in db.execute("PRAGMA table_info(executions)")}
             for name, kind in (("child_exit_code", "INTEGER"), ("child_state", "TEXT"), ("failure_category", "TEXT"),
@@ -262,7 +267,8 @@ class ReceiptStore:
         """
         db = getattr(self._local, "db", None)
         if db is None:
-            db = sqlite3.connect(self.path, timeout=self.busy_timeout)
+            timeout = getattr(self._native_local, 'timeout', self.busy_timeout)
+            db = sqlite3.connect(self.path, timeout=timeout)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA foreign_keys=ON")
@@ -290,6 +296,20 @@ class ReceiptStore:
             self._discard()
             raise
 
+    def native_call(self, method: str, *args, timeout: float = 0.025, **kwargs):
+        """Bound lock acquisition for response-path bookkeeping, never abandon a running write."""
+        self._native_local.timeout = timeout
+        try:
+            db = getattr(self._local, "db", None)
+            if db is not None:
+                db.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
+            return getattr(self, method)(*args, **kwargs)
+        finally:
+            db = getattr(self._local, "db", None)
+            if db is not None:
+                db.execute(f"PRAGMA busy_timeout={int(self.busy_timeout * 1000)}")
+            del self._native_local.timeout
+
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         """One write transaction.
@@ -300,7 +320,8 @@ class ReceiptStore:
         The busy timeout now only waits for another process (state-maintain).
         """
         queued = time.monotonic()
-        if not self._write_lock.acquire(timeout=self.queue_timeout):
+        queue_timeout = min(self.queue_timeout, getattr(self._native_local, 'timeout', self.queue_timeout))
+        if not self._write_lock.acquire(timeout=queue_timeout):
             with self._stats_lock:
                 self._queue_timeouts += 1
             raise JournalBusy(f"journal write queue did not drain in {self.queue_timeout:g}s")
@@ -348,10 +369,10 @@ class ReceiptStore:
             # A crash before background resolution must not strand the receipt.
             # No native context was persisted, so pin the honest service fallback.
             pending_attribution = db.execute(
-                "SELECT invocation_id FROM invocations WHERE attribution_pending=1"
+                "SELECT invocation_id FROM invocations WHERE attribution_pending IN (1,2)"
             ).fetchall()
             db.execute("""UPDATE invocations SET project='hook-hub', project_kind='service',
-                       attribution_pending=0 WHERE attribution_pending=1""")
+                       referenced_project_looked=1, attribution_pending=0 WHERE attribution_pending IN (1,2)""")
             # Settled receipts need an observation too: the recovery loops below
             # otherwise only revisit active or received invocations.
             for (iid,) in pending_attribution:
@@ -407,15 +428,50 @@ class ReceiptStore:
             self._observe(db, invocation["invocation_id"], at)
             return fresh
 
-    def pin_attribution(self, iid: str, value: str, kind: str) -> bool:
+    def record_duplicate(self, invocation_id: str, count: int = 1) -> bool:
+        """Atomically account for a coalesced batch if its durable claim exists."""
+        if count < 1:
+            raise ValueError("duplicate count must be positive")
+        at = now_iso()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            updated = db.execute("UPDATE invocations SET deduplicated=deduplicated+?, updated_at=? WHERE invocation_id=?", (count, at, invocation_id))
+            if not updated.rowcount:
+                return False
+            db.execute("INSERT INTO receipt_events(invocation_id,status,at) VALUES(?,'deduplicated',?)", (invocation_id, at))
+            self._observe(db, invocation_id, at)
+            return True
+
+    def pending_attribution(self, limit: int = 64) -> list[tuple[str, int]]:
+        with self.reader() as db:
+            return [tuple(row) for row in db.execute(
+                "SELECT invocation_id,attribution_pending FROM invocations WHERE attribution_pending IN (1,2) LIMIT ?", (limit,))]
+
+    def fallback_attribution_batch(self, limit: int = 1) -> int:
+        """Pin a bounded batch of already claimed overloads without native payloads."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT invocation_id FROM invocations WHERE attribution_pending=2 LIMIT ?", (limit,)).fetchall()
+            for (iid,) in rows:
+                db.execute("""UPDATE invocations SET project='hook-hub', project_kind='service',
+                    referenced_project=NULL, referenced_project_looked=1, attribution_pending=0
+                    WHERE invocation_id=? AND attribution_pending=2""", (iid,))
+                self._observe(db, iid, now_iso())
+            return len(rows)
+
+    def pin_attribution(self, iid: str, value: str, kind: str, referenced_project: str | None = None) -> bool:
         """Resolve once; subsequent revisions and duplicate deliveries keep the pair."""
+        if referenced_project is not None:
+            from core.attribution import _id
+            if not _id(referenced_project):
+                raise ValueError("invalid referenced project")
         if not isinstance(value, str) or not value or "\x00" in value or kind not in {
             "project", "domain", "agent", "directory", "service"
         }:
             raise ValueError("invalid attribution")
         with self.connect() as db:
-            cur = db.execute("""UPDATE invocations SET project=?, project_kind=?, attribution_pending=0
-                WHERE invocation_id=? AND attribution_pending=1""", (value, kind, iid))
+            cur = db.execute("""UPDATE invocations SET project=?, project_kind=?, referenced_project=?, referenced_project_looked=1, attribution_pending=0
+                WHERE invocation_id=? AND attribution_pending=1""", (value, kind, referenced_project, iid))
             if cur.rowcount:
                 self._observe(db, iid, now_iso())
             return bool(cur.rowcount)
@@ -678,6 +734,8 @@ class ReceiptStore:
         # Read using the SAME transaction as the receipt mutation. A process
         # crash can leave both committed or neither, never a missing fact.
         item = dict(db.execute("SELECT * FROM invocations WHERE invocation_id=?", (iid,)).fetchone())
+        referenced_project = item.pop("referenced_project", None)
+        looked = item.pop("referenced_project_looked", 0)
         if item.pop("attribution_pending", 0):
             return
         # Preserve legacy invocation shape and previously saved outbox bytes.
@@ -691,7 +749,8 @@ class ReceiptStore:
         item["timeline"] = [dict(r) for r in reversed(timeline)]
         item["timeline_total"] = db.execute("SELECT COUNT(*) FROM receipt_events WHERE invocation_id=?", (iid,)).fetchone()[0]
         item["timeline_truncated"] = item["timeline_total"] > len(timeline)
-        data = {"invocation": item, **({"backfill": True} if backfill else {})}
+        data = {"invocation": item, **({"project": referenced_project} if looked else {}),
+                **({"backfill": True} if backfill else {})}
         settled = item["status"] != "received" and not any(
             execution["status"] in PENDING_EXECUTION for execution in item["executions"])
         sequence = self._enqueue(db, INVOCATION_TYPE, data, at, key="invocation:" + iid, settled=settled)

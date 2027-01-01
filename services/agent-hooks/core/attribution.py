@@ -138,6 +138,24 @@ def _write_snapshot(data):
             Path(temporary).unlink(missing_ok=True)
 
 
+def fresh_registry():
+    """Read PJangler directly; return None on timeout or invalid/unavailable registry."""
+    source = (
+        "import sys,urllib.request; "
+        "r=urllib.request.urlopen(sys.argv[1],timeout=.5); "
+        "b=r.read(4194305); "
+        "sys.exit(2) if len(b)>4194304 else sys.stdout.buffer.write(b)"
+    )
+    try:
+        proc = subprocess.run([sys.executable, "-I", "-c", source,
+                               os.environ.get("PJANGLER_REGISTRY_URL", REGISTRY_URL)],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=1, check=True)
+        return _valid_registry(json.loads(proc.stdout))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def _registry():
     """The registry: memory, then a fresh on-disk snapshot, then PJangler itself.
 
@@ -152,21 +170,14 @@ def _registry():
     if snapshot is not None:
         _CACHE, _CACHE_UNTIL = snapshot, time.monotonic() + 15
         return _CACHE
-    source = (
-        "import sys,urllib.request; "
-        "r=urllib.request.urlopen(sys.argv[1],timeout=.5); "
-        "b=r.read(4194305); "
-        "sys.exit(2) if len(b)>4194304 else sys.stdout.buffer.write(b)"
-    )
     try:
-        proc = subprocess.run([sys.executable, "-I", "-c", source,
-                               os.environ.get("PJANGLER_REGISTRY_URL", REGISTRY_URL)],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=1, check=True)
-        _CACHE = _valid_registry(json.loads(proc.stdout))
+        fresh = fresh_registry()
+        if fresh is None:
+            raise ValueError("registry unavailable")
+        _CACHE = fresh
         _CACHE_UNTIL = time.monotonic() + 15
         _write_snapshot(_CACHE)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError):
         stale = _read_snapshot(_SNAPSHOT_USABLE)
         _LOG.warning("attribution registry unavailable or invalid; using %s",
                      "the last good snapshot" if stale else "identity fallback")
@@ -265,6 +276,43 @@ def resolve_attribution(*, cwd=None, agent=None, service="bloodbank", registry=N
     if directory:
         return root, "directory"
     return _id(service) or "bloodbank", "service"
+
+
+def verified_workspace_project(payload, *, cli, registry):
+    """Resolve only unambiguous existing native workspace evidence, never agent bindings."""
+    if cli not in {"claude", "codex", "copilot", "hermes", "gemini", "antigravity", "opencode", "kimi"}:
+        return None
+    if not isinstance(payload, dict) or not isinstance(registry, dict):
+        return None
+    rows = [payload]
+    for key in ("extra", "data"):
+        child = payload.get(key)
+        if isinstance(child, dict):
+            rows.append(child)
+            if isinstance(child.get("extra"), dict):
+                rows.append(child["extra"])
+    paths = []
+    for row in rows:
+        for key in ("cwd", "working_directory", "workingDirectory", "workspace_dir"):
+            if key in row:
+                paths.append(row[key])
+        if "workspacePaths" in row:
+            value = row["workspacePaths"]
+            if not isinstance(value, list) or not value:
+                return None
+            paths.extend(value)
+    if not paths:
+        return None
+    normalized = []
+    for value in paths:
+        path = _directory(value)
+        if not path or not os.path.isdir(path):
+            return None
+        normalized.append(path)
+    if len(set(normalized)) != 1:
+        return None
+    value, kind = resolve_attribution(cwd=normalized[0], agent=None, registry=registry)
+    return value if kind == "project" else None
 
 
 def main():

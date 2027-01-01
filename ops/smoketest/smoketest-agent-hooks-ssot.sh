@@ -139,6 +139,7 @@ for agent_name, agent in master["agents"].items():
                 source=ident["source"],
                 producer=ident["producer"],
                 service=ident["service"],
+                attribution=("agent-hooks-smoketest", "service"),
                 actor=ident["actor"],
                 data=data,
                 correlation_id=UUID,
