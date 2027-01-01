@@ -343,6 +343,7 @@ jobs:
         run: |
           python3 tools/contracts/generate_bb53.py --check
           python3 ops/smoketest/smoketest-bb53-contracts.py
+          python3 ops/smoketest/smoketest-cron-candybar-contracts.py
           npx --yes --package typescript@5.9.3 tsc --noEmit --strict sdk/bb53/types.ts sdk/bb53/index.ts sdk/bb53/examples/audit-consumer.ts
 
   smoke-tests:

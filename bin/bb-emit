@@ -417,6 +417,12 @@ def _derive_ordering_key(domain, entity, data, tid):
     # watch.target.*: every fact about one watched target orders together
     if domain == "watch" and isinstance(data.get("watch_id"), str) and data["watch_id"].strip():
         return f"watch:{data['watch_id'].strip()}"
+    # cron.*: every fact about one registered candybar orders together; the minute heartbeat orders on its own tick
+    if domain == "cron":
+        if isinstance(data.get("candybar_id"), str) and data["candybar_id"].strip():
+            return f"candybar:{data['candybar_id'].strip()}"
+        if entity == "tick" and isinstance(data.get("tick_id"), str) and data["tick_id"].strip():
+            return data["tick_id"].strip()
     # system.multiplexer.*: a session's failure, the resume command and its outcome order together
     if domain == "system" and entity == "multiplexer":
         mux, session = data.get("multiplexer"), data.get("session")

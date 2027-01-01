@@ -165,6 +165,10 @@ def minimal_envelope(ce_type: str, kind: str) -> dict:
         from tolt_contract_fixtures import CASES, envelope_for
         case = next(name for name, (type_name, _, _) in CASES.items() if type_name == ce_type)
         env = envelope_for(case)
+    if ce_type in {"bloodbank.cron.candybar.created", "bloodbank.cron.candybar.deleted"}:
+        fixtures = json.loads(Path("ops/fixtures/cron-candybar-contracts.json").read_text())
+        key = "created_v1" if ce_type.endswith(".created") else "deleted"
+        env.update(fixtures[key])
     return env
 
 
