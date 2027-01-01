@@ -798,11 +798,30 @@ curl -s 'http://127.0.0.1:8683/events?correlationid=<id>&type=bloodbank.agent.in
 journalctl --user -u hermes-gateway.service | grep 'Bloodbank progress published'
 ```
 
+## Incoming chat messages
+
+`bloodbank_hermes_gateway/inbound.py` publishes one `bloodbank.messaging.<platform>.received`
+fact for every message a person sends a Hermes bot on a platform that declares the type
+(Google Chat, Slack, Teams, Telegram, WhatsApp): slash commands, messages typed into a running
+turn and messages from people Hermes then refuses included. It hooks `pre_gateway_dispatch`,
+copies plain values and returns at once; one background thread builds, validates and publishes
+the fact and retries for about 2.5 minutes while the bus is away.
+
+- `producer` is `hermes-agent:<profile>`; `data.message_id` is `<profile>:<chat>:<native id>`,
+  because every bot numbers its chats from 1 and consumers deduplicate on that field. An edited
+  message keeps its `message_id` and is a new fact.
+- A profile whose terminal directory is under a `.no-operator-memory` marker publishes the fact
+  without the text. Secrets in the text are replaced as in every hook event.
+- The bot's reply has no fact of its own: its text is `data.reply_text` of the turn's
+  `conversation.turn.completed`.
+- `BLOODBANK_ENABLED=false` in the gateway's environment turns it off.
+
 ## Hermes API assumptions
 
 The implementation relies on the public platform-plugin registration seam,
 `BasePlatformAdapter.build_source()`, `MessageEvent.internal`,
-`SessionSource.profile`, the processing lifecycle hooks, and, for the per-turn
+`SessionSource.profile`, the processing lifecycle hooks, the `pre_gateway_dispatch`
+hook with `hermes_cli.plugin_session.session_cwd()`, and, for the per-turn
 wall clock, the `/stop` command and `cancel_session_processing()`. Hermes currently
 defines `BasePlatformAdapter.handle_message()` as background dispatch; the
 adapter therefore waits on `on_processing_complete()` before acknowledging the

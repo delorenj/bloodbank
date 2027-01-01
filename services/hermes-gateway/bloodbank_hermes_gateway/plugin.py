@@ -18,6 +18,7 @@ from .contract import (
     validate_fact,
 )
 from .execution_state import ExecutionRecord, ExecutionStateStore
+from .inbound import pre_gateway_dispatch
 from .refusals import provider_failure_reason
 
 
@@ -264,3 +265,4 @@ def register_hooks(ctx: Any) -> None:
     ctx.register_hook("pre_api_request", pre_api_request)
     ctx.register_hook("post_api_request", post_api_request)
     ctx.register_hook("api_request_error", api_request_error)
+    ctx.register_hook("pre_gateway_dispatch", pre_gateway_dispatch)

@@ -9,9 +9,11 @@ top-level `tool_input`.
 """
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SERVICE_DIR))
@@ -28,6 +30,15 @@ def _shape(ce_type: str, payload: dict) -> dict:
 
 
 class HermesNativeWireTest(unittest.TestCase):
+    def test_the_producer_names_the_profile_and_the_home_itself_is_the_default_one(self):
+        for home, producer in (
+            ("/home/test/.hermes/profiles/example-pm/", "hermes-agent:example-pm"),
+            ("/home/test/.hermes", "hermes-agent:default"),
+            ("", "hermes-agent"),
+        ):
+            with self.subTest(home=home), mock.patch.dict(os.environ, {"HERMES_HOME": home}):
+                self.assertEqual(get_adapter("hermes").producer, producer)
+
     def test_turn_completed_reads_final_response(self):
         reply = "Here:\n```mermaid\ngraph TD; A-->B\n```\n"
         data = _shape("bloodbank.conversation.turn.completed", {

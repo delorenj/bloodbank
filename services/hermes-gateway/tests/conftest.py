@@ -230,6 +230,9 @@ def validate_profile_name(name):
 hermes_profiles.validate_profile_name = validate_profile_name
 hermes_profiles.profile_exists = lambda name: name in KNOWN_PROFILES
 hermes_profiles.get_profile_dir = lambda name: Path("/fixture") / name
+hermes_profiles.get_active_profile_name = lambda: "default"
+hermes_plugin_session = types.ModuleType("hermes_cli.plugin_session")
+hermes_plugin_session.session_cwd = lambda: "/fixture/workspace"
 
 hermes_constants = types.ModuleType("hermes_constants")
 hermes_constants.get_hermes_home = lambda: Path("/fixture/host")
@@ -278,6 +281,7 @@ sys.modules.setdefault("gateway.platforms.base", gateway_base)
 sys.modules.setdefault("gateway.response_filters", gateway_filters)
 sys.modules.setdefault("hermes_cli", hermes_cli)
 sys.modules.setdefault("hermes_cli.profiles", hermes_profiles)
+sys.modules.setdefault("hermes_cli.plugin_session", hermes_plugin_session)
 sys.modules.setdefault("hermes_constants", hermes_constants)
 sys.modules.setdefault("hermes_cli.plugins", hermes_plugins)
 sys.modules.setdefault("gateway.run", gateway_run)

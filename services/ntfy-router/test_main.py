@@ -213,6 +213,8 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(policy.classify("bloodbank.agent.tool.completed"), "digest")
         self.assertEqual(policy.classify("bloodbank.agent.invocation.skipped"), "route")
         self.assertEqual(policy.classify("bloodbank.agent.session.started"), "route")
+        # The operator typed it on the phone it would be pushed to.
+        self.assertEqual(policy.classify("bloodbank.messaging.telegram.received"), "mute")
 
     def test_empty_env_value_turns_a_list_off(self):
         policy = main.Policy.from_env({"NTFY_ROUTER_MUTE_TYPES": "", "NTFY_ROUTER_DIGEST_TYPES": ""})

@@ -36,6 +36,9 @@ class HermesAdapter(ClientAdapter):
         profile = os.path.basename(
             os.environ.get("HERMES_HOME", "").rstrip("/")
         )
+        # ~/.hermes itself is the home of the profile Hermes calls "default".
+        if profile == ".hermes":
+            profile = "default"
         return f"hermes-agent:{profile}" if profile else "hermes-agent"
     service = "hermes-hooks"
     actor_base = {
