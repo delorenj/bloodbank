@@ -484,6 +484,7 @@ Segment 4 of `type` MUST be one of:
 | `push`             | `repo`                   | One remote-acknowledged push operation completed. |
 | `nudge`            | `crank`                  | One session nudge sent or refused. |
 | `service`          | `system`                 | Source-observed failure, restart, or confirmed OOM kill (§11.6). |
+| `probe`            | `system`                 | One thing a host guard checks: `transitioned`, `notified` and the hourly `recorded` summary (§11.8). |
 | `event`            | `system`                 | One message durably dead-lettered, not an inferred silent loss. |
 | `attention`        | `agent`                  | One attention alert raised: an agent waits on a person. agent-hooks publishes it beside each `deckard.evt.attention` message, under the same id, and alone for an agent with no zellij pane. |
 | `state`            | `agent`                  | An authoritative ASM edge transitioned; BB-51 owns emission. |
@@ -1474,6 +1475,31 @@ kind of process, named by `data.resource_kind: "container"` and
 - It is not `system.service.failed`, `.restarted` or `.oom_killed` (§11.6).
   Those count what systemd or the kernel reported over a time window; this is
   one exit of one process.
+
+### 11.8 Host guards: `system.probe.*`
+
+A guard is a small program on its own timer that checks something and pages
+when it breaks: `infra-doctor`, `infra-doctor-deadman`, `hermes-gateway-watchdog`.
+Three facts, and nothing per healthy run (INFR-155):
+
+| Type | When |
+| --- | --- |
+| `bloodbank.system.probe.transitioned` | One probe changed level (`from` and `to` are `OK`, `WARN`, `FAIL`; `from` may be `NEW`). |
+| `bloodbank.system.probe.notified` | The guard paged and the level did not change: a reminder, a repair it started, a repair it gave up on. |
+| `bloodbank.system.probe.recorded` | The guard's summary of its own runs, at most one an hour. `data.count` is the number of runs it stands for. |
+
+- A page never waits for the bus. The guard picks the event id first, prints it
+  in the page, writes the event to disk, and publishes after the check is done.
+  While the bus is down events wait on disk, so `data.observed_at` can be
+  earlier than the envelope `time`.
+- `data.monitor` is the guard, `data.unit` its systemd unit, `data.probe` what it
+  looked at. Ordering key: `probe:<monitor>:<probe>` (the summary uses
+  `probe:<monitor>`).
+- `data.incident_id` is the event that took the probe out of `OK`, and it is the
+  `correlationid` of every event until the probe is `OK` again. `causationid` is
+  the previous event of the same outage.
+- It is not `system.service.*` (§11.6), which counts what systemd reported, and
+  not `system.process.exited` (§11.7), one process that stopped.
 
 ---
 

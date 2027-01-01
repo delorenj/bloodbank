@@ -140,6 +140,8 @@ ALLOWED_ENTITIES = frozenset({
     # BB-53 provider-neutral emitter facts (finite pairs below).
     "memory", "record", "query", "bank", "mental_model", "commit", "push",
     "nudge", "service", "event",
+    # system: one thing a host guard checks (infra-doctor, its deadman, the gateway watchdog)
+    "probe",
 })
 
 GAME_ENTITY_ACTIONS = {
@@ -186,6 +188,9 @@ BB53_PAIR_ACTIONS = {
     ("agent", "attention"): frozenset({"raised"}),
     ("agent", "state"): frozenset({"transitioned"}),
 }
+# INFR-155: what the host guards saw, paged about and summarized
+ENTITY_DOMAINS["probe"] = frozenset({"system"})
+BB53_PAIR_ACTIONS[("system", "probe")] = frozenset({"transitioned", "notified", "recorded"})
 APP_LAUNCH_TYPE = "bloodbank.project.app_launch.recorded"
 GAME_EVENT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://33god.dev/bloodbank/game")
 

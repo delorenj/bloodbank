@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/system/probe.recorded.json",
+  "title": "System Probe Recorded Event",
+  "description": "A guard's summary of its own runs, at most one an hour: proof that it is running. See bloodbank/docs/event-naming.md section 11.8.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../../_common/cloudevent_base.v1.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "bloodbank.system.probe.recorded"
+    },
+    "kind": {
+      "const": "event"
+    },
+    "domain": {
+      "const": "system"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "monitor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[a-z0-9]+(?:[-.][a-z0-9]+)*$",
+          "description": "The guard that looked, e.g. infra-doctor."
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9_.:@-]+\\.service$",
+          "description": "The systemd unit that runs the guard."
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Runs in the window."
+        },
+        "window": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+            },
+            "end": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "additionalProperties": false
+        },
+        "failed_runs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Runs that ended with at least one FAIL."
+        },
+        "failing": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "What was looked at: a probe id, or the guarded service."
+          },
+          "maxItems": 100,
+          "description": "Probes at FAIL at the end of the window."
+        },
+        "warning": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "What was looked at: a probe id, or the guarded service."
+          },
+          "maxItems": 100,
+          "description": "Probes at WARN at the end of the window."
+        }
+      },
+      "required": [
+        "monitor",
+        "unit",
+        "count",
+        "window",
+        "failed_runs",
+        "failing",
+        "warning"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "type",
+    "kind",
+    "domain",
+    "data"
+  ]
+}
