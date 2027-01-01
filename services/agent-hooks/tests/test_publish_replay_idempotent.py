@@ -124,6 +124,18 @@ class ReplayIdempotent(unittest.TestCase):
         self.assertEqual(self.session()["conversation_turn_number"], 1)
         self.assertEqual(self.ids(), [EVENT_ID.encode()])
 
+    def test_a_turn_event_names_the_project_its_tool_events_name(self):
+        """BB-131: the prompt is filed where the work it caused is filed."""
+        self.run_publisher()
+        turn = self.session()["prepared_publication"]["envelope"]
+        self.run_publisher("PostToolUse", event_id=EVENT_ID.replace("1111", "9999"),
+                           payload={"session_id": "s1", "tool_name": "Bash", "tool_input": {},
+                                    "hook_event_name": "PostToolUse", "cwd": self.home})
+        tool = self.session()["prepared_publication"]["envelope"]
+        self.assertEqual(turn["type"], "bloodbank.conversation.turn.started")
+        self.assertEqual(turn["project_kind"], "directory")
+        self.assertEqual((turn["project"], turn["project_kind"]), (tool["project"], tool["project_kind"]))
+
     def test_agent_retry_reuses_complete_envelope_after_workspace_changes(self):
         payload = {"session_id": "s1", "tool_name": "Bash", "tool_input": {},
                    "hook_event_name": "PostToolUse", "cwd": self.home}

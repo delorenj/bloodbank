@@ -573,6 +573,10 @@ def _subject_for(event_type: str) -> str:
     return f"bloodbank.evt.{domain}.{entity}.{action}"
 
 
+# Facts of a run and of its turn name the project they belong to (BB-116, BB-131).
+_ATTRIBUTED_DOMAINS = frozenset({"agent", "conversation"})
+
+
 def _agent_attribution(agent: str | None) -> dict[str, str]:
     """Resolve the target, not the gateway service's working directory.
 
@@ -619,7 +623,7 @@ def lifecycle_event(
         "domain": domain,
         "schemaref": f"{event_type}.v1",
         "kind": "event",
-        **(_agent_attribution(invocation.target_agent_id) if domain == "agent" else {}),
+        **(_agent_attribution(invocation.target_agent_id) if domain in _ATTRIBUTED_DOMAINS else {}),
         "actor": {
             "type": "agent_api",
             "agent_id": invocation.target_agent_id,
@@ -940,8 +944,8 @@ def feedback_recovery_events(
             dataschema=f"apicurio://holyfields/{event_type}/versions/1",
             schemaref=f"{event_type}.v1", data={**data, **common})
         # Rows journaled before BB-119 carry no attribution to copy, and an
-        # agent event dated 2027 or later must have one.
-        if domain == "agent" and "project_kind" not in result:
+        # agent event dated 2027 or later must have one. The turn gets the same.
+        if domain in _ATTRIBUTED_DOMAINS and "project_kind" not in result:
             result.update(_agent_attribution(stored["target_agent_id"]))
         validate_fact(result)
         return result

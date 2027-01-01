@@ -719,7 +719,7 @@ Schema validation enforces JSON Schema `date` and `date-time` formats. Invalid
 calendar dates and non-RFC 3339 timestamps fail validation; the `format`
 keyword is not documentation-only.
 
-### Agent event project attribution (BB-116, BB-117)
+### Agent and conversation event project attribution (BB-116, BB-117, BB-131)
 
 For every `bloodbank.agent.*` **event**, `project` and `project_kind` are paired top-level CloudEvents extensions, not members of `data` or `actor`. Both are **required on every agent event whose `time` is 2027-01-01 or later**. An event dated before that may omit both, so saved 2026 bytes replay unchanged. The cutoff is UTC midnight. A `time` written with another offset gets up to a day of leeway, always towards accepting it, because a JSON Schema pattern cannot compare instants. If either appears, both must appear, and neither may be null or blank.
 
@@ -727,7 +727,9 @@ For every `bloodbank.agent.*` **event**, `project` and `project_kind` are paired
 
 Examples: `{"project":"bb","project_kind":"project"}` and `{"project":"/tmp/work","project_kind":"directory"}`. On a pre-2027 event, omission means attribution is unavailable, not that no identity exists. The rule binds producers: consumers, Candystore included, must not reject or dead-letter an otherwise valid event solely for omission. Paths, agent names and service names must not become Prometheus labels.
 
-Producers never ask a caller for the project: they resolve it with `services/agent-hooks/core/attribution.py`, or fall back to their own service name. Producers and their status: `docs/BB-119-producer-inventory.md`. Do not rewrite historical events. Commands and other domains are unchanged.
+`bloodbank.conversation.*` events take the same pair under the same rules, with one difference: there the pair is still **optional**, with no cutoff date. Without it, the prompt and the reply of a turn done in a scratch clone were filed under no project while the tool calls they caused were filed correctly (BB-131). `conversation.turn.annotated` and `conversation.signal.detected` are facts about an existing turn, so they copy that turn's pair and resolve nothing.
+
+Producers never ask a caller for the project: they resolve it with `services/agent-hooks/core/attribution.py`, or fall back to their own service name. Producers and their status: `docs/BB-119-producer-inventory.md`. Do not rewrite historical events. Commands and all other domains are unchanged.
 
 ### 11.1 `ordering_key` rules
 

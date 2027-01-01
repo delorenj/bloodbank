@@ -194,6 +194,14 @@ def clairic_facts(body: Any, p_null_threshold: float = P_NULL_THRESHOLD) -> dict
     return facts
 
 
+def source_attribution(source: dict[str, Any]) -> tuple[str, str] | None:
+    """The turn's `project` and `project_kind`, both or neither."""
+    project, kind = source.get("project"), source.get("project_kind")
+    if isinstance(project, str) and project and isinstance(kind, str) and kind:
+        return project, kind
+    return None
+
+
 def annotated_envelope(
     source: dict[str, Any],
     signal: float | None,
@@ -203,7 +211,9 @@ def annotated_envelope(
     """The bloodbank.conversation.turn.annotated event for one source turn:
     causationid = source event id, correlationid preserved, actor copied,
     ordering_key = source event id + '.annotated'. `extractors` names the
-    extractors that actually ran (defaults to both)."""
+    extractors that actually ran (defaults to both). The project is the source
+    turn's own: an annotation never resolves it again, and a turn without one
+    leaves the annotation without one (BB-131)."""
     source_id = source.get("id") or ""
     data = _dict(source.get("data"))
     return build_envelope(
@@ -216,6 +226,7 @@ def annotated_envelope(
         correlation_id=source.get("correlationid") or source_id,
         causation_id=source_id,
         ordering_key=f"{source_id}.annotated",
+        attribution=source_attribution(source),
         data={
             "target_event_id": source_id,
             "thread_id": data.get("thread_id"),

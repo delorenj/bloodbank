@@ -38,6 +38,8 @@ from core.session import SessionState
 
 from clients.base import MAX_DIAGNOSTIC_BYTES, ClientAdapter, bounded_scalar
 
+# Event families whose envelope names the project it belongs to (BB-116, BB-131).
+ATTRIBUTED = ("bloodbank.agent.", "bloodbank.conversation.")
 DECKARD_ATTENTION_SUBJECT = "deckard.evt.attention"
 DECKARD_ATTENTION_TYPE = "deckard.v1.agent.attention"
 # Leave headroom beneath every supported hook runner's three-second ceiling.
@@ -341,7 +343,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
                 occurred_at=observed_time(),
                 attribution=resolve_attribution(cwd=native_cwd, agent=named_agent,
                                                 service=adapter.service)
-                            if ce_type.startswith("bloodbank.agent.") and not legacy_replay else None,
+                            if ce_type.startswith(ATTRIBUTED) and not legacy_replay else None,
                 ephemeral=ephemeral_context(
                     cwd=session.working_directory,
                     harness=adapter.name,

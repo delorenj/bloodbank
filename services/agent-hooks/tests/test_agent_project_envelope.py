@@ -73,6 +73,21 @@ class AgentProjectEnvelopeTests(unittest.TestCase):
                     validate_envelope({**event(), "time": when})
                 validate_envelope({**event(), "time": when, "project": "bb", "project_kind": "project"})
 
+    def test_a_turn_may_name_its_project_and_need_not(self):
+        """BB-131: same pair, same rules, no cutoff date yet."""
+        turn = {"thread_id": "t-1", "turn_id": "t-1:1"}
+        for when in ("2026-12-30T00:00:00Z", "2027-06-01T00:00:00Z"):
+            with self.subTest(when=when):
+                original = {**event("bloodbank.conversation.turn.started", turn), "time": when}
+                validate_envelope(original)
+                validate_envelope({**original, "project": "bb", "project_kind": "project"})
+                validate_envelope({**original, "project": "/tmp/work", "project_kind": "directory"})
+                for fields in ({"project": "bb"}, {"project_kind": "project"},
+                               {"project": None, "project_kind": None},
+                               {"project": "/tmp/work", "project_kind": "project"}):
+                    with self.assertRaises(EnvelopeInvalid):
+                        validate_envelope({**original, **fields})
+
     def test_invalid_pairs_rejected_by_real_validator(self):
         invalid = [
             {"project": "bb"}, {"project_kind": "project"},

@@ -264,6 +264,19 @@ class TestEnvelope(unittest.TestCase):
         self.assertEqual(event["service"], "turn-enricher")
         self.assertEqual(event["actor"], {"type": "agent", "agent_id": "hermes-33god-pm", "cli": "hermes"})
 
+    def test_the_project_is_the_turns_own(self):
+        """BB-131: copied, never resolved again; both or neither."""
+        enricher, _, _, publish = make()
+        pair = {"project": "bb", "project_kind": "project"}
+        cases = ((pair, pair), ({}, {}), ({"project": "bb"}, {}), ({"project_kind": "project"}, {}),
+                 ({"project": None, "project_kind": None}, {}))
+        for given, expected in cases:
+            with self.subTest(given=given):
+                publish.published.clear()
+                run(enricher.handle({**source_envelope(), **given}))
+                event = publish.published[0][1]
+                self.assertEqual({key: event[key] for key in pair if key in event}, expected)
+
     def test_annotated_data_shape(self):
         enricher, _, _, publish = make()
         run(enricher.handle(source_envelope()))

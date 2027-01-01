@@ -373,12 +373,8 @@ def test_lifecycle_events_use_existing_schema_contracts(
 
     for event in events:
         validate_envelope(event)
-        if event["type"].startswith("bloodbank.agent."):
-            assert event["project"]
-            assert event["project_kind"] in {"project", "domain", "agent", "directory", "service"}
-        else:
-            assert "project" not in event
-            assert "project_kind" not in event
+        assert event["project"]
+        assert event["project_kind"] in {"project", "domain", "agent", "directory", "service"}
         assert event["correlationid"] == valid_command["correlationid"]
         assert event["data"]["command_id"] == valid_command["command_id"]
         assert event["data"]["idempotency_key"] == valid_command["idempotency_key"]
@@ -847,4 +843,17 @@ def test_recovery_attributes_a_row_journaled_before_attribution(tmp_path, valid_
         code="abandoned", message="m", occurred_at="2027-01-02T00:00:00Z",
     )
     assert failure["project"] and failure["project_kind"]
-    assert "project_kind" not in turn
+    assert (turn["project"], turn["project_kind"]) == (failure["project"], failure["project_kind"])
+
+
+def test_a_turn_names_the_project_its_invocation_names(valid_command, monkeypatch):
+    """BB-131: prompt and reply are filed where the run they belong to is filed."""
+    from bloodbank_hermes_gateway import contract
+
+    monkeypatch.setattr(contract, "_agent_attribution",
+                        lambda agent: {"project": f"home-of-{agent}", "project_kind": "project"})
+    invocation = Invocation.from_envelope(valid_command, "bloodbank-pm")
+    facts = started_events(invocation)
+    assert {fact["domain"] for fact in facts} == {"agent", "conversation"}
+    assert {(fact["project"], fact["project_kind"]) for fact in facts} == {
+        (f"home-of-{invocation.target_agent_id}", "project")}
