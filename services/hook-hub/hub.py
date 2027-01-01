@@ -721,6 +721,7 @@ class Server:
         self.publish_slots = asyncio.Semaphore(PUBLISH_SLOTS)
         self.attribution_pool = ThreadPoolExecutor(max_workers=ATTRIBUTION_SLOTS, thread_name_prefix="hook-attribution")
         self.attribution_tasks: set[asyncio.Task] = set()
+        self.attribution_active: set[str] = set()
         self.attribution_reserved = 0
         self.fallback_task: asyncio.Task | None = None
         self.fallback_wake = asyncio.Event()
@@ -728,7 +729,9 @@ class Server:
         self.connections: set[asyncio.Task] = set()
         self.draining = False
         self.pending: dict[str, asyncio.Future] = {}
+        self.claim_locks: dict[str, asyncio.Lock] = {}
         self.replies: OrderedDict[str, dict] = OrderedDict()
+        self.unjournaled_replies: set[str] = set()
         self.session_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self.session_tasks: dict[tuple[str, str], dict[asyncio.Task, str]] = {}
         self.store = ReceiptStore(RECEIPT_PATH, debounce=OBSERVATION_DEBOUNCE,
@@ -764,9 +767,12 @@ class Server:
         self.accountability = {"journal_failures": 0, "unjournaled_invocations": 0,
                                "outcomes_rewritten": 0, "outcomes_abandoned": 0, "orphaned": 0}
 
-    async def journal(self, method: str, *args, **kwargs):
+    async def journal(self, method: str, *args, _native: bool = False, **kwargs):
         try:
-            result = await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
+            if _native:
+                result = await asyncio.to_thread(self.store.native_call, method, *args, **kwargs)
+            else:
+                result = await asyncio.to_thread(getattr(self.store, method), *args, **kwargs)
             self.journal_error = None
             if method in {"claim", "select", "select_all", "update", "finish", "interrupt", "interrupt_pending",
                           "observe_snapshot", "orphan", "spool"}:
@@ -785,7 +791,7 @@ class Server:
         handler is never silently lost between two receipts (DW-55).
         """
         try:
-            await self.journal(method, iid, *args, **kwargs)
+            await self.journal(method, iid, *args, _native=True, **kwargs)
             return True
         except asyncio.CancelledError:
             raise
@@ -1023,6 +1029,24 @@ class Server:
            with nothing left running is settled. Whatever loses a handler in
            future (a dropped task, a dispatch bug), it cannot vanish silently.
         """
+        # Revisit durable pending pins only after their owning worker has ended.
+        # Context is intentionally not retained; unresolved rows become unknown.
+        try:
+            pending_pins = await self.journal("pending_attribution")
+            for iid, state in pending_pins:
+                if state == 1 and iid not in self.attribution_active:
+                    try:
+                        await self.journal("pin_attribution", iid, "hook-hub", "service", None)
+                        self.observations.wake.set()
+                    except Exception as exc:
+                        warn(f"attribution pin retry deferred: {error_name(exc)}")
+            if any(state == 2 for _, state in pending_pins):
+                self.fallback_wake.set()
+                if self.fallback_task is None or self.fallback_task.done():
+                    self.fallback_task = self.task(self.drain_fallback_attribution())
+        except Exception as exc:
+            warn(f"attribution reconciliation deferred: {error_name(exc)}")
+
         for iid, (rows, attempts) in list(self.unrecorded_selections.items()):
             try:
                 await self.journal("select_all", iid, rows)
@@ -1167,6 +1191,19 @@ class Server:
             return
 
     async def dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
+        if req.get("op") == "status" or not req.get("cli") or not req.get("native"):
+            return await self._dispatch(req)
+        iid, identity_kind = invocation_identity(req)
+        req = {**req, "_dispatch_identity": (iid, identity_kind)}
+        lock = self.claim_locks.setdefault(iid, asyncio.Lock())
+        try:
+            async with lock:
+                return await self._dispatch(req)
+        finally:
+            if not lock.locked() and not getattr(lock, "_waiters", None):
+                self.claim_locks.pop(iid, None)
+
+    async def _dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
         if req.get("op") == "status":
             return await self.status()
         self.cfg.maybe_reload()
@@ -1180,8 +1217,10 @@ class Server:
                if isinstance(k, str) and isinstance(v, str)}
         binding = self.cfg.bindings.get((cli, native))
         role = binding.get("role") if binding else None
-        iid, identity_kind = invocation_identity(req)
+        iid, identity_kind = req.get("_dispatch_identity") or invocation_identity(req)
         base = {"v": 1, "invocation_id": iid, "stdout": "", "exit_code": 0, "handled": []}
+        if iid in self.unjournaled_replies:
+            return {**self.replies.get(iid, base), "deduplicated": True}
         received_at = now_iso()
         journaled = True
         resolve_workspace = self.attribution_reserved + len(self.attribution_tasks) < ATTRIBUTION_SLOTS
@@ -1194,7 +1233,7 @@ class Server:
                 "session_id": native_session_id(req) or None,
                 "identity_kind": identity_kind, "received_at": received_at,
                 "project": None, "project_kind": None, "attribution_pending": 1 if resolve_workspace else 2,
-            }, selection_open=True)
+            }, selection_open=True, _native=True)
         except Exception as exc:
             # The claim only suppresses redelivery (0 of 67,201 invocations on
             # 2026-12-05 were redelivered). Losing every handler of the hook,
@@ -1205,7 +1244,11 @@ class Server:
             self.accountability["unjournaled_invocations"] += 1
             warn(f"receipt claim lost: invocation={iid} cli={cli} native={native} "
                  f"error={error_name(exc)}; dispatching unjournaled")
-            fresh = iid not in self.pending and iid not in self.replies
+            try:
+                existing = await asyncio.to_thread(self.store.detail, iid)
+            except Exception:
+                existing = None
+            fresh = existing is None and iid not in self.pending and iid not in self.replies
             journaled = False
         finally:
             if resolve_workspace:
@@ -1227,9 +1270,11 @@ class Server:
             # The claim durably marks overload before handlers; one background
             # drainer handles all fallback pins without retaining request bodies.
             if resolve_workspace:
+                self.attribution_active.add(iid)
                 task = self.task(self.resolve_receipt_attribution(iid, req))
                 self.attribution_tasks.add(task)
                 task.add_done_callback(self.attribution_tasks.discard)
+                task.add_done_callback(lambda _: self.attribution_active.discard(iid))
             else:
                 self.fallback_wake.set()
                 if self.fallback_task is None or self.fallback_task.done():
@@ -1292,8 +1337,11 @@ class Server:
             if stderr:
                 reply["stderr"] = "\n".join(stderr)
             self.replies[iid] = reply
+            if not journaled:
+                self.unjournaled_replies.add(iid)
             if len(self.replies) > 512:
-                self.replies.popitem(last=False)
+                removed, _ = self.replies.popitem(last=False)
+                self.unjournaled_replies.discard(removed)
             future.set_result(reply)
             return reply
         finally:

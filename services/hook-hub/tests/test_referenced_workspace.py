@@ -142,6 +142,9 @@ def test_synthetic_native_client_matrix(tmp_path, monkeypatch):
                 ('codex', 'UserPromptSubmit', {'cwd': str(repo)}, 'demo'),
                 ('hermes', 'pre_llm_call', {'cwd': str(repo)}, 'demo'),
                 ('antigravity', 'PreInvocation', {'workspacePaths': [str(repo)]}, 'demo'),
+                ('gemini', 'BeforeAgent', {'cwd': str(repo)}, 'demo'),
+                ('opencode', 'chat.message', {'cwd': str(repo)}, 'demo'),
+                ('kimi', 'UserPromptSubmit', {'cwd': str(repo)}, 'demo'),
                 ('claude', 'UserPromptSubmit', {}, None),
                 ('claude', 'UserPromptSubmit', {'cwd': str(repo), 'working_directory': str(other)}, None),
                 ('claude', 'UserPromptSubmit', {'cwd': str(other)}, None),
@@ -259,6 +262,125 @@ def test_pinning_and_legacy_outbox_migration(tmp_path):
     store.observation_failed(next(r['sequence'] for r in store.pending_observations() if json.loads(r['envelope'])['id'] == event['id']), 'retry')
     assert next(r['envelope'] for r in store.pending_observations() if json.loads(r['envelope'])['id'] == event['id']) == json.dumps(event, separators=(',', ':'), ensure_ascii=True)
     store.close()
+
+
+def test_hub_linked_worktree(tmp_path, monkeypatch):
+    import test_hub
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(test_hub, '_free_socket_path', lambda _: 'hub.sock')
+    repo, registry = project(tmp_path)
+    subprocess.run(['git', '-C', str(repo), 'init'], check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                    'commit', '--allow-empty', '-m', 'base'], check=True, capture_output=True)
+    tree = tmp_path / 'linked'
+    subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '--detach', str(tree), 'HEAD'], check=True, capture_output=True)
+    Registry.body = json.dumps(registry).encode(); Registry.delay = 0
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Registry)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    env_extra = {'PJANGLER_REGISTRY_URL': f'http://127.0.0.1:{server.server_port}/registry',
+                 'XDG_CACHE_HOME': str(tmp_path / 'cache')}
+    try:
+        with HubHarness(tmp_path, echo_handler('echo', 'SAFE'), env_extra=env_extra) as hub:
+            result = subprocess.run([str(CLIENT), 'claude', 'UserPromptSubmit'],
+                input=json.dumps({'cwd': str(tree), 'session_id': 'linked'}), text=True,
+                capture_output=True, env=dict(os.environ, **env_extra, BB_HOOK_SOCKET=hub.sock), timeout=5)
+            assert result.returncode == 0 and result.stdout.strip() == 'SAFE'
+            store = ReceiptStore(tmp_path / 'receipts.sqlite3')
+            for _ in range(100):
+                matches = [json.loads(r['envelope']) for r in store.pending_observations(100)
+                           if json.loads(r['envelope'])['data']['invocation']['session_id'] == 'linked']
+                if matches:
+                    break
+                time.sleep(.05)
+            assert matches and matches[-1]['data']['project'] == 'demo'
+            store.close()
+    finally:
+        server.shutdown(); server.server_close()
+
+
+def test_held_transaction_and_reconciler_retry(tmp_path, monkeypatch):
+    import asyncio
+    import hub as hubmod
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(hubmod, 'RECEIPT_PATH', tmp_path / 'lock.db')
+    monkeypatch.setattr(hubmod, 'PUBLISH_SPOOL', str(tmp_path / 'spool'))
+    monkeypatch.setattr(hubmod, 'ATTRIBUTION_SLOTS', 1)
+    gate = threading.Event(); resolving = threading.Event(); inside = threading.Event()
+    marker = threading.local(); calls = {'fallback': 0, 'normal': 0}
+
+    async def run():
+        server = hubmod.Server()
+        server.cfg.handlers = [hubmod.Handler({'id': 'echo', 'mode': 'sync',
+            'on': ['prompt_submit'], 'command': ['/usr/bin/printf', 'SAFE'], 'timeout_ms': 3000})]
+        server.cfg.bindings = {('claude', 'UserPromptSubmit'): {'role': 'prompt_submit'}}
+        server.cfg.maybe_reload = lambda: None
+        def resolve(req):
+            resolving.set(); gate.wait(10)
+            return 'hook-hub', 'service', None
+        server._resolve_attribution = resolve
+        original_batch = server.store.fallback_attribution_batch
+        original_observe = server.store._observe
+        original_pin = server.store.pin_attribution
+        def pin(*args, **kwargs):
+            calls['normal'] += 1
+            if calls['normal'] <= 4:
+                raise sqlite3.OperationalError('temporary')
+            return original_pin(*args, **kwargs)
+        def batch(*args, **kwargs):
+            calls['fallback'] += 1
+            if calls['fallback'] <= 4:
+                raise sqlite3.OperationalError('temporary')
+            marker.active = True
+            try:
+                return original_batch(*args, **kwargs)
+            finally:
+                marker.active = False
+        def observe(*args, **kwargs):
+            if getattr(marker, 'active', False) and not inside.is_set():
+                inside.set(); gate.wait(10)
+            return original_observe(*args, **kwargs)
+        server.store.pin_attribution = pin
+        server.store.fallback_attribution_batch = batch
+        server.store._observe = observe
+        listener = await asyncio.start_unix_server(server.handle, path='lock.sock')
+        async def invoke(s):
+            reader, writer = await asyncio.open_unix_connection('lock.sock')
+            writer.write(json.dumps({'v':1, 'cli':'claude', 'native':'UserPromptSubmit', 'env':{},
+                'payload':{'session_id':s, 'event_id':s}}).encode() + b'\n'); await writer.drain()
+            response = json.loads(await asyncio.wait_for(reader.readline(), 3))
+            writer.close(); await writer.wait_closed(); return response
+        try:
+            assert (await invoke('one'))['stdout'] == 'SAFE'
+            assert await asyncio.to_thread(resolving.wait, 2)
+            assert (await invoke('overload'))['stdout'] == 'SAFE'
+            await asyncio.wait_for(server.fallback_task, 4)
+            assert calls['fallback'] == 4
+            # The existing reconciler starts the next bounded round, without a new request.
+            await server.reconcile_receipts()
+            assert await asyncio.to_thread(inside.wait, 2)
+            start = time.monotonic()
+            assert (await asyncio.wait_for(invoke('probe'), .7))['stdout'] == 'SAFE'
+            duplicate = await asyncio.wait_for(invoke('one'), .7)
+            assert duplicate['deduplicated'] is True
+            assert time.monotonic() - start < .7
+            gate.set()
+            await asyncio.wait_for(server.fallback_task, 4)
+            assert (await invoke('probe'))['deduplicated'] is True
+            await asyncio.gather(*list(server.attribution_tasks))
+            assert calls['normal'] == 4
+            await server.reconcile_receipts()
+            with sqlite3.connect(tmp_path / 'lock.db') as db:
+                rows = dict(db.execute("SELECT session_id,attribution_pending FROM invocations"))
+            assert rows['one'] == 0 and rows['overload'] == 0
+            events = [json.loads(r['envelope']) for r in server.store.pending_observations(100)]
+            for session in ('one', 'overload'):
+                event = next(e for e in events if e['data']['invocation']['session_id'] == session)
+                assert 'project' in event['data'] and event['data']['project'] is None
+        finally:
+            gate.set(); listener.close(); await listener.wait_closed()
+            await asyncio.gather(*list(server.background), return_exceptions=True)
+            server.attribution_pool.shutdown(wait=True); server.store.close()
+    asyncio.run(run())
 
 
 def test_three_state_migration_and_recovery(tmp_path):

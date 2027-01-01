@@ -150,6 +150,7 @@ class ReceiptStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.busy_timeout = BUSY_TIMEOUT
         self._local = threading.local()
+        self._native_local = threading.local()
         # Reentrant so an accidental nested write commits early instead of
         # deadlocking the daemon.
         self._write_lock = threading.RLock()
@@ -237,6 +238,8 @@ class ReceiptStore:
                        "WHERE status IN ('selected','started')")
             db.execute("CREATE INDEX IF NOT EXISTS invocations_received ON invocations(received_at) "
                        "WHERE status='received'")
+            db.execute("CREATE INDEX IF NOT EXISTS invocations_attribution_pending ON invocations(attribution_pending) "
+                       "WHERE attribution_pending IN (1,2)")
             # Nullable additions do not classify or rewrite historical evidence.
             columns = {row[1] for row in db.execute("PRAGMA table_info(executions)")}
             for name, kind in (("child_exit_code", "INTEGER"), ("child_state", "TEXT"), ("failure_category", "TEXT"),
@@ -264,7 +267,8 @@ class ReceiptStore:
         """
         db = getattr(self._local, "db", None)
         if db is None:
-            db = sqlite3.connect(self.path, timeout=self.busy_timeout)
+            timeout = getattr(self._native_local, 'timeout', self.busy_timeout)
+            db = sqlite3.connect(self.path, timeout=timeout)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA foreign_keys=ON")
@@ -292,6 +296,20 @@ class ReceiptStore:
             self._discard()
             raise
 
+    def native_call(self, method: str, *args, timeout: float = 0.025, **kwargs):
+        """Bound lock acquisition for response-path bookkeeping, never abandon a running write."""
+        self._native_local.timeout = timeout
+        try:
+            db = getattr(self._local, "db", None)
+            if db is not None:
+                db.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
+            return getattr(self, method)(*args, **kwargs)
+        finally:
+            db = getattr(self._local, "db", None)
+            if db is not None:
+                db.execute(f"PRAGMA busy_timeout={int(self.busy_timeout * 1000)}")
+            del self._native_local.timeout
+
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         """One write transaction.
@@ -302,7 +320,8 @@ class ReceiptStore:
         The busy timeout now only waits for another process (state-maintain).
         """
         queued = time.monotonic()
-        if not self._write_lock.acquire(timeout=self.queue_timeout):
+        queue_timeout = min(self.queue_timeout, getattr(self._native_local, 'timeout', self.queue_timeout))
+        if not self._write_lock.acquire(timeout=queue_timeout):
             with self._stats_lock:
                 self._queue_timeouts += 1
             raise JournalBusy(f"journal write queue did not drain in {self.queue_timeout:g}s")
@@ -409,7 +428,12 @@ class ReceiptStore:
             self._observe(db, invocation["invocation_id"], at)
             return fresh
 
-    def fallback_attribution_batch(self, limit: int = 32) -> int:
+    def pending_attribution(self, limit: int = 64) -> list[tuple[str, int]]:
+        with self.reader() as db:
+            return [tuple(row) for row in db.execute(
+                "SELECT invocation_id,attribution_pending FROM invocations WHERE attribution_pending IN (1,2) LIMIT ?", (limit,))]
+
+    def fallback_attribution_batch(self, limit: int = 1) -> int:
         """Pin a bounded batch of already claimed overloads without native payloads."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
