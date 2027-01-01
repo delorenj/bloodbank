@@ -719,6 +719,12 @@ In addition to everything required by `bloodbank/schemas/_common/cloudevent_base
 | `correlationid`   | event, command, reply | yes       | Already required by base. For commands, equals `command_id` when root-issued. |
 | `causationid`     | event, command, reply | yes       | Already required by base. For replies, equals the originating `command_id`.   |
 
+An agent that writes an envelope by hand sends it with `core.nats_publish.publish`. That call fills in
+what the subject or another header already says (`specversion`, `id`, `subject`, `time`, `correlationid`,
+`service`, `domain`, `kind`, `ordering_key`, and the `hermes-agent:` prefix of a desk's `producer`) and
+raises before it connects when the sender or the data is missing. It never changes a value the sender
+wrote. `bb emit` is still the shorter way to send one event.
+
 Schema validation enforces JSON Schema `date` and `date-time` formats. Invalid
 calendar dates and non-RFC 3339 timestamps fail validation; the `format`
 keyword is not documentation-only.

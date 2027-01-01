@@ -3,6 +3,10 @@
 Lifecycle publication subscribes a unique inbox and validates a JetStream
 PubAck under one DNS-through-ack deadline. Deckard attention remains a separate,
 bounded core-NATS PUB/PING/PONG best-effort path; PONG is not storage proof.
+
+`publish` passes a Bloodbank message through `complete_envelope` first: agents
+hand-write envelopes and call it themselves, and Candystore throws away one that
+misses a header (BB-46). `publish_stored` only ever gets envelopes our own builder made.
 """
 from __future__ import annotations
 
@@ -14,10 +18,71 @@ import queue
 import socket
 import threading
 import time
+from datetime import datetime, timezone
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 4222
 MAX_CONTROL_LINE = 16 * 1024
+
+_KINDS = {"evt": "event", "cmd": "command", "rpy": "reply"}
+# Candystore stores nothing without these (candystore.db.REQUIRED_ENVELOPE_FIELDS), and the base schema adds the rest.
+_REQUIRED = ("specversion", "id", "source", "type", "subject", "time", "correlationid",
+             "producer", "service", "domain", "kind", "data")
+_HERMES_SOURCE = "hermes://agent/"
+
+
+def _present(env: dict, field: str) -> bool:
+    return env.get(field) not in (None, "")
+
+
+def complete_envelope(subject: str, body: bytes) -> bytes:
+    """Fill the headers a hand-written Bloodbank envelope left out; refuse one that is still incomplete.
+
+    Only what the subject or another header already says is filled in. A complete envelope comes back byte for byte,
+    and a message outside `bloodbank.<evt|cmd|rpy>.>` is not an envelope and is not looked at."""
+    parts = subject.split(".")
+    if parts[0] != "bloodbank" or len(parts) != 5 or parts[1] not in _KINDS:
+        return body
+    try:
+        env = json.loads(body)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{subject}: the message is not a JSON envelope") from exc
+    if not isinstance(env, dict):
+        raise ValueError(f"{subject}: the message is not a JSON envelope")
+    before = dict(env)
+
+    def fill(field: str, value: object) -> None:
+        if not _present(env, field) and value:
+            env[field] = value
+
+    fill("type", ".".join(["bloodbank", *parts[2:]]))
+    if env["type"] != ".".join(["bloodbank", *parts[2:]]):
+        raise ValueError(f"{subject}: the envelope's type is {env['type']!r}")
+    source, producer = str(env.get("source") or ""), str(env.get("producer") or "")
+    actor = env.get("actor") if isinstance(env.get("actor"), dict) else {}
+    desk = source.removeprefix(_HERMES_SOURCE) if source.startswith(_HERMES_SOURCE) else ""
+    if desk and producer in ("", desk):                   # a desk that left the prefix out resolves to nobody
+        env["producer"] = f"hermes-agent:{desk}"
+    fill("producer", actor.get("agent_id"))
+    producer = str(env.get("producer") or "")
+    if producer.startswith("hermes-agent:"):
+        fill("source", _HERMES_SOURCE + producer.partition(":")[2])
+    fill("specversion", "1.0")
+    fill("id", str(uuid.uuid4()))
+    fill("subject", subject)
+    fill("time", datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+    fill("datacontenttype", "application/json")
+    fill("correlationid", env["id"])
+    fill("service", producer.partition(":")[0])
+    fill("domain", parts[2])
+    fill("kind", _KINDS[parts[1]])
+    if env["kind"] == "event":
+        repo = env["data"].get("repo") if isinstance(env.get("data"), dict) else None
+        fill("ordering_key", f"repo:{repo}" if repo else env["id"])
+    missing = [f for f in _REQUIRED if not _present(env, f)]
+    if missing:
+        raise ValueError(f"{subject}: the envelope has no {', '.join(missing)}; nothing was published")
+    return body if env == before else json.dumps(env, sort_keys=True).encode("utf-8")
 
 
 def _parse_endpoint(value: str) -> tuple[str, int]:
@@ -141,6 +206,7 @@ def publish(
 
     `msg_id` (the event id) rides as the `Nats-Msg-Id` header when the server advertises headers, so JetStream
     drops a second publication of the same event (a hook-hub replay). A server without headers gets a plain PUB."""
+    body = complete_envelope(subject, body)
     host, port, configured_timeout = _config()
     timeout = configured_timeout if timeout is None else timeout
     if not math.isfinite(timeout) or timeout <= 0:

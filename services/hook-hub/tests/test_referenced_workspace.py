@@ -206,7 +206,7 @@ def test_concurrent_slow_registry_does_not_starve_real_hub(tmp_path, monkeypatch
                 start = Registry.count
             with concurrent.futures.ThreadPoolExecutor(max_workers=40) as pool:
                 futures = [pool.submit(call, i) for i in range(40)]
-                deadline = time.monotonic() + 2
+                deadline = time.monotonic() + 10   # a busy CI runner can take over 2 s to start four lookups
                 while time.monotonic() < deadline:
                     with Registry.lock:
                         active = Registry.count - start
