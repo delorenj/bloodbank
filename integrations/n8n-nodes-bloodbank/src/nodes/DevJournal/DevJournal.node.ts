@@ -99,23 +99,24 @@ export class DevJournal implements INodeType {
       } else if (operation === 'recordIncident') {
         context.incidents = array(this.getNodeParameter('incidents', 0), 'incidents').map((json) => ({ json }));
       }
-      const storage = journalStore();
+      let instance: ReturnType<typeof journalStore> | undefined;
+      const storage = () => instance ??= journalStore();
       const helpers = {
-        journalRows: (kind: string) => storage.rows(kind),
-        journalOne: (kind: string, key: string, value: string) => storage.one(kind, key, value),
+        journalRows: (kind: string) => storage().rows(kind),
+        journalOne: (kind: string, key: string, value: string) => storage().one(kind, key, value),
         journalUpsert: (kind: string, key: string, value: string, data: Record<string, unknown>) =>
-          storage.upsert(kind, key, value, data),
-        journalReserveEpisode: (fingerprint: string, evidence: string) => storage.reserveEpisode(fingerprint, evidence),
-        journalGetCreateReservation: (fingerprint: string) => storage.getCreateReservation(fingerprint),
-        journalGetCommentReservation: (identity: string) => storage.getCommentReservation(identity),
-        journalReserveComment: (identity: string, evidence: string) => storage.reserveComment(identity, evidence),
-        journalClaimReport: (snapshot: Record<string, unknown>, now: number) => storage.claimReport(snapshot, now),
+          storage().upsert(kind, key, value, data),
+        journalReserveEpisode: (fingerprint: string, evidence: string) => storage().reserveEpisode(fingerprint, evidence),
+        journalGetCreateReservation: (fingerprint: string) => storage().getCreateReservation(fingerprint),
+        journalGetCommentReservation: (identity: string) => storage().getCommentReservation(identity),
+        journalReserveComment: (identity: string, evidence: string) => storage().reserveComment(identity, evidence),
+        journalClaimReport: (snapshot: Record<string, unknown>, now: number) => storage().claimReport(snapshot, now),
         journalPromoteBackfill: (key: string, eventId: string, runId: string, hash: string) =>
-          storage.promoteBackfill(key, eventId, runId, hash),
+          storage().promoteBackfill(key, eventId, runId, hash),
         journalReserveMail: (key: string, candidate: Record<string, unknown> | null) =>
-          storage.reserveMail(key, candidate),
+          storage().reserveMail(key, candidate),
         journalSettleMail: (mail: Record<string, unknown>, id: string | null, reason: string) =>
-          storage.settleMail(mail, id, reason),
+          storage().settleMail(mail, id, reason),
         httpRequest: (options: unknown) => this.helpers.httpRequest(options as never),
         httpRequestWithAuthentication: (credential: string, options: unknown) =>
           this.helpers.httpRequestWithAuthentication.call(this, credential, options as never),
