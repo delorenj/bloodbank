@@ -257,6 +257,14 @@ id) treat it as the one fact it is.
 | board created | `plane.board.created:<board>:<time>` | yes |
 | ticket updated / transitioned | `<type>:<board>:<ticket>:<updated_at>:<state>:<changed fields, sorted>:<old>><new>` | **no** |
 
+A ticket update says where the ticket came from: `previous_phase` is the name of
+the state it left and `previous_tp_band` its group. Plane's webhook gives only
+the old state's id, so the node remembers the id, name and group of every state
+a delivery or the reconcile sweep has shown it (`src/states.ts`), and keeps them
+in the workflow's static data across restarts. An id nobody has named yet gives
+`null`, never the id. Both fields are `null` when another field changed; the old
+value of whatever did change is in `previous_value`, as Plane sent it.
+
 Plane stamps every activity row of one save with the same `updated_at` and
 sends one webhook per row, so two labels added in one PATCH, or an assignee and
 a priority changed together, are several deliveries with the same time and

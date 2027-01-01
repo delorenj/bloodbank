@@ -28,6 +28,8 @@ const {
   validateEnvelope,
 } = require('../src/index.ts');
 
+const { clearKnownStates, learnState, syncKnownStates } = require('../src/states.ts');
+
 const WS_UUID = '9f478bc5-d7bc-4ab9-8435-5e646a58ef3f';
 const BOARD_33GOD = '15258893-0206-4e8f-aea6-340eb217988c';
 const BOARD_BB = '10d06f8d-c110-4ce5-beaa-0914534b090a';
@@ -344,7 +346,7 @@ test('Nats-Msg-Id is claimed only by facts whose key names the fact itself', () 
 // The node
 // ---------------------------------------------------------------------------
 
-async function nodeHarness(t, { version, deliveries, secret = 'plane-secret', readSecret }) {
+async function nodeHarness(t, { version, deliveries, secret = 'plane-secret', readSecret, staticData }) {
   const dir = await mkdtemp(join(__dirname, '..', 'node_modules', '.plane-node-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const registryFile = join(dir, 'agents-registry.yaml');
@@ -372,6 +374,7 @@ async function nodeHarness(t, { version, deliveries, secret = 'plane-secret', re
     getNode: () => ({ name: 'Normalize and Publish', type: 'n8n-nodes-bloodbank.planeBloodbank', typeVersion: version, parameters: {} }),
     continueOnFail: () => false,
     helpers: { getBinaryDataBuffer: async (index) => bodies[index] },
+    ...(staticData ? { getWorkflowStaticData: () => staticData } : {}),
   };
   const published = [];
   let secretReads = 0;
@@ -428,6 +431,71 @@ test('the node sends Nats-Msg-Id for a creation and none for an update', async (
   assert.equal(published[1].msgId, undefined);
   assert.ok(published[1].eventId, 'an update still has its deterministic event id');
   clearSecretCache();
+});
+
+const TODO = { id: 'b3de56ae-426e-4ad4-a052-e01aea2a0c44', name: 'Todo', color: '#aaa', group: 'unstarted' };
+const DOING = { id: 'c91fd9e6-2f1f-452e-8070-120e5a06e4d9', name: 'In Progress', color: '#bbb', group: 'started' };
+const moved = (from, to) => ({
+  ...issue('update', BOARD_33GOD, { state_detail: undefined, state: to }),
+  activity: { field: 'state', old_value: from.id, new_value: to.id },
+});
+
+test('a transition names the state the ticket left, learned from an earlier delivery', async (t) => {
+  clearKnownStates();
+  const staticData = {};
+  const first = await nodeHarness(t, {
+    version: 2,
+    staticData,
+    deliveries: [
+      moved(DOING, TODO), // nobody has named DOING yet
+      issue('create', BOARD_33GOD, { state_detail: undefined, state: TODO }),
+      moved(TODO, DOING),
+    ],
+  });
+  const [unknown, , named] = first.published.map((options) => options.data);
+  assert.equal(unknown.previous_phase, null, 'an unnamed id is unknown, never published as a name');
+  assert.equal(unknown.previous_tp_band, null);
+  assert.equal(unknown.previous_value, DOING.id, 'what Plane sent is kept');
+  assert.deepEqual([named.previous_phase, named.previous_tp_band, named.phase], ['Todo', 'unstarted', 'In Progress']);
+
+  // A restart forgets the process memory; the workflow's static data brings it back.
+  clearKnownStates();
+  const second = await nodeHarness(t, { version: 2, staticData, deliveries: [moved(DOING, TODO)] });
+  assert.equal(second.published[0].data.previous_phase, 'In Progress');
+  clearKnownStates();
+});
+
+test('a delivery that teaches nothing new writes nothing to the store', () => {
+  clearKnownStates();
+  learnState(TODO);
+  const store = {};
+  syncKnownStates(store);
+  const written = store.planeStates;
+  assert.deepEqual(written, { [TODO.id]: { name: 'Todo', group: 'unstarted' } });
+  learnState(TODO);
+  syncKnownStates(store);
+  assert.equal(store.planeStates, written);
+  learnState({ ...TODO, name: 'Ready' });
+  syncKnownStates(store);
+  assert.equal(store.planeStates[TODO.id].name, 'Ready', 'a renamed state takes its new name');
+  learnState({ id: 'not-an-id', name: 'x' });
+  learnState({ id: DOING.id });
+  syncKnownStates(store);
+  assert.deepEqual(Object.keys(store.planeStates), [TODO.id]);
+  clearKnownStates();
+});
+
+test('the old value of any other field is never called a phase', () => {
+  const routes = planeRoutesFromRegistry(HERMES);
+  const update = (activity, extra = {}) =>
+    normalizePlaneWebhook({ ...issue('update', BOARD_33GOD), activity, ...extra }, routes, AT).data;
+  for (const [field, old_value] of [['description_html', '<p>Old words</p>'], ['priority', 'urgent'], ['sort_order', 440000]]) {
+    const data = update({ field, old_value });
+    assert.deepEqual([data.previous_phase, data.previous_tp_band, data.previous_value], [null, null, String(old_value)], field);
+  }
+  // A save that also moved the ticket: the old value still belongs to its own field.
+  const both = update({ field: 'priority', old_value: 'high' }, { changed_fields: ['priority', 'state'] });
+  assert.equal(both.previous_phase, null);
 });
 
 test('v1 keeps one output and answers an unclaimed board on it, as before', async (t) => {

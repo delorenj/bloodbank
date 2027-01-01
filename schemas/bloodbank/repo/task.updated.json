@@ -82,13 +82,18 @@
           ]
         },
         "previous_phase": {
-          "type": ["string", "null"]
+          "type": ["string", "null"],
+          "description": "Name of the state the ticket left. Null unless the state itself changed, and when the producer could not name the old state."
         },
         "phase": {
           "type": ["string", "null"]
         },
         "previous_tp_band": {
           "type": ["string", "null"]
+        },
+        "previous_value": {
+          "type": ["string", "null"],
+          "description": "The changed field's old value as the provider sent it: a state id, a priority, a whole description."
         },
         "tp_band": {
           "type": ["string", "null"]

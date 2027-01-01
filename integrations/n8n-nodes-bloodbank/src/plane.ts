@@ -3,6 +3,8 @@ import { optionName } from './options';
 import type { ProjectBoard } from './projects';
 import { labelNames, orderOwners, pickOwner, scopeFields } from './scope';
 import type { Scoped } from './scope';
+import { isStateId, knownState } from './states';
+import type { StateLookup } from './states';
 
 export interface PlaneProjectRoute extends Scoped {
   boardId: string;
@@ -268,6 +270,18 @@ function stateValue(value: unknown): string | null {
   return firstText(value) ?? null;
 }
 
+/** The state behind a value that may be only its id; undefined when nobody has named that id. */
+function namedState(value: unknown, stateById: StateLookup): unknown {
+  const id = entityId(value);
+  const named = typeof value === 'object' && value !== null && firstText((value as Record<string, unknown>).name);
+  return !named && id && isStateId(id) ? stateById(id) : value;
+}
+
+/** A changed field's old value as Plane sent it (an entity by its id). */
+function rawValue(value: unknown): string | null {
+  return entityId(value) ?? stateValue(value);
+}
+
 function tpBand(value: unknown): string | null {
   const source = typeof value === 'object' && value !== null
     ? firstText(
@@ -374,6 +388,7 @@ export function classifyPlaneWebhook(
   payloadValue: unknown,
   routes: ReadonlyMap<string, PlaneProjectRoute>,
   receivedAt = new Date().toISOString(),
+  stateById: StateLookup = knownState,
 ): PlaneClassification {
   const payload = record(payloadValue);
   const event = firstText(payload.event)?.toLowerCase();
@@ -484,7 +499,14 @@ export function classifyPlaneWebhook(
           ? PLANE_PROVIDER_EVENT_TYPES.ticketTransitioned
           : PLANE_PROVIDER_EVENT_TYPES.ticketUpdated;
     const currentState = data.state_detail ?? data.state;
-    const previousState = activity.old_value ?? activity.previous_value;
+    // Plane sends one activity per changed field, and `old_value` is the old
+    // value of THAT field: a state id, but also a priority or a whole
+    // description. Only a state change says anything about the previous phase.
+    const previousValue = activity.old_value ?? activity.previous_value;
+    const changedField = firstText(activity.field, activity.field_name) ?? (fields.length === 1 ? fields[0] : undefined);
+    const previousState = isTransition && (changedField === 'state' || changedField === 'state_id')
+      ? namedState(previousValue, stateById)
+      : undefined;
     const normalizedFields = action === 'deleted' && !fields.length ? ['deleted'] : fields;
     const key = ticketKey(route, data);
     const triggerSource = firstText(payload.trigger_source, data.trigger_source) ?? 'plane-webhook';
@@ -522,6 +544,7 @@ export function classifyPlaneWebhook(
               ...common,
               previous_phase: stateValue(previousState),
               previous_tp_band: tpBand(previousState),
+              previous_value: rawValue(previousValue),
               changed_fields: normalizedFields,
               trigger_source: triggerSource,
             },

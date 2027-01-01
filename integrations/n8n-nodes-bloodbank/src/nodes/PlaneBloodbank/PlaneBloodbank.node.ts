@@ -31,6 +31,7 @@ import type { ProjectBoard, ProjectBoardsResult, RegistryFetch } from '../../pro
 import { hermesRegistryPath, loadHermesRegistry } from '../../registry';
 import { cachedSecret, mayForceRefresh, opRead } from '../../secrets';
 import type { SecretReader, SecretResult } from '../../secrets';
+import { learnState, syncKnownStates } from '../../states';
 import { eventSchemas } from '../Bloodbank/eventSchemas';
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -174,6 +175,27 @@ interface ConnectionOptions {
   natsHost?: string;
   natsPort?: number;
   timeoutMs?: number;
+}
+
+/** Keep the learned state names across an n8n restart. Losing them only costs a name, never a fact. */
+function keepStateNames(context: IExecuteFunctions): void {
+  try {
+    syncKnownStates(context.getWorkflowStaticData('node'));
+  } catch {
+    // No static data here (a test, an unsaved workflow): this process still remembers.
+  }
+}
+
+/** The same reader, teaching the state names of every ticket it lists. */
+function learningReader(plane: PlaneReader): PlaneReader {
+  return {
+    projects: (workspace) => plane.projects(workspace),
+    async issuesPage(workspace, boardId, cursor) {
+      const page = await plane.issuesPage(workspace, boardId, cursor);
+      for (const issue of page.results) learnState(issue.state);
+      return page;
+    },
+  };
 }
 
 /** Refuse a normalized fact its schema would reject for a missing field. */
@@ -325,7 +347,7 @@ async function reconcileMissedTickets(
 
   const plan = await planReconcile({
     routes: table.routes,
-    plane,
+    plane: learningReader(plane),
     knownTicketIds,
     now: seams.now instanceof Date ? seams.now : undefined,
     lookbackMs: positive(settings.lookbackHours, RECONCILE_DEFAULTS.lookbackMs / 3_600_000) * 3_600_000,
@@ -704,6 +726,9 @@ export class PlaneBloodbank implements INodeType {
         }
 
         const secretJson = secretSource ? { secret_source: secretSource } : {};
+        const ticket = record(payload.data);
+        learnState(ticket?.state_detail ?? ticket?.state);
+        keepStateNames(this);
         const result = classifyPlaneWebhook(payload, table.routes);
         if (result.status === 'unsupported') {
           published.push({
