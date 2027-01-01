@@ -730,6 +730,9 @@ class Server:
         self.connections: set[asyncio.Task] = set()
         self.draining = False
         self.pending: dict[str, asyncio.Future] = {}
+        self.duplicate_counts: dict[str, int] = {}
+        self.duplicate_done: dict[str, asyncio.Future] = {}
+        self.duplicate_flusher: asyncio.Task | None = None
         self.replies: OrderedDict[str, dict] = OrderedDict()
         self.unjournaled_replies: set[str] = set()
         self.session_locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -935,7 +938,15 @@ class Server:
                 break
             await asyncio.wait(active, timeout=max(0.0, deadline - time.monotonic()),
                                return_when=asyncio.FIRST_COMPLETED)
+        # A duplicate flusher may have failed while the journal was busy.
+        # Give its coalesced counts one final bounded-drain attempt.
+        self.start_duplicate_flusher()
         remaining = {task for task in self.connections | self.background if not task.done()}
+        if self.duplicate_flusher in remaining and time.monotonic() < deadline:
+            await asyncio.wait({self.duplicate_flusher}, timeout=max(0.0, deadline - time.monotonic()))
+            remaining = {task for task in self.connections | self.background if not task.done()}
+        if self.duplicate_counts:
+            warn(f"shutdown leaving {sum(self.duplicate_counts.values())} duplicate counts unrecorded")
         # Publisher work still queued or running is written down before anything is cancelled, so the
         # next hub publishes it instead of the stop losing it (DW-55).
         spooled_tasks = {w["task"] for key, w in self.publish_work.items()
@@ -1029,6 +1040,8 @@ class Server:
            with nothing left running is settled. Whatever loses a handler in
            future (a dropped task, a dispatch bug), it cannot vanish silently.
         """
+        # Retry coalesced duplicate counts after transient journal failures.
+        self.start_duplicate_flusher()
         # Revisit durable pending pins only after their owning worker has ended.
         # Context is intentionally not retained; unresolved rows become unknown.
         try:
@@ -1190,6 +1203,38 @@ class Server:
                 continue
             return
 
+    def start_duplicate_flusher(self) -> None:
+        if (any(iid not in self.pending and iid not in self.attribution_admissions
+                for iid in self.duplicate_counts)
+                and (self.duplicate_flusher is None or self.duplicate_flusher.done())):
+            self.duplicate_flusher = self.task(self.flush_duplicate_counts())
+
+    async def flush_duplicate_counts(self) -> None:
+        """One worker batches counts per admission; never retain native payloads."""
+        failed: set[str] = set()
+        while True:
+            ready = next((iid for iid in self.duplicate_counts
+                          if iid not in self.pending and iid not in self.attribution_admissions
+                          and iid not in failed), None)
+            if ready is None:
+                return
+            iid = ready
+            count = self.duplicate_counts[iid]
+            try:
+                await self.journal("record_duplicate", iid, count, _native=True)
+            except Exception as exc:
+                warn(f"duplicate accounting deferred: invocation={iid} error={error_name(exc)}")
+                failed.add(iid)
+                continue
+            remaining = self.duplicate_counts[iid] - count
+            if remaining:
+                self.duplicate_counts[iid] = remaining
+            else:
+                del self.duplicate_counts[iid]
+                done = self.duplicate_done.pop(iid)
+                if not done.done():
+                    done.set_result(None)
+
     async def dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
         if req.get("op") == "status" or not req.get("cli") or not req.get("native"):
             return await self._dispatch(req)
@@ -1201,12 +1246,11 @@ class Server:
             budget = min(MAX_SYNC_BUDGET, max(float(requested), 0.1)) if isinstance(requested, (int, float)) else SYNC_BUDGET
             deadline = time.monotonic() + budget
 
-            async def account_duplicate():
-                await asyncio.shield(future)
-                if iid not in self.unjournaled_replies:
-                    await self.record("record_duplicate", iid, what="duplicate admission")
-
-            accounting = self.task(account_duplicate())
+            if iid not in self.duplicate_counts:
+                self.duplicate_counts[iid] = 0
+                self.duplicate_done[iid] = asyncio.get_running_loop().create_future()
+            self.duplicate_counts[iid] += 1
+            accounting = self.duplicate_done[iid]
             try:
                 reply = await asyncio.wait_for(asyncio.shield(future), budget)
                 remaining = deadline - time.monotonic()
@@ -1233,6 +1277,7 @@ class Server:
                 self.pending.pop(iid, None)
             if not future.done():
                 future.set_result(base)
+            self.start_duplicate_flusher()
 
     async def _dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
         if req.get("op") == "status":
@@ -1285,6 +1330,7 @@ class Server:
                     release_admission()
                     if not task.cancelled():
                         task.exception()
+                    self.start_duplicate_flusher()
                 claim_task.add_done_callback(release_cancelled_claim)
             raise
         except Exception as exc:

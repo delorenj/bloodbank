@@ -30,6 +30,16 @@ Pillar `belsky-doctrine`: native workspace attribution is shared for supported h
 - `PYTHONNOUSERSITE=1 MISE_DISABLE_TOOLS=python PATH="$TMPDIR/bb113-venv/bin:$PATH" mise run smoketest:schemas`: exit 0; 263 schemas, 250 consistency checks, 476 artifact tests, 76 binding checks. Full log: `/home/delorenj/.hermes/profiles/bloodbank-pm/cache/terminal-output/out-1798789911-4007140-c3e0.log`.
 - An intermediate receipt run failed duplicate accounting (1 failed, 76 passed); the current repair adds accounting and the 127-test rerun above passes.
 
+## Final narrow correction after 8cc2b36 review
+
+SPEC passed `8cc2b36af563685b6c59ef82f4d24f84b4e40f83`; QUALITY rejected its one-task-per-duplicate accounting backlog. This candidate coalesces a count and shared completion future per invocation, with one flusher for the hub. The existing reconciler retries failed batches; bounded shutdown gives a final attempt and warns if counts cannot be recorded. No native payload is stored in these counters. The count and per-batch event are committed atomically; aggregate counts waiting for a write remain memory-only and are not crash durable.
+
+A private real-socket test sends 100 short-budget duplicates while a handler is running, holds then fails the one accounting write, drains and asserts 100 durable duplicates, one handler execution and one flusher. A cancellation regression holds the committed claim and verifies accounting waits for the admission fence. `mise.toml` adds these tests to `hub:test`.
+
+- `PYTHONNOUSERSITE=1 "$TMPDIR/bb113-venv/bin/python" -m pytest services/hook-hub/tests/test_duplicate_coalescing.py services/hook-hub/tests/test_referenced_workspace.py services/hook-hub/tests/test_observations.py services/agent-hooks/tests/test_attribution.py services/hook-hub/tests/test_receipts.py services/hook-hub/tests/test_publisher_receipts.py services/hook-hub/tests/test_bb39_matrix.py -q --basetemp="$TMPDIR/b113-coalesce-final-focused"`: exit 0, 129 passed.
+- `PYTHONNOUSERSITE=1 MISE_DISABLE_TOOLS=python PATH="$TMPDIR/bb113-venv/bin:$PATH" PYTEST_ADDOPTS="--basetemp=$TMPDIR/b113-coalesce-final-hub" mise run hub:test`: exit 0, 48 passed, 2 subtests.
+- Schema gate was not repeated for this accounting-only change; the full gate passed on `8cc2b36` above. An initial new-test collection failed due to a missing local import path; fixed before these final runs.
+
 ## Next
 
-Independent SPEC and QUALITY review the exact final commit, especially native journal failure/dedup semantics and the bounded reconciliation path. No main landing, installation, live-service change, history rewrite, board write or deployment in this worker turn.
+One narrow independent QUALITY review of the exact final commit; no main landing, installation, live-service change, history rewrite, board write or deployment in this worker turn.
