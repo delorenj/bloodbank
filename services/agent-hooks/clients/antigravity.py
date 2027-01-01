@@ -80,7 +80,7 @@ class AntigravityAdapter(ClientAdapter):
         argv: list[str],
     ) -> dict[str, Any]:
         cwd = _workspace(payload)
-        raw = {"hook": hook_name, "payload": payload}
+        raw = {"payload": payload}
 
         if ce_type == "bloodbank.agent.session.ended":
             end_reason = "stop"

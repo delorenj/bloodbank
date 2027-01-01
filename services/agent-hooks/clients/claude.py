@@ -195,7 +195,7 @@ class ClaudeAdapter(ClientAdapter):
                 "working_directory": cwd,
             }
 
-        return {"hook": hook_name, "payload": payload}
+        return {"payload": payload}
 
     def before_publish(
         self, session: SessionState, ce_type: str, payload: Any, argv: list[str]

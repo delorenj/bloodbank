@@ -307,7 +307,7 @@ class ClientAdapter:
         argv: list[str],
     ) -> dict[str, Any]:
         """Project the raw hook payload into the v1 schema's data shape."""
-        return {"hook": hook_name, "payload": payload}
+        return {"payload": payload}
 
     def shape_attention_alert(self, hook_name: str, payload: Any) -> dict[str, Any]:
         """Normalize one registry-declared native alert for Deckard.

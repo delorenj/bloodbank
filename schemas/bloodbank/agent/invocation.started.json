@@ -66,6 +66,15 @@
             null
           ],
           "description": "Delivery lane of the originating command: batch, interactive, or the opt-in BB-67 review feedback durable. Absent on facts written before the interactive lane existed."
+        },
+        "hook": {
+          "const": "invocation_start",
+          "description": "The CLI hook that reported this, by its one shared name. Every CLI publishes the same name for this event; absent when no hook reported it."
+        },
+        "native_hook": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The same hook as its own CLI spells it, for example PreToolUse or tool.execute.before."
         }
       },
       "required": [

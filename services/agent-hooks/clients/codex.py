@@ -103,7 +103,7 @@ class CodexAdapter(ClientAdapter):
         argv: list[str],
     ) -> dict[str, Any]:
         cwd = os.getcwd()
-        raw = {"hook": hook_name, "payload": payload}
+        raw = {"payload": payload}
 
         if ce_type == "bloodbank.agent.session.started":
             return {

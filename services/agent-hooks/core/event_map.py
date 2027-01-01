@@ -25,6 +25,24 @@ from typing import Mapping
 
 Pair = tuple[str, str]
 
+# The one name of each hook concept, whatever a CLI calls it: PreToolUse,
+# preToolUse, pre_tool_call and tool.execute.before are all `pre_tool`. This is
+# `lifecycle.*.role` of hooks.master.json, kept as a constant because a hook runs
+# on every tool call and must not parse the SSOT to learn it;
+# tests/test_hook_names.py holds this, the SSOT and the event schemas together.
+HOOK_OF_TYPE: Mapping[str, str] = {
+    "bloodbank.agent.session.started": "session_start",
+    "bloodbank.agent.session.ended": "session_end",
+    "bloodbank.conversation.turn.started": "prompt_submit",
+    "bloodbank.conversation.turn.completed": "turn_completed",
+    "bloodbank.agent.tool.requested": "pre_tool",
+    "bloodbank.agent.tool.invoked": "tool_invoked",
+    "bloodbank.agent.tool.completed": "post_tool",
+    "bloodbank.agent.invocation.started": "invocation_start",
+    "bloodbank.agent.invocation.completed": "subagent_stop",
+    "bloodbank.agent.invocation.failed": "invocation_failed",
+}
+
 
 def _load_table(agent_dir: Path, key: str) -> dict | None:
     path = Path(agent_dir) / "event_map.generated.json"

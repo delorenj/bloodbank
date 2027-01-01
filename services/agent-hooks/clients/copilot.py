@@ -70,7 +70,7 @@ class CopilotAdapter(ClientAdapter):
         argv: list[str],
     ) -> dict[str, Any]:
         session_id = session.session_id
-        raw = {"hook": hook_name, "payload": payload}
+        raw = {"payload": payload}
         # Same gap as hermes: copilot carries the agent's cwd in the payload but
         # never promoted it, so every copilot event was unattributable to a repo.
         cwd = ""

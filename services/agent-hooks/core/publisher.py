@@ -30,7 +30,7 @@ from typing import Any
 from core.attribution import native_context, resolve_attribution
 from core.envelope import build_envelope, now_iso
 from core.ephemeral import ephemeral_context
-from core.event_map import (resolve_alert_kind_map, resolve_alert_map,
+from core.event_map import (HOOK_OF_TYPE, resolve_alert_kind_map, resolve_alert_map,
                             resolve_map)
 from core.nats_publish import publish as nats_publish, publish_stored, SentUnacked
 from core.opt_out import redact
@@ -136,6 +136,20 @@ def zellij_origin() -> dict[str, Any]:
         "zellij_pane_id": pane_number,
         "zellij_session_name": session_name,
     }
+
+
+def hook_names(ce_type: str, hook_name: str, payload: Any) -> dict[str, str]:
+    """Which hook produced this event: the shared name, and the CLI's own beside it.
+
+    Stamped here for the same reason as the pane: every client overrides
+    `shape_data`, Claude Code's said nothing at all, and the rest each repeated
+    their CLI's spelling (CANDYS-64). `native_hook` keeps what the shared name
+    folds together, such as Interrupt and Stop.
+    """
+    native = payload.get("hook_event_name") if isinstance(payload, dict) else None
+    names = {"hook": HOOK_OF_TYPE.get(ce_type, hook_name)}
+    names["native_hook"] = native if isinstance(native, str) and native else hook_name
+    return names
 
 
 def build_attention_envelope(
@@ -299,6 +313,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
         if isinstance(data, dict):
             for key, value in zellij_origin().items():
                 data.setdefault(key, value)
+            data.update(hook_names(ce_type, hook_name, payload))
             # No run is its own parent. A client that cannot tell the child from
             # its session says "no parent known" instead of pointing at itself.
             if data.get("parent_invocation_id") == data.get("invocation_id"):

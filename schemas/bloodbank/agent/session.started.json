@@ -32,6 +32,15 @@
             "string",
             "null"
           ]
+        },
+        "hook": {
+          "const": "session_start",
+          "description": "The CLI hook that reported this, by its one shared name. Every CLI publishes the same name for this event; absent when no hook reported it."
+        },
+        "native_hook": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The same hook as its own CLI spells it, for example PreToolUse or tool.execute.before."
         }
       },
       "required": [

@@ -184,6 +184,22 @@ Decisions baked into the current lock (resolved 2026-06-07):
 | `role:post_tool` | `agent.tool.completed` | The single post-tool hook fires post-execution and carries `outcome`. Claude moved off `tool.invoked`. |
 | `role:subagent_stop` | `agent.invocation.completed` | Sub-agent runs are nested invocations; `agent.delegation.*` was not allowlisted. |
 
+## Which hook it was: `data.hook`
+
+Every event a hook publishes carries two names, stamped once in `core/publisher.py` for all CLIs:
+
+- `data.hook` is the shared name, the `role` of its lifecycle entry in `hooks.master.json`
+  (`pre_tool`, `post_tool`, `prompt_submit`, `turn_completed`, ...). One concept has one spelling, and
+  the event's schema declares it.
+- `data.native_hook` is the CLI's own spelling (`PreToolUse`, `pre_tool_call`, `tool.execute.before`).
+
+Events from before January 2027 hold the CLI's spelling in `data.hook`, and Claude Code's hold nothing.
+An event's type gives the same shared name, which is how Candystore reads those.
+
+A delegated run (`agent.invocation.started`, `.completed`) carries the child's id as `invocation_id` at
+both ends. `parent_invocation_id` is the session that started it, and is absent when the CLI does not
+say who the child was.
+
 ## Envelope contract
 
 Every envelope conforms to `bloodbank/schemas/_common/cloudevent_base.v1.json`

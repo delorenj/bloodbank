@@ -109,7 +109,7 @@ class HermesAdapter(ClientAdapter):
     ) -> dict[str, Any]:
         flat = _flatten(payload) if isinstance(payload, dict) else {}
         correlation = self.native_session_id(payload) or session.session_id
-        raw = {"hook": hook_name, "payload": payload}
+        raw = {"payload": payload}
         # The agent's cwd, on EVERY event -- not just session.started, and not
         # os.getcwd(). Hermes runs under systemd, so the hook process's cwd is
         # the unit's, not the agent's; the real one is in the payload and was
