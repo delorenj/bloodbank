@@ -4,7 +4,7 @@ const recoveryPrefix = 'ddr-recovery-v1-';
 // Python's Unicode \s differs from JavaScript's (notably U+0085 and U+FEFF).
 const recoveryMarker = /(?:^|\n)[ \t>]*<!--[\x09-\x0d\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*ddr-recovery-v1-/;
 const isRecoveryText = (value) => typeof value === 'string' && recoveryMarker.test(value);
-const out = [];
+const candidates = [];
 for (const item of $input.all()) {
   const raw = item.json || {};
   const backfill = raw.backfill === true;
@@ -28,6 +28,10 @@ for (const item of $input.all()) {
         isRecoveryText(section?.body)))) {
     throw new Error('Private recovery report is not eligible for Dev Journal import');
   }
+  candidates.push({ backfill, content, date, eventId, runId });
+}
+const out = [];
+for (const { backfill, content, date, eventId, runId } of candidates) {
   const reportKey = `${date}:${content.generation_id}`;
   const existing = await one('reports', 'report_key', reportKey);
   if (existing && (existing.content_sha256 !== content.content_sha256 ||

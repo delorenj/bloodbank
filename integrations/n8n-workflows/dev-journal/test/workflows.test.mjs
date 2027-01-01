@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import Module, { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { JournalStore } from '../../../n8n-nodes-bloodbank/src/nodes/DevJournal/JournalStore.ts';
 import { test } from 'node:test';
 
@@ -192,6 +195,83 @@ test('both import routes accept normal reports and escaped or inline recovery me
     const result = await execute('ingest', env, [input]);
     assert.equal(result[0].json.receipt.source_event_id, 'evt');
     assert.equal(env.data.get('dev_journal_reports').length, 1);
+  }
+});
+
+test('actual Dev Journal node validates full batches before opening or migrating SQLite', async (t) => {
+  const packageRoot = join(root, '../../n8n-nodes-bloodbank');
+  const require = createRequire(join(packageRoot, 'package.json'));
+  const ts = require('typescript');
+  const nodeDir = join(packageRoot, 'src/nodes/DevJournal');
+  const modules = new Map();
+  function load(name) {
+    if (modules.has(name)) return modules.get(name).exports;
+    const file = join(nodeDir, `${name}.ts`);
+    const mod = new Module(file);
+    mod.filename = file;
+    mod.paths = Module._nodeModulePaths(nodeDir);
+    modules.set(name, mod);
+    const baseRequire = mod.require.bind(mod);
+    mod.require = (id) => id === './JournalStore' ? load('JournalStore') :
+      id === './programs.generated' ? load('programs.generated') : baseRequire(id);
+    mod._compile(ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: {
+      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+    } }).outputText, file);
+    return mod.exports;
+  }
+  const { DevJournal } = load('DevJournal.node');
+  const { journalStore } = load('JournalStore');
+  const directory = mkdtempSync(join(tmpdir(), 'bb129-node-'));
+  const oldPath = process.env.DEV_JOURNAL_DB_PATH;
+  t.after(() => {
+    if (oldPath === undefined) delete process.env.DEV_JOURNAL_DB_PATH;
+    else process.env.DEV_JOURNAL_DB_PATH = oldPath;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const fixture = (backfill, kind) => {
+    const date = '2026-09-23';
+    const runId = kind === 'id' ? 'ddr-recovery-v1-fixture' : 'ordinary-run';
+    const content = { generation_id: 'gen', content_sha256: 'a'.repeat(64),
+      markdown: kind === 'marker' ? '<!-- ddr-recovery-v1-fixture deliverable=false -->' :
+        kind === 'escaped' ? '<!-- quoted ddr-recovery-v1-fixture -->' : '# Normal',
+      report: { report_date: date, run_id: runId, sections: kind === 'section'
+        ? [{ body: 'text\n> <!-- ddr-recovery-v1-fixture -->' }] : [] }, collector_facts: [] };
+    if (kind === 'invalid') content.content_sha256 = 'invalid';
+    const data = { report_date: date, run_id: runId, content };
+    return backfill ? { ...data, backfill: true, source_event_id: 'evt', content_sha256: content.content_sha256 } :
+      { id: 'evt', type: 'bloodbank.reporting.report.completed', producer: 'delonet-daily-report', data };
+  };
+  const executeNode = (input) => new DevJournal().execute.call({
+    getNodeParameter: () => 'ingest', getNode: () => ({ name: 'private fixture' }),
+    getInputData: () => input.map((json) => ({ json })), helpers: {},
+  });
+  let counter = 0;
+  for (const backfill of [false, true]) for (const kind of ['id', 'marker', 'section', 'invalid']) {
+    for (const order of ['alone', 'first', 'last']) for (const seeded of [false, true]) {
+      const dbPath = join(directory, `fixture-${counter++}.sqlite`);
+      process.env.DEV_JOURNAL_DB_PATH = dbPath;
+      if (seeded) {
+        const db = new DatabaseSync(dbPath);
+        db.exec("CREATE TABLE reports (report_key TEXT PRIMARY KEY, status TEXT, email_id TEXT); INSERT INTO reports VALUES ('sentinel', 'complete', 'keep')");
+        db.close();
+      }
+      const before = seeded ? readFileSync(dbPath) : null;
+      const filesBefore = readdirSync(directory).sort();
+      const rejected = fixture(backfill, kind), normal = fixture(backfill, 'normal');
+      const items = order === 'alone' ? [rejected] : order === 'first' ? [rejected, normal] : [normal, rejected];
+      await assert.rejects(executeNode(items), kind === 'invalid' ? /Invalid portable/ : /Private recovery report/);
+      assert.equal(existsSync(dbPath), seeded);
+      if (seeded) assert.deepEqual(readFileSync(dbPath), before);
+      assert.deepEqual(readdirSync(directory).sort(), filesBefore);
+    }
+  }
+  for (const backfill of [false, true]) for (const kind of ['normal', 'escaped']) {
+    const dbPath = join(directory, `accepted-${counter++}.sqlite`);
+    process.env.DEV_JOURNAL_DB_PATH = dbPath;
+    const output = await executeNode([fixture(backfill, kind)]);
+    assert.equal(output[0][0].json.receipt.source_event_id, 'evt');
+    assert.equal(journalStore().rows('reports').length, 1);
+    journalStore().close();
   }
 });
 
