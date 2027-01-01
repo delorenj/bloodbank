@@ -38,11 +38,11 @@
           "minimum": 1
         },
         "project": {
-          "type": "string",
+          "type": ["string", "null"],
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
-          "description": "PJangler-registered project verified from native invocation workspace evidence. Omitted when unknown."
+          "description": "Verified registered native workspace project, or null when looked up but unknown; omission denotes a legacy receipt."
         },
         "invocation": {
           "$ref": "../../_common/hook_observability.v1.json#/$defs/invocation"

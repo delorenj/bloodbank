@@ -210,6 +210,7 @@ class ReceiptStore:
             # preserves old rows and identifies a new row awaiting resolution.
             for name, sql_type in (("project", "TEXT"), ("project_kind", "TEXT"),
                                    ("referenced_project", "TEXT"),
+                                   ("referenced_project_looked", "INTEGER NOT NULL DEFAULT 0"),
                                    ("attribution_pending", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in columns:
                     try:
@@ -349,10 +350,10 @@ class ReceiptStore:
             # A crash before background resolution must not strand the receipt.
             # No native context was persisted, so pin the honest service fallback.
             pending_attribution = db.execute(
-                "SELECT invocation_id FROM invocations WHERE attribution_pending=1"
+                "SELECT invocation_id FROM invocations WHERE attribution_pending IN (1,2)"
             ).fetchall()
             db.execute("""UPDATE invocations SET project='hook-hub', project_kind='service',
-                       attribution_pending=0 WHERE attribution_pending=1""")
+                       referenced_project_looked=1, attribution_pending=0 WHERE attribution_pending IN (1,2)""")
             # Settled receipts need an observation too: the recovery loops below
             # otherwise only revisit active or received invocations.
             for (iid,) in pending_attribution:
@@ -408,6 +409,18 @@ class ReceiptStore:
             self._observe(db, invocation["invocation_id"], at)
             return fresh
 
+    def fallback_attribution_batch(self, limit: int = 32) -> int:
+        """Pin a bounded batch of already claimed overloads without native payloads."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT invocation_id FROM invocations WHERE attribution_pending=2 LIMIT ?", (limit,)).fetchall()
+            for (iid,) in rows:
+                db.execute("""UPDATE invocations SET project='hook-hub', project_kind='service',
+                    referenced_project=NULL, referenced_project_looked=1, attribution_pending=0
+                    WHERE invocation_id=? AND attribution_pending=2""", (iid,))
+                self._observe(db, iid, now_iso())
+            return len(rows)
+
     def pin_attribution(self, iid: str, value: str, kind: str, referenced_project: str | None = None) -> bool:
         """Resolve once; subsequent revisions and duplicate deliveries keep the pair."""
         if referenced_project is not None:
@@ -419,7 +432,7 @@ class ReceiptStore:
         }:
             raise ValueError("invalid attribution")
         with self.connect() as db:
-            cur = db.execute("""UPDATE invocations SET project=?, project_kind=?, referenced_project=?, attribution_pending=0
+            cur = db.execute("""UPDATE invocations SET project=?, project_kind=?, referenced_project=?, referenced_project_looked=1, attribution_pending=0
                 WHERE invocation_id=? AND attribution_pending=1""", (value, kind, referenced_project, iid))
             if cur.rowcount:
                 self._observe(db, iid, now_iso())
@@ -684,6 +697,7 @@ class ReceiptStore:
         # crash can leave both committed or neither, never a missing fact.
         item = dict(db.execute("SELECT * FROM invocations WHERE invocation_id=?", (iid,)).fetchone())
         referenced_project = item.pop("referenced_project", None)
+        looked = item.pop("referenced_project_looked", 0)
         if item.pop("attribution_pending", 0):
             return
         # Preserve legacy invocation shape and previously saved outbox bytes.
@@ -697,7 +711,7 @@ class ReceiptStore:
         item["timeline"] = [dict(r) for r in reversed(timeline)]
         item["timeline_total"] = db.execute("SELECT COUNT(*) FROM receipt_events WHERE invocation_id=?", (iid,)).fetchone()[0]
         item["timeline_truncated"] = item["timeline_total"] > len(timeline)
-        data = {"invocation": item, **({"project": referenced_project} if referenced_project else {}),
+        data = {"invocation": item, **({"project": referenced_project} if looked else {}),
                 **({"backfill": True} if backfill else {})}
         settled = item["status"] != "received" and not any(
             execution["status"] in PENDING_EXECUTION for execution in item["executions"])

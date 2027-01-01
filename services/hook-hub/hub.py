@@ -721,6 +721,9 @@ class Server:
         self.publish_slots = asyncio.Semaphore(PUBLISH_SLOTS)
         self.attribution_pool = ThreadPoolExecutor(max_workers=ATTRIBUTION_SLOTS, thread_name_prefix="hook-attribution")
         self.attribution_tasks: set[asyncio.Task] = set()
+        self.attribution_reserved = 0
+        self.fallback_task: asyncio.Task | None = None
+        self.fallback_wake = asyncio.Event()
         self.background: set[asyncio.Task] = set()
         self.connections: set[asyncio.Task] = set()
         self.draining = False
@@ -1144,6 +1147,25 @@ class Server:
                     return
                 await asyncio.sleep(0.1 * (2 ** attempt))
 
+    async def drain_fallback_attribution(self) -> None:
+        """Drain durable overload markers; no per-request payload queue."""
+        while True:
+            self.fallback_wake.clear()
+            for attempt in range(4):
+                try:
+                    count = await self.journal("fallback_attribution_batch")
+                    if count:
+                        self.observations.wake.set()
+                    break
+                except Exception as exc:
+                    if attempt == 3:
+                        warn(f"fallback attribution failed after 4 attempts: {error_name(exc)}; startup recovery will retry")
+                        return
+                    await asyncio.sleep(0.1 * (2 ** attempt))
+            if count or self.fallback_wake.is_set():
+                continue
+            return
+
     async def dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
         if req.get("op") == "status":
             return await self.status()
@@ -1162,13 +1184,16 @@ class Server:
         base = {"v": 1, "invocation_id": iid, "stdout": "", "exit_code": 0, "handled": []}
         received_at = now_iso()
         journaled = True
+        resolve_workspace = self.attribution_reserved + len(self.attribution_tasks) < ATTRIBUTION_SLOTS
+        if resolve_workspace:
+            self.attribution_reserved += 1
         try:
             fresh = await self.journal("claim", {
                 "invocation_id": iid, "cli": cli, "native": native, "role": role,
                 "event_type": binding.get("event_type") if binding else None,
                 "session_id": native_session_id(req) or None,
                 "identity_kind": identity_kind, "received_at": received_at,
-                "project": None, "project_kind": None, "attribution_pending": 1,
+                "project": None, "project_kind": None, "attribution_pending": 1 if resolve_workspace else 2,
             }, selection_open=True)
         except Exception as exc:
             # The claim only suppresses redelivery (0 of 67,201 invocations on
@@ -1182,6 +1207,9 @@ class Server:
                  f"error={error_name(exc)}; dispatching unjournaled")
             fresh = iid not in self.pending and iid not in self.replies
             journaled = False
+        finally:
+            if resolve_workspace:
+                self.attribution_reserved -= 1
         if not fresh:
             # In-memory replies may contain context; the durable receipt does
             # not. Never rerun a side effect merely to reconstruct old output.
@@ -1196,16 +1224,16 @@ class Server:
             return {**reply, "deduplicated": True}
 
         if journaled:
-            # Never queue an unbounded number of native payloads behind a slow
-            # registry. Saturation pins the existing service fallback immediately.
-            if len(self.attribution_tasks) < ATTRIBUTION_SLOTS:
+            # The claim durably marks overload before handlers; one background
+            # drainer handles all fallback pins without retaining request bodies.
+            if resolve_workspace:
                 task = self.task(self.resolve_receipt_attribution(iid, req))
                 self.attribution_tasks.add(task)
                 task.add_done_callback(self.attribution_tasks.discard)
             else:
-                await self.record("pin_attribution", iid, "hook-hub", "service", None,
-                                  what="attribution capacity exceeded (unknown workspace)")
-                self.observations.wake.set()
+                self.fallback_wake.set()
+                if self.fallback_task is None or self.fallback_task.done():
+                    self.fallback_task = self.task(self.drain_fallback_attribution())
         future = asyncio.get_running_loop().create_future()
         self.pending[iid] = future
         req = {**req, "cli": cli, "native": native, "env": env, "invocation_id": iid,

@@ -111,7 +111,7 @@ def test_native_client_end_to_end_and_slow_registry(tmp_path, monkeypatch):
                     break
                 time.sleep(.05)
             assert len(candidates) >= 2
-            assert any('project' not in e['data'] for e in candidates)
+            assert any('project' in e['data'] and e['data']['project'] is None for e in candidates)
             store.close()
     finally:
         server.shutdown(); server.server_close(); Registry.delay = 0
@@ -164,7 +164,7 @@ def test_synthetic_native_client_matrix(tmp_path, monkeypatch):
                     time.sleep(.03)
                 assert matches, (cli, native)
                 event = matches[-1]
-                assert event['data'].get('project') == expected
+                assert 'project' in event['data'] and event['data']['project'] == expected
                 assert 'PRIVATE-MATRIX' not in json.dumps(event) and str(repo) not in json.dumps(event)
                 validate_envelope(event)
             store.close()
@@ -229,7 +229,7 @@ def test_concurrent_slow_registry_does_not_starve_real_hub(tmp_path, monkeypatch
             assert pending == 0
             events = [json.loads(r['envelope']) for r in store.pending_observations(200)]
             probe = next(e for e in events if e['data']['invocation']['session_id'] == 'probe')
-            assert probe['project_kind'] == 'service' and 'project' not in probe['data']
+            assert probe['project_kind'] == 'service' and 'project' in probe['data'] and probe['data']['project'] is None
             store.close()
     finally:
         server.shutdown(); server.server_close(); Registry.delay = 0
@@ -259,3 +259,97 @@ def test_pinning_and_legacy_outbox_migration(tmp_path):
     store.observation_failed(next(r['sequence'] for r in store.pending_observations() if json.loads(r['envelope'])['id'] == event['id']), 'retry')
     assert next(r['envelope'] for r in store.pending_observations() if json.loads(r['envelope'])['id'] == event['id']) == json.dumps(event, separators=(',', ':'), ensure_ascii=True)
     store.close()
+
+
+def test_three_state_migration_and_recovery(tmp_path):
+    path = tmp_path / 'states.db'
+    store = ReceiptStore(path)
+    row = {'invocation_id': 'legacy', 'cli': 'claude', 'native': 'UserPromptSubmit',
+           'role': None, 'event_type': None, 'session_id': None, 'identity_kind': 'provided',
+           'received_at': '2026-12-31T00:00:00Z'}
+    store.claim(row)
+    old = store.pending_observations()[0]['envelope']
+    store.close()
+    with sqlite3.connect(path) as db:
+        db.execute('ALTER TABLE invocations DROP COLUMN referenced_project_looked')
+    store = ReceiptStore(path)
+    assert store.pending_observations()[0]['envelope'] == old
+    store.finish('legacy')
+    legacy = [json.loads(r['envelope']) for r in store.pending_observations()
+              if json.loads(r['envelope'])['data']['invocation']['invocation_id'] == 'legacy'][-1]
+    assert 'project' not in legacy['data']
+    store.claim(dict(row, invocation_id='unknown', project=None, project_kind=None, attribution_pending=1))
+    assert store.pin_attribution('unknown', 'bound', 'project', None)
+    store.claim(dict(row, invocation_id='overload', project=None, project_kind=None, attribution_pending=2))
+    store.recover()
+    events = [json.loads(r['envelope']) for r in store.pending_observations()]
+    for iid in ('unknown', 'overload'):
+        event = next(e for e in events if e['data']['invocation']['invocation_id'] == iid)
+        assert 'project' in event['data'] and event['data']['project'] is None
+        validate_envelope(event)
+    assert next(e for e in events if e['data']['invocation']['invocation_id'] == 'unknown')['project'] == 'bound'
+    store.close()
+
+
+def test_overload_held_and_transient_pin_through_real_socket(tmp_path, monkeypatch):
+    import asyncio
+    import hub as hubmod
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(hubmod, 'RECEIPT_PATH', tmp_path / 'socket.sqlite3')
+    monkeypatch.setattr(hubmod, 'PUBLISH_SPOOL', str(tmp_path / 'spool'))
+    monkeypatch.setattr(hubmod, 'ATTRIBUTION_SLOTS', 1)
+    gate = threading.Event()
+    entered = threading.Event()
+    calls = []
+
+    async def run():
+        server = hubmod.Server()
+        server.cfg.handlers = [hubmod.Handler({'id': 'echo', 'mode': 'sync',
+            'on': ['prompt_submit'], 'command': ['/usr/bin/printf', 'SAFE'], 'timeout_ms': 3000})]
+        server.cfg.bindings = {('claude', 'UserPromptSubmit'): {'role': 'prompt_submit'}}
+        server.cfg.maybe_reload = lambda: None
+        def resolve(req):
+            gate.wait(5)
+            return 'hook-hub', 'service', None
+        server._resolve_attribution = resolve
+        original = server.store.fallback_attribution_batch
+        def blocked_batch(limit=32):
+            calls.append(1)
+            if len(calls) == 1:
+                entered.set()
+                assert gate.wait(5)
+                raise sqlite3.OperationalError('transient')
+            return original()
+        server.store.fallback_attribution_batch = blocked_batch
+        listener = await asyncio.start_unix_server(server.handle, path='real.sock')
+        async def invoke(session):
+            reader, writer = await asyncio.open_unix_connection('real.sock')
+            request = {'v': 1, 'cli': 'claude', 'native': 'UserPromptSubmit', 'env': {},
+                       'payload': {'session_id': session, 'event_id': session, 'prompt': 'SECRET'}}
+            writer.write(json.dumps(request).encode() + b'\n')
+            await writer.drain()
+            response = json.loads(await asyncio.wait_for(reader.readline(), 2))
+            writer.close(); await writer.wait_closed()
+            return response
+        try:
+            assert (await invoke('first'))['stdout'] == 'SAFE'
+            assert (await invoke('overload'))['stdout'] == 'SAFE'
+            assert await asyncio.to_thread(entered.wait, 2)
+            assert (await asyncio.wait_for(invoke('probe'), 1))['stdout'] == 'SAFE'
+            gate.set()
+            for _ in range(100):
+                events = [json.loads(r['envelope']) for r in server.store.pending_observations(100)]
+                probes = [e for e in events if e['data']['invocation']['session_id'] == 'probe']
+                if probes:
+                    break
+                await asyncio.sleep(.05)
+            assert len(calls) >= 2 and probes
+            assert 'project' in probes[-1]['data'] and probes[-1]['data']['project'] is None
+            assert 'SECRET' not in json.dumps(events)
+        finally:
+            gate.set()
+            listener.close(); await listener.wait_closed()
+            await asyncio.gather(*list(server.background), return_exceptions=True)
+            server.attribution_pool.shutdown(wait=True)
+            server.store.close()
+    asyncio.run(run())

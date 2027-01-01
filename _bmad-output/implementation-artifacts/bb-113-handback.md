@@ -1,5 +1,14 @@
 # BB-113 blocked handback
 
+## 2027-01-01 candidate checkpoint
+
+- Integrated `origin/main` (`ddefff739fed229ef70b9b104399c8ffbc57a8fb`) into the retained branch; no conflicts. This source is **not accepted or landed**.
+- Three-state carrier: new lookup stores a durable looked marker and emits a verified slug or explicit null; old pinned rows retain omission. Pending serialized outbox bytes are untouched by migration. Overload is marked in the existing claim, then drained in bounded batches by one background task, with four bounded attempts on transient journal failures; startup recovery resolves durable leftovers to null. No per-overload native payload queue.
+- On this candidate, `PYTHONNOUSERSITE=1 "$TMPDIR/bb113-venv/bin/python" -m pytest services/hook-hub/tests/test_referenced_workspace.py services/hook-hub/tests/test_observations.py services/agent-hooks/tests/test_attribution.py -q --basetemp="$TMPDIR/b113-final"` exited 0, 46 passed. The real hub socket test holds and fails the overload journal batch and confirms native output and retry. Migration/recovery checks cover omission, null and preserved pending bytes.
+- `PYTHONNOUSERSITE=1 MISE_DISABLE_TOOLS=python PATH="$TMPDIR/bb113-venv/bin:$PATH" PYTEST_ADDOPTS="--basetemp=$TMPDIR/b113-hubfinal" mise run hub:test` exited 0, 42 passed, two subtests.
+- Full unchanged `PYTHONNOUSERSITE=1 MISE_DISABLE_TOOLS=python PATH="$TMPDIR/bb113-venv/bin:$PATH" mise run smoketest:schemas` exited **1**: final agent-hooks-ssot check generated agent events without the mandatory top-level `project`, failing 49 bindings at current 2027 date. Earlier stages passed, including 263 schemas, 250 consistency checks and 476 artifact tests. The test fixture and mandatory 2027 envelope rule are unchanged from main; do not claim this required gate green.
+- Remaining: independent SPEC and QUALITY reviews of the exact final commit; resolve the unchanged schema-gate failure with its owner and rerun the full gate. Synthetic native fixtures are not installed CLI/live evidence; no deployment, installation, history write or service change performed.
+
 ## Retrieval and scope
 
 Owner: bloodbank-pm. This is unfinished ordinary-delivery work, not a local-only authorization and not an accepted main delivery.
