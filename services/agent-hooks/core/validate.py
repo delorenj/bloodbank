@@ -69,6 +69,8 @@ ALLOWED_DOMAINS = frozenset({
     "watch",
     # evaluation: automated classifier cycles (one run per trigger) and the operator's judgment of them
     "evaluation",
+    # krebs: what the ticket lifecycle dispatcher did on one run, and each decision it took
+    "krebs",
     "game",
     # reserved (registered but not yet emitted)
     "approval", "workspace", "memory",
@@ -84,6 +86,7 @@ ALLOWED_ENTITIES = frozenset({
     # system: one terminal multiplexer session (zellij) hosting operator agent panes:
     # its server failed, a resume was commanded, the agent panes were re-driven
     "multiplexer",
+    # repo: a PM's decision; krebs: one thing the dispatcher did to one ticket
     "decision", "intake", "task", "board", "maintenance", "skill",
     "approval_request",
     "worktree", "branch", "diff",
@@ -123,7 +126,7 @@ ALLOWED_ENTITIES = frozenset({
     "webform",
     # messaging: one entity per carrier-text transport (messaging.<transport>.*)
     "sms", "mms", "rcs", "imessage",
-    # cron: the heartbeat minute and one registered candybar
+    # cron: the heartbeat minute and one registered candybar; krebs: one dispatcher run
     "tick", "candybar",
     # cron: one candybar steward task (enrich, fix, evaluate, refactor)
     "steward_task",

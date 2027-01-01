@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://33god.dev/schemas/bloodbank/krebs/decision.recorded.json",
+  "title": "Krebs Decision Recorded Event",
+  "description": "Krebs, the ticket lifecycle dispatcher, did one thing to one ticket, or tried to (ok: false). data.decision says what, data.cause why. One fact per decision line in Krebs's tick journal; a dispatch is one fact although the journal records it in steps. The id is made from the journal line, so a resend is the same event, and correlationid is the ticket's, as on every other fact about it. Not a PM's decision about a repo (repo.decision.recorded), and not the ticket's move itself (repo.task.transitioned).",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../../_common/cloudevent_base.v1.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "bloodbank.krebs.decision.recorded"
+    },
+    "kind": {
+      "const": "event"
+    },
+    "domain": {
+      "const": "krebs"
+    },
+    "subject": {
+      "const": "bloodbank.evt.krebs.decision.recorded"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "apicurio://holyfields/bloodbank.krebs.decision.recorded/versions/1"
+    },
+    "schemaref": {
+      "const": "bloodbank.krebs.decision.recorded.v1"
+    },
+    "ordering_key": {
+      "type": "string",
+      "pattern": "^krebs:[A-Z0-9]+-[0-9]+$",
+      "description": "krebs:<ticket_ref>: every decision about one ticket, in order."
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "tick_id": {
+          "type": "string",
+          "pattern": "^tick:.+Z$",
+          "maxLength": 64,
+          "description": "The Krebs run, as the tick journal names it: tick:<RFC 3339 UTC start time>."
+        },
+        "decision": {
+          "enum": [
+            "dispatch",
+            "drop",
+            "repair",
+            "release",
+            "unstick",
+            "hold",
+            "pause",
+            "wake",
+            "triage",
+            "review"
+          ],
+          "description": "dispatch: moved to In Progress and its agent sent the work order. drop: an owed work order given up. repair: lifecycle labels put right. release: nobody was on it, back to Todo. unstick: a stale agent:working removed. hold: its turns kept ending with nothing to show, now agent:failed. pause: an operator stopped its turn, now lifecycle:needs-input. wake: lifecycle:blocked lifted. triage: a triage run started. review: its PM asked for a verdict."
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "Whether it was carried out. False: refused or failed, see error; most are tried again on a later run."
+        },
+        "ticket_ref": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]+-[0-9]+$",
+          "description": "The ticket, e.g. BB-54."
+        },
+        "board": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]+$",
+          "description": "The board's key, e.g. BB."
+        },
+        "ticket_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The ticket's id in Plane."
+        },
+        "board_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The board's id in Plane."
+        },
+        "agent_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "The agent whose scope the ticket is in; for dispatch, triage and review, the agent that got the turn."
+        },
+        "cause": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Why, in plain words."
+        },
+        "cause_code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "maxLength": 64,
+          "description": "A machine-readable cause when there is one, e.g. provider_unavailable."
+        },
+        "command_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The agent.invocation.start command (or the triage run) this decision sent."
+        },
+        "republished": {
+          "type": "boolean",
+          "description": "True when this sent a work order that an earlier run owed."
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Which try this was (review), or how many were used up (hold)."
+        },
+        "labels_removed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Labels taken off (repair)."
+        },
+        "moved_to": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "The state the ticket was moved to (release)."
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "What the refused or failed step said."
+        }
+      },
+      "required": [
+        "schema_version",
+        "tick_id",
+        "decision",
+        "ok",
+        "ticket_ref",
+        "board",
+        "cause"
+      ]
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "correlationid",
+    "causationid",
+    "producer",
+    "service",
+    "kind",
+    "domain",
+    "schemaref",
+    "actor",
+    "ordering_key",
+    "data"
+  ]
+}
