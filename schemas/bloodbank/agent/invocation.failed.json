@@ -198,6 +198,90 @@
           ],
           "additionalProperties": true
         },
+        "model_actual": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Which models really ran the turn, read from Hermes' own model calls. model_override only says whether the switch before the turn worked. Absent when the turn called no model, and on facts written before 2027-01-01.",
+          "properties": {
+            "requested": {
+              "type": "string",
+              "description": "The model the turn was meant to run on: data.model when Hermes took it, else the one Hermes resolved for the session."
+            },
+            "answered": {
+              "type": "array",
+              "description": "Who replied, in order: one entry for each run of consecutive replies by the same model. The last entry wrote the end of the turn. Empty when no call was answered.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "The route Hermes called."
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "reported_model": {
+                    "type": "string",
+                    "description": "The model the provider named in its reply, only when it differs from the route."
+                  },
+                  "calls": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "model",
+                  "calls"
+                ],
+                "additionalProperties": true
+              }
+            },
+            "fallback": {
+              "type": "boolean",
+              "description": "true when Hermes left the requested model, before or during the turn."
+            },
+            "fallbacks": {
+              "type": "array",
+              "description": "Only when fallback is true: every switch, in order.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "string",
+                    "description": "The model Hermes was on, or meant to start on."
+                  },
+                  "from_provider": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string",
+                    "description": "The model it went on with."
+                  },
+                  "to_provider": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "description": "Hermes' own reason for the failed call (rate_limit, billing, format_error, ...), empty_response when the model kept sending nothing, before_first_call when the turn's first call already went to another model, unknown when Hermes gave no reason."
+                  }
+                },
+                "required": [
+                  "from",
+                  "to",
+                  "reason"
+                ],
+                "additionalProperties": true
+              }
+            }
+          },
+          "required": [
+            "answered",
+            "fallback"
+          ],
+          "additionalProperties": true
+        },
         "hook": {
           "const": "invocation_failed",
           "description": "The CLI hook that reported this, by its one shared name. Every CLI publishes the same name for this event; absent when no hook reported it."

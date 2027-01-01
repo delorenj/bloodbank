@@ -7,7 +7,7 @@ import threading
 from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from gateway.response_filters import is_intentional_silence_response
 
@@ -20,6 +20,7 @@ from .contract import (
 from .execution_state import ExecutionRecord, ExecutionStateStore
 from .inbound import pre_gateway_dispatch
 from .refusals import provider_failure_reason
+from .turn_models import TurnModels
 
 
 @dataclass
@@ -41,6 +42,8 @@ class CommandBinding:
     # hands the adapter only a reply string, so the per-attempt hook is the
     # narrowest channel that still carries the classifier's verdict.
     provider_failure: str | None = None
+    # Which models the root turn called and who replied (data.model_actual).
+    models: TurnModels = field(default_factory=TurnModels)
     closed: bool = False
     lock: Any = field(default_factory=threading.RLock)
 
@@ -84,8 +87,13 @@ class CommandBinding:
             return
         if phase in {"api_request", "api_ok"}:
             self.provider_failure = None
+            if phase == "api_request":
+                self.models.call_started(payload)
+            else:
+                self.models.call_answered(payload)
             return
         if phase == "api_error":
+            self.models.call_failed(payload)
             error = payload.get("error")
             message = error.get("message") if isinstance(error, dict) else None
             self.provider_failure = provider_failure_reason(
@@ -194,8 +202,15 @@ class CaptureUnavailable(RouteInvalid):
     reason = "final_answer_capture_unavailable_before_dispatch"
 
 
-def prepare_capture(handler: Any, event: Any) -> bool:
-    """Preflight the observer; return whether an owning native agent must finalize."""
+class CapturePlan(NamedTuple):
+    # An owning native agent must finalize the turn.
+    required: bool
+    # The model Hermes resolved for the turn before it runs, when it says so.
+    model: str
+
+
+def prepare_capture(handler: Any, event: Any) -> CapturePlan:
+    """Preflight the observer; say what the turn must deliver and its planned model."""
     from gateway.run import _load_gateway_config, _profile_runtime_scope
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
     from hermes_cli.profiles import get_profile_dir
@@ -253,7 +268,11 @@ def prepare_capture(handler: Any, event: Any) -> bool:
     # Fixture handlers and the owning GatewayRunner use the same hook preflight.
     # Only the owning agent path requires a root finalizer terminal; a Hermes
     # ingress refusal can legitimately answer without starting an agent turn.
-    return callable(getattr(owner, "_run_agent", None))
+    planned = route.get("model")
+    return CapturePlan(
+        required=callable(getattr(owner, "_run_agent", None)),
+        model=planned if isinstance(planned, str) else "",
+    )
 
 
 def register_hooks(ctx: Any) -> None:

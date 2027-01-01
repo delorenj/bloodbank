@@ -525,6 +525,24 @@ the fact carries `{requested, applied: true}`. `applied` is read from the
 runner's session override, and falls back to the reply text. The route must be
 in `providers.<provider>.models`. `allow_model_override: false` turns it off.
 
+`model_override` ends where the turn begins: Hermes can still fall back to
+another model while the turn runs. So every completed or failed fact of a turn
+that called a model also carries `model_actual`, filled from the hooks Hermes
+fires around each model call (`turn_models.py`), never from a log:
+
+```json
+{"requested": "automaticai/personal/claude-sonnet-5.5",
+ "answered": [{"model": "glm-5.3", "provider": "zai", "calls": 4}],
+ "fallback": true,
+ "fallbacks": [{"from": "automaticai/personal/claude-sonnet-5.5", "from_provider": "automaticai",
+                "to": "glm-5.3", "to_provider": "zai", "reason": "format_error"}]}
+```
+
+`answered` lists who replied, in order; the last entry wrote the end of the
+turn. A call that failed or came back empty isn't in it. `reported_model` is
+added when the provider names another model than the route, as a routing proxy
+may. Turns of agents the turn delegated to are not counted.
+
 There is no `data.reasoning_effort`. Hermes' per-session effort (`/reasoning`,
 `agent.reasoning_effort`) is never sent to the AutomaticAI custom provider; the
 only effort on the wire is `providers.automaticai.extra_body.reasoning_effort`.

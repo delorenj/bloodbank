@@ -73,6 +73,7 @@ from .refusals import (
     NoticeClassifier,
     is_interrupt_text,
 )
+from .turn_models import TurnModels
 
 logger = logging.getLogger(__name__)
 
@@ -447,6 +448,9 @@ class PendingInvocation:
     # data.model outcome: {"requested": route, "applied": bool, ...}; None when
     # the command asked for no model of its own.
     model_override: dict[str, Any] | None = None
+    # The model the turn is meant to run on: data.model when Hermes took it, else
+    # the one Hermes resolved for the session ("" when it does not say).
+    requested_model: str = ""
     # Set synchronously once the command holds its conversation lock and slot
     # (it may dispatch from here on); before that it is only waiting.
     admitted: bool = False
@@ -772,7 +776,10 @@ class BloodbankAdapter(BasePlatformAdapter):
             binding = None
             if record is not None:
                 binding = CommandBinding(
-                    record.invocation, record.envelope_digest, self.execution_state
+                    record.invocation,
+                    record.envelope_digest,
+                    self.execution_state,
+                    models=TurnModels(requested=record.requested_model),
                 )
                 record.binding = binding
             token = command_binding.set(binding)
@@ -1610,7 +1617,12 @@ class BloodbankAdapter(BasePlatformAdapter):
                         # claimed or restarted pending command must not execute on
                         # a route disabled while lifecycle publication was in flight.
                         await self._assert_dispatch_route(invocation)
-                        record.binding_required = prepare_capture(self._capture_handler, event)
+                        plan = prepare_capture(self._capture_handler, event)
+                        record.binding_required = plan.required
+                        override = record.model_override or {}
+                        record.requested_model = (
+                            override["requested"] if override.get("applied") else plan.model
+                        )
                         # Last look before the hand-off (no await from here on): a
                         # drain that began while the started facts were published.
                         self._refuse_if_not_accepting()
@@ -2499,11 +2511,17 @@ class BloodbankAdapter(BasePlatformAdapter):
 
     def _turn_annotations(self, record: PendingInvocation) -> dict[str, Any] | None:
         """Terminal-fact fields the turn earned on the way: how long it ran in
-        all when it detached, and what became of its ``data.model``."""
+        all when it detached, what became of its ``data.model``, and which
+        models really answered."""
 
         data: dict[str, Any] = {}
         if record.model_override is not None:
             data["model_override"] = dict(record.model_override)
+        if record.binding is not None:
+            with record.binding.lock:
+                actual = record.binding.models.as_data()
+            if actual is not None:
+                data["model_actual"] = actual
         after = self._detached_after(record)
         if after is None:
             return data or None

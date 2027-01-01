@@ -1376,6 +1376,9 @@ turn.
   switch runs the turn on the profile's model. A command refused after the
   switch (route disabled, a drain, not admitted) runs no turn, and the switch is
   disarmed for its session (`disarmed: true`, 9.6).
+- `applied: true` is not proof of who answered: Hermes can fall back to another
+  model in the middle of the turn. `data.model_actual {requested, answered,
+  fallback, fallbacks}` on the same fact is (BB-31, 2027-01-01).
 - The route must be listed in `providers.<provider>.models`, and the caller's
   AutomaticAI token must be scoped to it. As of 2026-10-21 the car tokens
   (`hermes-33god-pm`, `hermes`) allow GLM, Kimi, Sol and free routes only. Adding
