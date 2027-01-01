@@ -150,6 +150,7 @@ ENV_ALLOWLIST = (
     "CODEX_HOME",
     # control -- session identity
     "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ATTENDED",  # "1" when somebody is at the prompt, "0" for `claude -p`
     "CLAUDE_PROJECT_DIR",
     "PJ_HOOK_OWNER",
     "CODEX_THREAD_ID",

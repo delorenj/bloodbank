@@ -34,6 +34,7 @@ from core.event_map import (HOOK_OF_TYPE, resolve_alert_kind_map, resolve_alert_
                             resolve_map)
 from core.nats_publish import publish as nats_publish, publish_stored, SentUnacked
 from core.opt_out import redact
+from core.prompt_origin import FIELD as ORIGIN_FIELD, origin_kind
 from core.secret_scrub import scrub
 from core.session import SessionState
 
@@ -312,6 +313,9 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
 
     try:
         data = adapter.shape_data(session, ce_type, hook_name, payload, argv)
+        # Who sent the prompt, read before its words are withheld. It says nothing about what they were.
+        origin = (origin_kind(data.get("prompt_text"), attended=adapter.attended())
+                  if ce_type == "bloodbank.conversation.turn.started" and isinstance(data, dict) else None)
         # Protected client work (`.no-operator-memory`): keep the lifecycle, drop the words.
         data = redact(data, session.working_directory,
                       payload.get("cwd") if isinstance(payload, dict) else None, os.getcwd())
@@ -329,6 +333,8 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
                 data.pop("parent_invocation_id", None)
             if unprompted:
                 data["unprompted"] = True
+            if origin:
+                data[ORIGIN_FIELD] = origin
         envelope = session.publication_envelope(pinned)
         if envelope is None:
             native_cwd, named_agent = native_context(payload, cli=adapter.name)

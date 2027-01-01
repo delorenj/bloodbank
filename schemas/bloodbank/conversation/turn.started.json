@@ -38,6 +38,17 @@
           ],
           "description": "Verbatim user prompt that initiated the turn. May be omitted for privacy."
         },
+        "origin_kind": {
+          "enum": [
+            "operator",
+            "crank",
+            "crank_relay",
+            "wingman",
+            "automated",
+            "unknown"
+          ],
+          "description": "Who sent the prompt. crank and crank_relay come from Crank's own tags, automated from how software-written prompts start. operator means an unmarked prompt in a session somebody is sitting at: the operator's rule, not proof. wingman is reserved and not set yet. unknown when none of these could be established; absent when the producer did not look."
+        },
         "hook": {
           "const": "prompt_submit",
           "description": "The CLI hook that reported this, by its one shared name. Every CLI publishes the same name for this event; absent when no hook reported it."

@@ -238,6 +238,16 @@ secret goes, and a value that names one (`op://…`, `$VARIABLE`, `{placeholder}
 `data.secrets_redacted`, a sorted list of the kinds. Events already stored are not rewritten. A new kind is one
 row in `_RULES` with its case in `tests/test_secret_scrub.py`; keep its pattern linear, this runs in every hook.
 
+### Who sent a prompt
+
+`bloodbank.conversation.turn.started` carries `data.origin_kind`: `operator`, `crank`, `crank_relay`, `automated`
+or `unknown` (`wingman` is reserved, Wingman leaves no mark yet). `core/prompt_origin.py` owns the rules. Crank is
+read from its own `[crank]` / `[crank relay]` tag and software from how its prompts start. `operator` means an
+unmarked prompt in a session somebody is sitting at, which only Claude Code reports
+(`CLAUDE_CODE_SESSION_ATTENDED`), so an unmarked prompt in any other CLI is `unknown`. It follows the operator's
+rule that an untagged prompt is normally his; it is not proof, because a tool that types without a tag looks the
+same. The field is set for a session whose words are withheld too. Events stored before it have no field.
+
 ### Exact Deckard attention fan-out
 
 Registry bindings with `"publish": false, "alert": "attention"` bypass the

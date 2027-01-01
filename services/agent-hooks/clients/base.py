@@ -264,6 +264,10 @@ class ClientAdapter:
         """Why this hook firing is no fact to publish, or None. Overridden where a CLI fires a hook for itself."""
         return None
 
+    def attended(self) -> bool:
+        """Whether this CLI says somebody is sitting at the session. Overridden where a CLI says so at all."""
+        return False
+
     def should_reset_session(self, ce_type: str, hook_name: str) -> bool:
         """Whether to force a fresh session id for this event."""
         return ce_type == "bloodbank.agent.session.started"

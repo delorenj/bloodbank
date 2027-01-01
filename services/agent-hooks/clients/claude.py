@@ -72,6 +72,11 @@ class ClaudeAdapter(ClientAdapter):
             return "internal_side_agent"
         return None
 
+    def attended(self) -> bool:
+        # Claude Code sets this itself in every session: "1" at a prompt box, "0" for `claude -p`, also when one
+        # session starts the other.
+        return os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "1"
+
     def shape_data(
         self,
         session: SessionState,

@@ -41,6 +41,10 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-hooks"))
+
+from core.prompt_origin import MACHINE_PREFIXES  # noqa: E402  (one list of what software-written prompts start with)
+
 CONCERN = "seat-voice"
 TZ = ZoneInfo("America/New_York")
 QUIET_START_H, QUIET_END_H = 22, 8
@@ -51,8 +55,6 @@ FLUME_TIMEOUT_S = 20
 MAX_TEXT = 8000
 TRANSCRIPT_SCAN_LIMIT = 64 << 20
 LOG_MAX_BYTES = 200_000
-MACHINE_PREFIXES = ("<task-notification", "<agent-message", "automatic message from", "fallback wake:",
-                    "this session is being continued")  # the last one: the summary Claude writes after a compaction, not a prompt
 SILENT = re.compile(r"^\s*(\[SILENT\]|NO_REPLY|HEARTBEAT_OK)\s*$", re.I)
 Spawn = Callable[[list[str], Mapping[str, str]], Any]
 
