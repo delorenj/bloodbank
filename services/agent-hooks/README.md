@@ -250,8 +250,18 @@ same. The field is set for a session whose words are withheld too. Events stored
 
 ### Exact Deckard attention fan-out
 
-Registry bindings with `"publish": false, "alert": "attention"` bypass the
-lifecycle schema path and shape one private exact-attribution envelope:
+Every attention hook is published twice under one id (BB-47). Deckard gets the
+private message below; JetStream gets `bloodbank.agent.attention.raised`, which
+Candystore keeps and which the hook receipt reports (`stored`, with its stream
+and sequence). The stored event says where the agent is waiting (`scope`: the
+pane, or `<cli>:<agent>:<session>` for one that has none, such as a Hermes
+profile, BB-52), on which hook (`reason_code`) and whether it is stopped until
+somebody answers (`severity`: `warning` for a gate, `info` for a bell). It never
+carries the message, the command or the tool. Without a pane there is nothing
+for Deckard to light, so only the stored event is sent.
+
+For Deckard, registry bindings with `"publish": false, "alert": "attention"`
+bypass the lifecycle schema path and shape one private exact-attribution envelope:
 `deckard.v1.agent.attention` on `deckard.evt.attention`. The payload must
 carry inherited `ZELLIJ_SESSION_NAME` + `ZELLIJ_PANE_ID`, normalized
 `data.alert_kind=attention`, and a fresh UUID per native invocation. Optional

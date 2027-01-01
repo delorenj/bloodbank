@@ -19,7 +19,10 @@ if str(AGENT_HOOKS_DIR) not in sys.path:
 
 from clients import get_adapter
 from clients.base import ClientAdapter
+from core.nats_publish import SentUnacked
 from core.publisher import (
+    ATTENTION_RAISED_TYPE,
+    ATTENTION_STORE_TIMEOUT,
     DECKARD_ATTENTION_SUBJECT,
     DECKARD_ATTENTION_TYPE,
     DECKARD_PUBLISH_TIMEOUT,
@@ -49,7 +52,7 @@ class _AlertAdapter(ClientAdapter):
     source = "urn:test:agent"
     producer = "test-agent"
     service = "test-hooks"
-    actor_base = {"type": "agent_cli", "cli": "test"}
+    actor_base = {"type": "agent_cli", "agent_id": "bloodbank.agent.test", "cli": "test"}
     nats_client_name = "test-hooks"
 
     def __init__(self, agent_dir: Path) -> None:
@@ -73,9 +76,17 @@ class AttentionFanoutTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.agent_dir = Path(self.temporary.name)
         (self.agent_dir / "event_map.generated.json").write_text(
-            json.dumps({"map": {}, "alerts": {"nativeSignal": "attention"}})
+            json.dumps({"map": {}, "alerts": {"nativeSignal": "attention", "nativeGate": "attention"},
+                        "alert_kinds": {"nativeSignal": "bell", "nativeGate": "gate"}})
         )
         self.adapter = _AlertAdapter(self.agent_dir)
+        # Nothing here may reach the real bus or the real session files.
+        state = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.agent_dir / "state")})
+        state.start()
+        self.addCleanup(state.stop)
+        self.stored = mock.patch("core.publisher.publish_stored",
+                                 return_value={"stream": "BLOODBANK_EVENTS", "seq": 7}).start()
+        self.addCleanup(mock.patch.stopall)
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -187,7 +198,98 @@ class AttentionFanoutTests(unittest.TestCase):
         for value in diagnostics.values():
             self.assertIsInstance(value, (str, int, float, bool, type(None)))
 
-    def test_missing_exact_session_or_pane_refuses_without_publishing(self) -> None:
+    def raised(self) -> dict:
+        subject, body = self.stored.call_args.args
+        self.assertEqual(subject, "bloodbank.evt.agent.attention.raised")
+        return json.loads(body)
+
+    def test_every_alert_is_also_stored_under_the_same_id(self) -> None:
+        """BB-47: the core message lights the pane, the stored event is what history keeps."""
+        for hook, severity in (("nativeSignal", "info"), ("nativeGate", "warning")):
+            report: dict = {}
+            with (
+                self.subTest(hook=hook),
+                mock.patch.dict(os.environ, {"BLOODBANK_ENABLED": "true", "ZELLIJ_PANE_ID": "41",
+                                             "ZELLIJ_SESSION_NAME": "Workspace"}),
+                mock.patch("core.publisher.nats_publish") as publish,
+            ):
+                self.assertEqual(run(self.adapter, ["publish.py", hook], report=report), 0)
+                alert, event = json.loads(publish.call_args.args[1]), self.raised()
+                self.assertEqual(event["type"], ATTENTION_RAISED_TYPE)
+                self.assertEqual((event["id"], event["time"]), (alert["id"], alert["time"]))
+                self.assertEqual(event["data"], {
+                    "schema_version": 1, "attention_id": event["id"], "scope": "zellij:Workspace:41",
+                    "reason_code": "native-signal" if hook == "nativeSignal" else "native-gate",
+                    "severity": severity,
+                })
+                self.assertNotIn("agent is waiting", json.dumps(event), "the message is never stored")
+                self.assertEqual(event["ordering_key"], f"attention:{event['correlationid']}")
+                self.assertTrue(event["project"] and event["project_kind"])
+                self.assertEqual(self.stored.call_args.kwargs["timeout"], ATTENTION_STORE_TIMEOUT)
+                self.assertEqual(report, {
+                    "status": "succeeded", "reason": None, "publish_status": "stored", "event_id": event["id"],
+                    "event_type": ATTENTION_RAISED_TYPE, "stream": "BLOODBANK_EVENTS", "seq": 7,
+                })
+        self.assertLess(DECKARD_PUBLISH_TIMEOUT + ATTENTION_STORE_TIMEOUT, 3.0, "both sends fit the hook ceiling")
+
+    def test_a_hermes_approval_request_with_no_pane_is_stored_for_its_profile_and_session(self) -> None:
+        """BB-52: a Hermes profile has no pane, so its approval requests used to go nowhere."""
+        payload = {"hook_event_name": "pre_approval_request", "session_id": "20270101_090000_ab12cd",
+                   "cwd": str(self.agent_dir), "extra": {"command": "rm -rf build", "surface": "gateway"}}
+        report: dict = {}
+        with (
+            mock.patch.dict(os.environ, {"BB_HOOK_HUB": "off", "BLOODBANK_ENABLED": "true",
+                                         "HERMES_HOME": "/home/test/.hermes/profiles/example-pm",
+                                         "ZELLIJ_PANE_ID": "", "ZELLIJ_SESSION_NAME": ""}),
+            mock.patch("core.publisher.nats_publish") as publish,
+            mock.patch("sys.stdin", io.StringIO(json.dumps(payload))),
+        ):
+            self.assertEqual(run(get_adapter("hermes"), ["publish.py", "pre_approval_request"], report=report), 0)
+        publish.assert_not_called()
+        event = self.raised()
+        self.assertEqual(event["data"]["scope"], "hermes:example-pm:20270101_090000_ab12cd")
+        self.assertEqual(event["data"]["reason_code"], "pre-approval-request")
+        self.assertEqual(event["data"]["severity"], "warning")
+        self.assertEqual(event["producer"], "hermes-agent:example-pm")
+        self.assertNotIn("rm -rf", json.dumps(event))
+        self.assertEqual((report["status"], report["publish_status"]), ("succeeded", "stored"))
+
+    def test_an_alert_leaves_the_session_as_it_was(self) -> None:
+        path = self.adapter.get_session_path({"session_id": "s1"})
+        path.parent.mkdir(parents=True)
+        last = str(uuid.uuid4())
+        path.write_text(json.dumps({"session_id": "s1", "last_event_id": last, "turn_number": 4}))
+        before = path.read_bytes()
+        payload = {"session_id": "s1", "cwd": str(self.agent_dir)}
+        with (
+            mock.patch.object(self.adapter, "read_payload", return_value=payload),
+            mock.patch.dict(os.environ, {"BLOODBANK_ENABLED": "true", "ZELLIJ_PANE_ID": ""}),
+        ):
+            run(self.adapter, ["publish.py", "nativeSignal"])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.raised()["causationid"], last)
+
+    def test_each_failed_send_is_reported_and_never_stops_the_other(self) -> None:
+        pane = {"BLOODBANK_ENABLED": "true", "ZELLIJ_PANE_ID": "41", "ZELLIJ_SESSION_NAME": "Workspace"}
+        for deckard, stored, want in (
+            (OSError("down"), None, ("failed", "deckard_send_failed", "stored")),
+            (None, OSError("down"), ("failed", "transport_failed", "failed")),
+            (None, SentUnacked("late"), ("failed", "ack_timeout", "sent_unacked")),
+        ):
+            report: dict = {}
+            self.stored.reset_mock()
+            self.stored.side_effect = stored
+            with (
+                self.subTest(want=want),
+                mock.patch.dict(os.environ, pane),
+                mock.patch("core.publisher.nats_publish", side_effect=deckard) as publish,
+            ):
+                self.assertEqual(run(self.adapter, ["publish.py", "nativeSignal"], report=report), 0)
+                publish.assert_called_once()
+                self.stored.assert_called_once()
+                self.assertEqual((report["status"], report["reason"], report["publish_status"]), want)
+
+    def test_deckard_is_told_nothing_without_an_exact_session_and_pane(self) -> None:
         for env in (
             {"ZELLIJ_PANE_ID": "41", "ZELLIJ_SESSION_NAME": ""},
             {"ZELLIJ_PANE_ID": "", "ZELLIJ_SESSION_NAME": "Workspace"},
@@ -206,6 +308,7 @@ class AttentionFanoutTests(unittest.TestCase):
                         run(self.adapter, ["publish.py", "nativeSignal"]), 0
                     )
                 publish.assert_not_called()
+                self.assertEqual(self.raised()["data"]["scope"], "test", "stored all the same")
 
     def test_nats_failure_is_fail_open_and_bounded_by_the_alert_timeout(self) -> None:
         def unavailable(*args, **kwargs):

@@ -485,7 +485,7 @@ Segment 4 of `type` MUST be one of:
 | `nudge`            | `crank`                  | One session nudge sent or refused. |
 | `service`          | `system`                 | Source-observed failure, restart, or confirmed OOM kill (§11.6). |
 | `event`            | `system`                 | One message durably dead-lettered, not an inferred silent loss. |
-| `attention`        | `agent`                  | One attention alert raised; BB-47 owns emission. |
+| `attention`        | `agent`                  | One attention alert raised: an agent waits on a person. agent-hooks publishes it beside each `deckard.evt.attention` message, under the same id, and alone for an agent with no zellij pane. |
 | `state`            | `agent`                  | An authoritative ASM edge transitioned; BB-51 owns emission. |
 
 BB-53 additionally pairs existing `task`, `session`, and `status` with `audio`,
@@ -765,6 +765,7 @@ approval:<approval_id>           # genesis: one approval request and its outcome
 alert:<alert_id>                 # genesis: one alert (alert.raised)
 tick:<tick_id>                   # cron: the minute heartbeat itself (tick_id = tick:<unix_epoch_minute>)
 candybar:<candybar_id>           # cron: every lifecycle fact of one registered candybar, its steward tasks included
+attention:<correlationid>        # agent.attention.raised: every alert of one agent session
 krebs:tick                       # krebs: every dispatcher run (krebs.tick.completed); runs never overlap
 krebs:<ticket_ref>               # krebs: every decision about one ticket (krebs.decision.recorded), e.g. krebs:BB-54
 watch:<watch_id>                 # watch: every detection and routing outcome of one watched target

@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -46,6 +47,9 @@ DECKARD_ATTENTION_SUBJECT = "deckard.evt.attention"
 DECKARD_ATTENTION_TYPE = "deckard.v1.agent.attention"
 # Leave headroom beneath every supported hook runner's three-second ceiling.
 DECKARD_PUBLISH_TIMEOUT = 0.75
+# The archived twin of that message (BB-47). Both sends together stay under the same ceiling.
+ATTENTION_RAISED_TYPE = "bloodbank.agent.attention.raised"
+ATTENTION_STORE_TIMEOUT = 1.5
 MAX_ATTENTION_ENVELOPE_BYTES = 64 * 1024
 MAX_ATTENTION_SESSION_BYTES = 1024
 # How far an observed hook time may trail its publication and still be used.
@@ -157,7 +161,8 @@ def hook_names(ce_type: str, hook_name: str, payload: Any) -> dict[str, str]:
 
 
 def build_attention_envelope(
-    adapter: ClientAdapter, hook_name: str, payload: Any, *, event_id: str | None = None
+    adapter: ClientAdapter, hook_name: str, payload: Any, *, event_id: str | None = None,
+    occurred_at: str | None = None,
 ) -> dict[str, Any]:
     pane = os.environ.get("ZELLIJ_PANE_ID", "")
     session = os.environ.get("ZELLIJ_SESSION_NAME", "")
@@ -175,12 +180,59 @@ def build_attention_envelope(
         "source": adapter.source,
         "type": DECKARD_ATTENTION_TYPE,
         "subject": DECKARD_ATTENTION_SUBJECT,
-        "time": observed_time(),
+        "time": occurred_at or observed_time(),
         "datacontenttype": "application/json",
         "actor": _bounded_actor(adapter.get_actor(payload)),
         "data": scrub(adapter.shape_attention_alert(hook_name, payload)),
     }
     return envelope
+
+
+def attention_scope(adapter: ClientAdapter, payload: Any, agent: str | None) -> str:
+    """Where the agent is waiting: its zellij pane, else its CLI, agent and session (BB-52).
+
+    A Hermes profile, a cron run and a headless CLI have no pane, and never will.
+    """
+    pane = zellij_origin()
+    if pane:
+        where = ("zellij", pane["zellij_session_name"], str(pane["zellij_pane_id"]))
+    else:
+        where = (adapter.name, agent, adapter.native_session_id(payload))
+    return ":".join(part for part in where if part)[:160]
+
+
+def build_attention_raised(
+    adapter: ClientAdapter, hook_name: str, payload: Any, *, event_id: str, occurred_at: str
+) -> dict[str, Any]:
+    """The stored fact of one alert: who is waiting, where and on which hook; never the message itself."""
+    # Read only. An alert is no step of the session, so it neither numbers a turn nor joins the causation chain.
+    session = SessionState(path=adapter.get_session_path(payload),
+                           native_id=adapter.native_session_id(payload), archive_dir=adapter.sessions_dir)
+    correlation_id = adapter.get_correlation_id(session, payload)
+    cwd, agent = native_context(payload, cli=adapter.name)
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", hook_name).lower()
+    return build_envelope(
+        ce_type=ATTENTION_RAISED_TYPE,
+        kind="event",
+        source=adapter.source,
+        producer=adapter.producer,
+        service=adapter.service,
+        actor=_bounded_actor(adapter.get_actor(payload)),
+        data={
+            "schema_version": 1,
+            "attention_id": event_id,
+            "scope": scrub(attention_scope(adapter, payload, agent)),
+            "reason_code": re.sub(r"[^a-z0-9]+", "-", words)[:100].strip("-"),
+            # A gate stops the agent until somebody answers it; a bell is answered by being seen.
+            "severity": "warning" if resolve_alert_kind_map(adapter.agent_dir).get(hook_name) == "gate" else "info",
+        },
+        correlation_id=correlation_id,
+        causation_id=adapter.get_causation_id(session, ATTENTION_RAISED_TYPE, hook_name, correlation_id),
+        ordering_key=f"attention:{correlation_id}",
+        event_id=event_id,
+        occurred_at=occurred_at,
+        attribution=resolve_attribution(cwd=cwd, agent=agent, service=adapter.service),
+    )
 
 
 def serialize_attention_envelope(envelope: dict[str, Any]) -> bytes:
@@ -483,11 +535,14 @@ def _fanout_alert(
     adapter: ClientAdapter, hook_name: str, alert_kind: str, payload: Any,
     *, report: dict | None = None, pinned: str | None = None,
 ) -> int:
-    """Publish one normalized Deckard alert, always bounded and fail-open.
+    """Publish one alert twice under one id, always bounded and fail-open.
 
-    With the hub's pinned id the alert carries it (a replay then sends the SAME id, which JetStream and any
-    id-keyed consumer drop) and a marker file beside the sessions records that it was sent, so a replay of an
-    alert that already went out does not ring twice."""
+    Core NATS carries the full envelope to Deckard when the hook ran in a zellij pane: that message is what
+    lights the pane, and it is never stored. JetStream gets `agent.attention.raised`, pane or not, which is
+    what Candystore keeps and what the receipt reports.
+
+    With the hub's pinned id a replay sends the SAME id, which JetStream and any id-keyed consumer drop, and a
+    marker file beside the sessions records that Deckard was told, so a replay does not ring twice."""
     if alert_kind != "attention":
         _report(report, "skipped", "unsupported_alert")
         adapter.log(f"unsupported alert kind (ignored): {alert_kind}")
@@ -496,32 +551,48 @@ def _fanout_alert(
         _report(report, "skipped", "publisher_disabled")
         return 0
 
-    if not os.environ.get("ZELLIJ_PANE_ID") or not os.environ.get("ZELLIJ_SESSION_NAME"):
-        _report(report, "skipped", "missing_pane_context")
-        return 0
+    event_id = pinned or adapter.attention_event_id(payload)
+    seen = observed_time()
+
+    told = True
+    if zellij_origin():
+        try:
+            body = serialize_attention_envelope(
+                build_attention_envelope(adapter, hook_name, payload, event_id=event_id, occurred_at=seen))
+            marker = _alert_marker(adapter, payload, pinned)
+            if marker is not None and marker.exists():
+                adapter.log(f"replay: attention alert id={pinned} already sent, not sent again")
+            else:
+                extra = {"msg_id": event_id} if pinned else {}
+                nats_publish(
+                    DECKARD_ATTENTION_SUBJECT,
+                    body,
+                    client_name=f"{adapter.nats_client_name}-deckard",
+                    timeout=DECKARD_PUBLISH_TIMEOUT,
+                    **extra,
+                )
+                _alert_sent(marker)
+                adapter.log(f"published {DECKARD_ATTENTION_SUBJECT}")
+        except Exception as exc:  # Hooks must never block or fail the agent.
+            told = False
+            adapter.log(f"attention alert refused/failed hook={hook_name}: {exc}")
 
     envelope = None
     try:
-        envelope = build_attention_envelope(adapter, hook_name, payload, event_id=pinned)
-        body = serialize_attention_envelope(envelope)
-        marker = _alert_marker(adapter, payload, pinned)
-        if marker is not None and marker.exists():
-            adapter.log(f"replay: attention alert id={pinned} already sent, not sent again")
-        else:
-            extra = {"msg_id": envelope["id"]} if pinned else {}
-            nats_publish(
-                DECKARD_ATTENTION_SUBJECT,
-                body,
-                client_name=f"{adapter.nats_client_name}-deckard",
-                timeout=DECKARD_PUBLISH_TIMEOUT,
-                **extra,
-            )
-            _alert_sent(marker)
-    except Exception as exc:  # Hooks must never block or fail the agent.
+        envelope = build_attention_raised(adapter, hook_name, payload, event_id=event_id, occurred_at=seen)
+        ack = publish_stored(envelope["subject"], json.dumps(envelope).encode("utf-8"),
+                             client_name=adapter.nats_client_name, timeout=ATTENTION_STORE_TIMEOUT,
+                             msg_id=event_id if pinned else None)
+    except SentUnacked as exc:
+        _report(report, "failed", "ack_timeout", envelope, publish_status="sent_unacked")
+        adapter.log(f"publish acknowledgement unknown ({ATTENTION_RAISED_TYPE}): {exc}")
+        return 0
+    except Exception as exc:
         _report(report, "failed", "transport_failed" if envelope else "envelope_invalid", envelope)
-        adapter.log(f"attention alert refused/failed hook={hook_name}: {exc}")
+        adapter.log(f"attention event refused/failed hook={hook_name}: {exc}")
         return 0
 
-    adapter.log(f"published {DECKARD_ATTENTION_SUBJECT}")
-    _report(report, "succeeded", envelope=envelope)
+    adapter.log(f"published {envelope['subject']}")
+    _report(report, "succeeded" if told else "failed", None if told else "deckard_send_failed",
+            envelope, publish_status="stored", ack=ack)
     return 0

@@ -243,7 +243,7 @@ class Config:
                     binding["support_status"] = agent.get("support_status", "supported")
                     binding["event_type"] = (master.get("lifecycle", {}).get(binding.get("lifecycle"), {}).get("type"))
                     if binding.get("alert") == "attention":
-                        binding["event_type"] = "deckard.v1.agent.attention"
+                        binding["event_type"] = "bloodbank.agent.attention.raised"
                     bindings[(cli, str(native))] = binding
 
         handlers: list[Handler] = []

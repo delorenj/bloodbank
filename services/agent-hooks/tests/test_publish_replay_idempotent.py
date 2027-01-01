@@ -104,9 +104,12 @@ class ReplayIdempotent(unittest.TestCase):
         self.assertEqual(len(files), 1, files)
         return json.loads(files[0].read_text())
 
-    def ids(self) -> list[bytes]:
+    def frames(self, subject: bytes = b"") -> list[bytes]:
+        return [f for f in self.nats.published() if b"PUB " + subject in f]
+
+    def ids(self, subject: bytes = b"") -> list[bytes]:
         import re
-        return [m.group(1) for f in self.nats.published() for m in [re.search(rb'"id": ?"([0-9a-f-]{36})"', f)] if m]
+        return [m.group(1) for f in self.frames(subject) for m in [re.search(rb'"id": ?"([0-9a-f-]{36})"', f)] if m]
 
     def test_replay_of_a_completed_publisher_neither_recounts_the_turn_nor_resends(self):
         self.run_publisher()
@@ -211,14 +214,20 @@ class ReplayIdempotent(unittest.TestCase):
     def test_an_attention_alert_carries_the_pinned_id_and_a_replay_does_not_ring_twice(self):
         self.alert()
         self.alert()
-        self.assertEqual(self.ids(), [EVENT_ID.encode()], "one alert, under the hub's id")
+        self.assertEqual(self.ids(b"deckard.evt.attention"), [EVENT_ID.encode()], "one alert, under the hub's id")
+        # The stored twin is sent again under the same id and Nats-Msg-Id, which the stream drops.
+        raised = self.frames(b"bloodbank.evt.agent.attention.raised")
+        self.assertEqual(len(raised), 2)
+        self.assertTrue(all(f"Nats-Msg-Id: {EVENT_ID}\r\n".encode() in f for f in raised))
+        self.assertEqual(set(self.ids(b"bloodbank.evt.agent.attention.raised")), {EVENT_ID.encode()})
 
     def test_an_alert_without_a_pinned_id_keeps_a_fresh_id(self):
         self.alert(event_id=None)
         self.alert(event_id=None)
-        ids = self.ids()
+        ids = self.ids(b"deckard.evt.attention")
         self.assertEqual(len(ids), 2)
         self.assertNotEqual(ids[0], ids[1])
+        self.assertEqual(self.ids(b"bloodbank.evt.agent.attention.raised"), ids, "both copies share one id")
 
 
 if __name__ == "__main__":
