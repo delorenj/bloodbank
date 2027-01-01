@@ -475,3 +475,97 @@ def test_overload_held_and_transient_pin_through_real_socket(tmp_path, monkeypat
             server.attribution_pool.shutdown(wait=True)
             server.store.close()
     asyncio.run(run())
+
+
+def test_claim_reconcile_barrier_preserves_attribution(tmp_path, monkeypatch):
+    import asyncio
+    import hub as h
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(h, 'RECEIPT_PATH', tmp_path / 'race.db')
+    monkeypatch.setattr(h, 'PUBLISH_SPOOL', str(tmp_path / 'spool'))
+
+    async def run():
+        server = h.Server()
+        server.cfg.handlers = [h.Handler({'id': 'echo', 'mode': 'sync', 'on': ['prompt_submit'],
+                                         'command': ['/usr/bin/printf', 'SAFE'], 'timeout_ms': 3000})]
+        server.cfg.bindings = {('claude', 'UserPromptSubmit'): {'role': 'prompt_submit'}}
+        server.cfg.maybe_reload = lambda: None
+        server._resolve_attribution = lambda req: ('bound-project', 'project', 'demo')
+        committed, release = asyncio.Event(), asyncio.Event()
+        original = server.journal
+        async def journal(method, *args, **kwargs):
+            result = await original(method, *args, **kwargs)
+            if method == 'claim':
+                committed.set()
+                await release.wait()
+            return result
+        server.journal = journal
+        listener = await asyncio.start_unix_server(server.handle, path='race.sock')
+        async def invoke():
+            reader, writer = await asyncio.open_unix_connection('race.sock')
+            writer.write(json.dumps({'v': 1, 'cli': 'claude', 'native': 'UserPromptSubmit', 'env': {},
+                'payload': {'session_id': 'race', 'event_id': 'race'}}).encode() + b'\n')
+            await writer.drain()
+            result = json.loads(await asyncio.wait_for(reader.readline(), 3))
+            writer.close(); await writer.wait_closed()
+            return result
+        try:
+            request = asyncio.create_task(invoke())
+            await asyncio.wait_for(committed.wait(), 2)
+            await server.reconcile_receipts()
+            release.set()
+            assert (await request)['stdout'] == 'SAFE'
+            await asyncio.gather(*list(server.attribution_tasks))
+            events = [json.loads(r['envelope']) for r in server.store.pending_observations(100)]
+            event = next(e for e in events if e['data']['invocation']['session_id'] == 'race')
+            assert event['data']['project'] == 'demo'
+            assert (event['project'], event['project_kind']) == ('bound-project', 'project')
+        finally:
+            release.set(); listener.close(); await listener.wait_closed()
+            await asyncio.gather(*list(server.background), return_exceptions=True)
+            server.attribution_pool.shutdown(wait=True); server.store.close()
+    asyncio.run(run())
+
+
+def test_duplicate_uses_own_budget_while_handler_runs(tmp_path, monkeypatch):
+    import asyncio
+    import hub as h
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(h, 'RECEIPT_PATH', tmp_path / 'duplicate.db')
+    monkeypatch.setattr(h, 'PUBLISH_SPOOL', str(tmp_path / 'spool'))
+
+    async def run():
+        server = h.Server()
+        server.cfg.handlers = [h.Handler({'id': 'slow', 'mode': 'sync', 'on': ['prompt_submit'],
+            'command': ['/bin/sh', '-c', 'sleep 1.5; printf SAFE'], 'timeout_ms': 3000})]
+        server.cfg.bindings = {('claude', 'UserPromptSubmit'): {'role': 'prompt_submit'}}
+        server.cfg.maybe_reload = lambda: None
+        server._resolve_attribution = lambda req: ('hook-hub', 'service', None)
+        listener = await asyncio.start_unix_server(server.handle, path='dup.sock')
+        async def invoke(budget):
+            reader, writer = await asyncio.open_unix_connection('dup.sock')
+            writer.write(json.dumps({'v': 1, 'cli': 'claude', 'native': 'UserPromptSubmit', 'env': {},
+                'budget_s': budget, 'payload': {'session_id': 'same', 'event_id': 'same'}}).encode() + b'\n')
+            await writer.drain()
+            result = json.loads(await asyncio.wait_for(reader.readline(), 4))
+            writer.close(); await writer.wait_closed()
+            return result
+        try:
+            first = asyncio.create_task(invoke(3))
+            for _ in range(200):
+                if server.pending:
+                    break
+                await asyncio.sleep(.005)
+            assert server.pending
+            start = time.monotonic()
+            second = await invoke(.1)
+            assert time.monotonic() - start < .6
+            assert second['deduplicated'] is True and second['stdout'] == ''
+            assert (await first)['stdout'] == 'SAFE'
+            with sqlite3.connect(tmp_path / 'duplicate.db') as db:
+                assert db.execute("SELECT count(*) FROM executions WHERE handler_id='slow'").fetchone()[0] == 1
+        finally:
+            listener.close(); await listener.wait_closed()
+            await asyncio.gather(*list(server.background), return_exceptions=True)
+            server.attribution_pool.shutdown(wait=True); server.store.close()
+    asyncio.run(run())

@@ -23,6 +23,13 @@ Pillar `belsky-doctrine`: native workspace attribution is shared for supported h
 - `PYTHONNOUSERSITE=1 MISE_DISABLE_TOOLS=python PATH="$TMPDIR/bb113-venv/bin:$PATH" mise run smoketest:schemas`: exit 0; 263 schemas, 250 consistency checks, 476 artifact tests, 76 binding checks.
 - Prior review probes on `8a539c6`: actual fallback lock delayed reply 0.816 s; four transient fallback failures stranded a pending row. These are historical defect observations, not acceptance.
 
+- Independent SPEC and QUALITY rejected `041d2ad350e7a926129c13b04e2a80ca845a3053` for duplicate-budget and claim/reconciler races. This subsequent repair publishes a per-ID pending future before admission and fences normal attribution before the journal claim is offloaded; cancellation keeps the fence until the thread-backed claim finishes. Concurrent duplicate receipt accounting stays within each duplicate's remaining budget.
+- The private real-socket regression holds a committed claim at its await boundary through the actual reconciler and verifies both workspace `demo` and envelope `bound-project/project`; another runs a 1.5s handler and verifies a 100ms duplicate returns empty without a second execution.
+- `PYTHONNOUSERSITE=1 "$TMPDIR/bb113-venv/bin/python" -m pytest services/hook-hub/tests/test_referenced_workspace.py services/hook-hub/tests/test_observations.py services/agent-hooks/tests/test_attribution.py services/hook-hub/tests/test_receipts.py services/hook-hub/tests/test_publisher_receipts.py services/hook-hub/tests/test_bb39_matrix.py -q --basetemp="$TMPDIR/b113-final-all2"`: exit 0, 127 passed.
+- `PYTHONNOUSERSITE=1 MISE_DISABLE_TOOLS=python PATH="$TMPDIR/bb113-venv/bin:$PATH" PYTEST_ADDOPTS="--basetemp=$TMPDIR/b113-final-hub2" mise run hub:test`: exit 0, 46 passed, 2 subtests.
+- `PYTHONNOUSERSITE=1 MISE_DISABLE_TOOLS=python PATH="$TMPDIR/bb113-venv/bin:$PATH" mise run smoketest:schemas`: exit 0; 263 schemas, 250 consistency checks, 476 artifact tests, 76 binding checks. Full log: `/home/delorenj/.hermes/profiles/bloodbank-pm/cache/terminal-output/out-1798789911-4007140-c3e0.log`.
+- An intermediate receipt run failed duplicate accounting (1 failed, 76 passed); the current repair adds accounting and the 127-test rerun above passes.
+
 ## Next
 
 Independent SPEC and QUALITY review the exact final commit, especially native journal failure/dedup semantics and the bounded reconciliation path. No main landing, installation, live-service change, history rewrite, board write or deployment in this worker turn.

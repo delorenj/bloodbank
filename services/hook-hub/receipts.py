@@ -428,6 +428,18 @@ class ReceiptStore:
             self._observe(db, invocation["invocation_id"], at)
             return fresh
 
+    def record_duplicate(self, invocation_id: str) -> bool:
+        """Account for an in-process duplicate only if a durable claim exists."""
+        at = now_iso()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            updated = db.execute("UPDATE invocations SET deduplicated=deduplicated+1, updated_at=? WHERE invocation_id=?", (at, invocation_id))
+            if not updated.rowcount:
+                return False
+            db.execute("INSERT INTO receipt_events(invocation_id,status,at) VALUES(?,'deduplicated',?)", (invocation_id, at))
+            self._observe(db, invocation_id, at)
+            return True
+
     def pending_attribution(self, limit: int = 64) -> list[tuple[str, int]]:
         with self.reader() as db:
             return [tuple(row) for row in db.execute(
