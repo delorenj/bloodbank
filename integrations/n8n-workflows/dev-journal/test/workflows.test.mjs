@@ -137,6 +137,64 @@ test('ingress stores one immutable generation before returning its Bloodbank rec
   await assert.rejects(() => execute('ingest', env, [changed]), /Immutable report generation changed/);
 });
 
+test('both import routes refuse recovery identities and producer marker lines before any side effects', async () => {
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York',
+    year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.now() - 86400000));
+  const marker = '<!-- ddr-recovery-v1-fixture deliverable=false -->';
+  for (const backfill of [false, true]) {
+    for (const indicator of ['run_id', 'markdown', 'section', 'unicode-space']) {
+      for (const existing of [false, true]) {
+        const env = store(['reports', 'findings', 'occurrences']);
+        const runId = indicator === 'run_id' ? 'ddr-recovery-v1-fixture' : 'ordinary-run';
+        const content = { generation_id: 'gen', content_sha256: 'a'.repeat(64),
+          markdown: indicator === 'markdown' ? `# Journal\n \t> ${marker}\n` :
+            indicator === 'unicode-space' ? '<!--\u0085ddr-recovery-v1-fixture' : '# Journal',
+          report: { report_date: date, run_id: runId,
+            sections: [{ body: indicator === 'section' ? `paragraph\n>${marker}` : 'ordinary text' }] },
+          collector_facts: [] };
+        const snapshot = { report_date: date, run_id: runId, content };
+        const input = backfill
+          ? { ...snapshot, backfill: true, source_event_id: 'evt', content_sha256: content.content_sha256 }
+          : { id: 'evt', type: 'bloodbank.reporting.report.completed', producer: 'delonet-daily-report', data: snapshot };
+        if (existing) env.data.get('dev_journal_reports').push({ report_key: `${date}:gen`,
+          run_id: runId, source_event_id: 'evt', content_sha256: content.content_sha256, backfill: true });
+        const before = structuredClone([...env.data]);
+        const calls = [];
+        for (const [name, fn] of Object.entries(env.helpers)) {
+          env.helpers[name] = async (...args) => { calls.push(name); return fn(...args); };
+        }
+        env.helpers.journalPromoteBackfill = async () => { calls.push('journalPromoteBackfill'); };
+        await assert.rejects(() => execute('ingest', env, [input]), /Private recovery report/,
+          `${backfill ? 'history' : 'live'} ${indicator} existing=${existing}`);
+        assert.deepEqual(calls, []);
+        assert.deepEqual([...env.data], before);
+        assert.deepEqual(env.calls.http, []);
+      }
+    }
+  }
+});
+
+test('both import routes accept normal reports and escaped or inline recovery mentions', async () => {
+  for (const backfill of [false, true]) for (const text of [
+    'Normal report',
+    '<!-- quoted ddr-recovery-v1-example deliverable=false -->',
+    '&lt;!-- ddr-recovery-v1-example deliverable=false --&gt;',
+    'Prose mentions <!-- ddr-recovery-v1-example deliverable=false --> inline',
+  ]) {
+    const env = store(['reports']);
+    const date = '2026-09-23';
+    const content = { generation_id: 'gen', content_sha256: 'a'.repeat(64), markdown: text,
+      report: { report_date: date, run_id: 'ordinary-run', sections: [{ body: text }] }, collector_facts: [] };
+    const snapshot = { report_date: date, run_id: 'ordinary-run', content };
+    const input = backfill
+      ? { ...snapshot, backfill: true, source_event_id: 'evt', content_sha256: content.content_sha256 }
+      : { id: 'evt', type: 'bloodbank.reporting.report.completed', producer: 'delonet-daily-report', data: snapshot };
+    const result = await execute('ingest', env, [input]);
+    assert.equal(result[0].json.receipt.source_event_id, 'evt');
+    assert.equal(env.data.get('dev_journal_reports').length, 1);
+  }
+});
+
 test('extractor receives full report and covers Needs you plus collector caveats', async () => {
   const env = store(['reports', 'findings']);
   const date = '2026-09-23';
