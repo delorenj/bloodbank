@@ -208,7 +208,7 @@ class CodexAdapter(ClientAdapter):
 
         if ce_type == "bloodbank.agent.invocation.started":
             return {
-                "invocation_id": _invocation_id(session, payload),
+                "invocation_id": _run_id(session, payload),
                 "thread_id": _value(payload, "thread_id", "threadId")
                 or session.session_id,
                 "turn_id": _turn_id(session, payload),
@@ -218,7 +218,7 @@ class CodexAdapter(ClientAdapter):
 
         if ce_type == "bloodbank.agent.invocation.completed":
             return {
-                "invocation_id": _invocation_id(session, payload),
+                "invocation_id": _run_id(session, payload),
                 "stop_reason": _value(payload, "reason", "stop_reason", "stopReason")
                 or "completed",
                 "working_directory": cwd,
@@ -226,7 +226,7 @@ class CodexAdapter(ClientAdapter):
             }
 
         if ce_type == "bloodbank.agent.invocation.failed":
-            return {"invocation_id": _invocation_id(session, payload),
+            return {"invocation_id": _run_id(session, payload),
                     "stop_reason": str(_value(payload, "reason", "error_type") or "failed"),
                     "working_directory": cwd, **raw}
 
@@ -325,6 +325,15 @@ def _invocation_id(session: SessionState, payload: Any) -> str:
         "threadId",
     )
     return str(value or session.session_id)
+
+
+def _run_id(session: SessionState, payload: Any) -> str:
+    """Whose run a subagent hook is about: the child names itself in ``agent_id``.
+
+    ``session_id`` and ``thread_id`` on these payloads are the parent's, so without
+    this a subagent was published as its own parent (CANDYS-65).
+    """
+    return str(_value(payload, "agent_id", "agentId") or _invocation_id(session, payload))
 
 
 def _turn_id(session: SessionState, payload: Any) -> str:

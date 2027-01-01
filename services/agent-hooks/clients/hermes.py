@@ -242,7 +242,8 @@ class HermesAdapter(ClientAdapter):
 
         if ce_type == "bloodbank.agent.invocation.completed":
             return {
-                "invocation_id": correlation,
+                # The child that ended, under the id its start was published with.
+                "invocation_id": str(_value(flat, "child_session_id") or correlation),
                 "stop_reason": _value(flat, "reason", "stop_reason") or "completed",
                 **raw,
             }

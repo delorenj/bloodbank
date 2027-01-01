@@ -175,7 +175,8 @@ class ClaudeAdapter(ClientAdapter):
 
         if ce_type == "bloodbank.agent.invocation.completed":
             return {
-                "invocation_id": session.session_id,
+                # The subagent that ended, under the id its start was published with.
+                "invocation_id": str(payload.get("agent_id") or session.session_id),
                 "stop_reason": "completed",
                 "working_directory": cwd,
             }

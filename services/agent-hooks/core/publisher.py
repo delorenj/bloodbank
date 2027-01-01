@@ -299,6 +299,10 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
         if isinstance(data, dict):
             for key, value in zellij_origin().items():
                 data.setdefault(key, value)
+            # No run is its own parent. A client that cannot tell the child from
+            # its session says "no parent known" instead of pointing at itself.
+            if data.get("parent_invocation_id") == data.get("invocation_id"):
+                data.pop("parent_invocation_id", None)
             if unprompted:
                 data["unprompted"] = True
         envelope = session.publication_envelope(pinned)
