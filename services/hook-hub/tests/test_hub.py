@@ -21,6 +21,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -39,7 +40,8 @@ class HubHarness:
 
     def __init__(self, tmp: Path, registry: str, env_extra: dict | None = None) -> None:
         self.tmp = tmp
-        self.sock = _free_socket_path(tmp)
+        self._socket_dir = tempfile.TemporaryDirectory(prefix="bb39-s-")
+        self.sock = _free_socket_path(Path(self._socket_dir.name))
         self.registry = tmp / "handlers.toml"
         self.registry.write_text(registry)
         self.log = tmp / "hub.log"
@@ -82,6 +84,8 @@ class HubHarness:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait(timeout=5)
+        self._socket_dir.cleanup()
 
     def request(self, cli: str, native: str, payload=None,
                 env: dict | None = None, timeout: float = 10) -> dict:

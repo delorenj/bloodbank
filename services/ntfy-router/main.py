@@ -297,6 +297,12 @@ def format_route(envelope: dict[str, Any], raw_subject: str) -> tuple[str, str]:
     return title, f"src: {source}\n{line}"
 
 
+def attention_is_calm(data: dict[str, Any]) -> bool:
+    """`urgency: normal` tells the operator about a ticket without asking for an
+    answer now (Krebs holding a stuck ticket): an ordinary notification, no alarm."""
+    return data.get("urgency") == "normal"
+
+
 def format_attention(data: dict[str, Any]) -> tuple[str, str]:
     """(title, body) for lifecycle.attention.requested: the ticket in the title,
     the question and who asked it in the body."""
@@ -304,7 +310,8 @@ def format_attention(data: dict[str, Any]) -> tuple[str, str]:
     question = " ".join(str(data.get("question") or "").split())
     by = " ".join(str(data.get("asked_by") or "").split())
     suffix = f" \u2014 asked by {by}" if by else ""
-    return f"Needs you: {ref}"[:120], (question[: max(MAX_BODY_CHARS - len(suffix), 0)] + suffix)
+    lead = "Stuck" if attention_is_calm(data) else "Needs you"
+    return f"{lead}: {ref}"[:120], (question[: max(MAX_BODY_CHARS - len(suffix), 0)] + suffix)
 
 
 def attention_sequence_id(envelope: dict[str, Any]) -> str | None:
@@ -626,8 +633,9 @@ def publication(
         tags = "warning,wastebasket"
     attention = event_type == ATTENTION_REQUESTED
     if attention:
-        priority = "5"
-        tags = "raised_hand,bell"
+        calm = attention_is_calm(_dict(envelope.get("data")))
+        priority = "3" if calm else "5"
+        tags = "construction" if calm else "raised_hand,bell"
     if not links and not attention:  # attention is always a JSON publish: it carries a sequence_id
         title, body = format_route(envelope, subject)
         return title, body, headers_for(title, priority, tags), None

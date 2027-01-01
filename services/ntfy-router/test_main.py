@@ -1012,6 +1012,15 @@ class AttentionRequestedTests(unittest.TestCase):
             self.assertEqual(run(router.handle(self.event(ticket_ref=f"BB-{n}"), "s")), "routed")
         self.assertEqual(len(ntfy.posts), 4)
 
+    def test_attention_at_normal_urgency_is_calm(self):
+        event = env(main.ATTENTION_REQUESTED, ticket_ref="BB-79", question="Turns keep ending.", asked_by="krebs", urgency="normal", url="https://plane.delo.sh/33god/browse/BB-79/")
+        title, body, _, message = main.publication(event, "", [], priority="3", tags="")
+        self.assertEqual(title, "Stuck: BB-79")
+        self.assertEqual((message["priority"], message["tags"]), (3, ["construction"]))
+        loud = env(main.ATTENTION_REQUESTED, ticket_ref="BB-79", question="Which one?")
+        title, _, _, message = main.publication(loud, "", [], priority="3", tags="")
+        self.assertEqual((title, message["priority"]), ("Needs you: BB-79", 5))
+
     def test_an_odd_ticket_ref_still_gets_a_valid_sequence_id(self):
         self.assertEqual(main.attention_sequence_id(env(main.ATTENTION_REQUESTED, ticket_ref="a b/c.1")), "attention-a_b_c_1")
 

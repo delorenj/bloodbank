@@ -413,6 +413,8 @@ class HandlerResult:
     event_id: str | None = None
     event_type: str | None = None
     publish_status: str | None = None
+    stream: str | None = None
+    seq: int | None = None
     child_exit_code: int | None = None
     child_state: str | None = None
     failure_category: str | None = None
@@ -425,7 +427,7 @@ class HandlerResult:
     def receipt(self) -> dict[str, Any]:
         """Everything a journal write of this outcome carries, first try or late."""
         return {name: getattr(self, name) for name in (
-            "reason", "duration_ms", "exit_code", "event_id", "event_type", "publish_status",
+            "reason", "duration_ms", "exit_code", "event_id", "event_type", "publish_status", "stream", "seq",
             "child_exit_code", "child_state", "failure_category", "started_at", "finished_at", "never_ran")}
 
 
@@ -446,11 +448,17 @@ def decode_result(out: bytes, err: bytes, code: int, *, publisher: bool = False)
     if publisher:
         if not isinstance(value, dict) or value.get("status") not in {"succeeded", "failed", "skipped"}:
             return HandlerResult("failed", exit_code=code, reason="invalid_publisher_receipt", publish_status="unknown")
+        publish_status = _field(value.get("publish_status"))
+        stream, seq = value.get("stream"), value.get("seq")
+        if publish_status == "stored" and (stream != "BLOODBANK_EVENTS" or type(seq) is not int or seq <= 0):
+            return HandlerResult("failed", exit_code=code, reason="invalid_publisher_receipt", publish_status="unknown")
+        if publish_status != "stored":
+            stream, seq = None, None
         return HandlerResult(value["status"], exit_code=code,
                              reason=_reason(value.get("reason")),
                              event_id=_field(value.get("event_id")),
                              event_type=_field(value.get("event_type")),
-                             publish_status=_field(value.get("publish_status")))
+                             publish_status=publish_status, stream=stream, seq=seq)
     if isinstance(value, dict) and isinstance(value.get("_hook_hub"), dict):
         meta = value["_hook_hub"]
         status = meta.get("status")

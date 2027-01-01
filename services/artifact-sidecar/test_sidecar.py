@@ -1096,6 +1096,7 @@ class EndToEndHermesTests(unittest.TestCase):
 
         def fake_publish(subject, body, **kwargs):
             envelopes.append(json.loads(body.decode("utf-8")))
+            return {"stream": "BLOODBANK_EVENTS", "seq": 1}
 
         def fake_read_payload(_argv):
             return payload
@@ -1107,7 +1108,7 @@ class EndToEndHermesTests(unittest.TestCase):
             with unittest.mock.patch.object(
                 core.nats_publish, "publish", fake_publish
             ), unittest.mock.patch.object(
-                core.publisher, "nats_publish", fake_publish
+                core.publisher, "publish_stored", fake_publish
             ), unittest.mock.patch.object(
                 adapter, "read_payload", fake_read_payload
             ):
@@ -1278,11 +1279,13 @@ class RendererTests(unittest.TestCase):
         self.assertEqual(before, after)
 
     def test_interpreter_without_nats_fails_loudly(self):
-        # /usr/bin/python3 on this box lacks nats-py: verification must
-        # refuse to render rather than emit a unit that cannot start.
-        if not Path("/usr/bin/python3").exists():
-            self.skipTest("no /usr/bin/python3")
-        proc = self._run("--dry-run", "--python", "/usr/bin/python3")
+        # An isolated stdlib venv is independent of host/user site packages.
+        with tempfile.TemporaryDirectory(prefix="bb39-python-") as directory:
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", directory], check=True)
+            isolated = str(Path(directory) / "bin" / "python")
+            probe = subprocess.run([isolated, "-c", "import nats"], capture_output=True)
+            self.assertNotEqual(probe.returncode, 0)
+            proc = self._run("--dry-run", "--python", isolated)
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("cannot import", proc.stderr)
 

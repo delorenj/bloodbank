@@ -132,7 +132,9 @@ def test_restart_drains_publication_then_serves_backlog_once_with_same_socket(tm
                 captured.append(json.loads(wire[start:start + size]))
                 received.set()
                 if acknowledge.wait(4):
-                    conn.sendall(b"PONG\r\n")
+                    inbox = wire.split(b"SUB ", 1)[1].split(b" ", 1)[0]
+                    ack = b'{"stream":"BLOODBANK_EVENTS","seq":1}'
+                    conn.sendall(b"MSG " + inbox + b" 1 " + str(len(ack)).encode() + b"\r\n" + ack + b"\r\n")
 
         thread = threading.Thread(target=broker, daemon=True)
         thread.start()
@@ -173,7 +175,7 @@ def test_restart_drains_publication_then_serves_backlog_once_with_same_socket(tm
             assert len(rows) == 1 and rows[0]["deduplicated"] == 1
             executions = {r["handler_id"]: r for r in rows[0]["executions"]}
             assert executions["bloodbank-publisher"]["status"] == "succeeded"
-            assert executions["bloodbank-publisher"]["publish_status"] == "sent"
+            assert (executions["bloodbank-publisher"]["publish_status"], executions["bloodbank-publisher"]["stream"], executions["bloodbank-publisher"]["seq"]) == ("stored", "BLOODBANK_EVENTS", 1)
             assert executions["bloodbank-publisher"]["event_id"] == captured[0]["id"]
             for name in ("long-running", "long-queued"):
                 assert executions[name]["status"] == "interrupted"

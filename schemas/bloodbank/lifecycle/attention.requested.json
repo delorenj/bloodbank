@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://33god.dev/schemas/bloodbank/lifecycle/attention.requested.json",
   "title": "Lifecycle Attention Requested Event",
-  "description": "A ticket was parked on a person (label lifecycle:needs-input, set by `px attention`). The ntfy router pushes it loud: title \"Needs you: <ticket_ref>\", body the question, a tap opens data.url. A re-park of the same ticket updates the notification in place.",
+  "description": "A ticket was parked on a person (label lifecycle:needs-input, set by `px attention`), or Krebs gave up on a stuck ticket (label agent:failed, urgency normal). The ntfy router pushes it unthrottled: title \"Needs you: <ticket_ref>\" (\"Stuck: <ticket_ref>\" at urgency normal), body the question, a tap opens data.url. A re-park of the same ticket updates the notification in place.",
   "type": "object",
   "allOf": [
     {
@@ -53,6 +53,38 @@
           "type": "string",
           "format": "uri",
           "description": "The ticket's page (Plane); a tap on the push opens it."
+        },
+        "urgency": {
+          "type": "string",
+          "enum": [
+            "urgent",
+            "normal"
+          ],
+          "default": "urgent",
+          "description": "urgent: someone must answer before this moves. normal: an ordinary notification; nothing waits for an answer."
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Repository the ticket belongs to, when known."
+        },
+        "phase": {
+          "type": "string",
+          "description": "Where in the lifecycle the ticket stopped, e.g. In Progress, triage, review."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Machine-readable reason, e.g. turns_without_handback, review_turns_used_up."
+        },
+        "attempted": {
+          "type": "string",
+          "description": "What was already tried before giving up."
+        },
+        "evidence": {
+          "type": "string",
+          "description": "Where the evidence is, e.g. the Krebs journal tick id. Never log text."
         }
       },
       "required": [

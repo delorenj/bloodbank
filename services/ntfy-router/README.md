@@ -28,7 +28,8 @@ person wants to hear about into desktop/phone notifications on
    too: title `Needs you: <ticket_ref>`, body the question plus `— asked by <asked_by>`, a tap opens `data.url`
    (the Plane ticket). It goes out as a JSON publish with `sequence_id = attention-<ticket_ref>`, so a re-park of
    the same ticket updates its notification in place instead of stacking a second one. Topic `lifecycle-attention`
-   (mirrored to `lifecycle`).
+   (mirrored to `lifecycle`). With `urgency: normal` (Krebs put `agent:failed` on a stuck ticket and nobody has to
+   answer now) the same push is calm: title `Stuck: <ticket_ref>`, priority 3 instead of 5.
 
 3. Respects ntfy pushback: a 429 or 5xx pauses posting for `Retry-After` (or an
    exponential backoff from 10s to 5m when there is none), and anything arriving

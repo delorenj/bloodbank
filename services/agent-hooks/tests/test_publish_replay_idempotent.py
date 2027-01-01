@@ -54,7 +54,12 @@ class FakeNats:
                 buf += data
             else:
                 self.frames.append(buf)
-                conn.sendall(b"PONG\r\n")
+                if b"SUB " in buf:
+                    inbox = buf.split(b"SUB ", 1)[1].split(b" ", 1)[0]
+                    ack = b'{"stream":"BLOODBANK_EVENTS","seq":1}'
+                    conn.sendall(b"MSG " + inbox + b" 1 " + str(len(ack)).encode() + b"\r\n" + ack + b"\r\n")
+                else:
+                    conn.sendall(b"PONG\r\n")
             conn.close()
 
     def published(self) -> list[bytes]:
@@ -164,7 +169,8 @@ class ReplayIdempotent(unittest.TestCase):
         self.assertIn(f"Nats-Msg-Id: {EVENT_ID}\r\n".encode(), frame)
         # the declared header and total sizes match what is on the wire
         line = next(l for l in frame.split(b"\r\n") if l.startswith(b"HPUB "))
-        _, _, hdr_len, total = line.split()
+        _, _, reply, hdr_len, total = line.split()
+        self.assertTrue(reply.startswith(b"_INBOX."))
         body = frame.split(line + b"\r\n", 1)[1]
         raw = body.split(b"\r\nPING")[0]
         self.assertEqual(len(raw), int(total))

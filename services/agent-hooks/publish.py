@@ -103,11 +103,13 @@ def main(argv: list[str]) -> int:
     try:
         code = run(adapter, run_argv, report=outcome if report else None)
     except Exception:
-        if not report:
-            raise
+        import os
         if not outcome:
             outcome = {"status": "failed", "reason": "publisher_error", "publish_status": "unknown"}
-        code = 1
+        elif outcome.get("publish_status") == "stored":
+            outcome["status"] = "failed"
+            outcome["reason"] = "post_publish_error"
+        code = 1 if os.environ.get("BLOODBANK_HOOK_STRICT") == "1" else 0
     if report:
         import json
         print(json.dumps(outcome, separators=(",", ":")))

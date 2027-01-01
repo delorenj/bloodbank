@@ -83,7 +83,7 @@ class PublishedTurns(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         sent = []
         with patch.dict(os.environ, {"BB_HOOK_HUB": "off", "BLOODBANK_ENABLED": "true"}), \
-                patch.object(publisher, "nats_publish", lambda subject, body, **_: sent.append(json.loads(body)["data"])), \
+                patch.object(publisher, "publish_stored", lambda subject, body, **_: sent.append(json.loads(body)["data"])), \
                 patch.object(ClaudeAdapter, "get_session_path", lambda *_: Path(tmp.name) / "s.json"), \
                 patch.object(ClaudeAdapter, "sessions_dir", Path(tmp.name) / "archive"):
             for hook, text in (("UserPromptSubmit", {"prompt": "go"}), ("Stop", {"last_assistant_message": "a"}),

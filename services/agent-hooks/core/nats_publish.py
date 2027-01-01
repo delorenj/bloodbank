@@ -1,14 +1,15 @@
-"""Stdlib-only NATS text-protocol publisher.
+"""Stdlib-only NATS text-protocol transports for one-shot agent hooks.
 
-Justified by the one-shot fire-and-forget shape of agent CLI hooks:
-open one TCP connection, PUB, drain with PING/PONG, close. No nats-py,
-no virtualenv, no extra install steps. The NATS wire protocol is simple
-enough that ~40 lines of socket code is fine.
+Lifecycle publication subscribes a unique inbox and validates a JetStream
+PubAck under one DNS-through-ack deadline. Deckard attention remains a separate,
+bounded core-NATS PUB/PING/PONG best-effort path; PONG is not storage proof.
 """
 from __future__ import annotations
 
 import json
+import math
 import os
+import uuid
 import queue
 import socket
 import threading
@@ -56,8 +57,8 @@ def _config() -> tuple[str, int, float]:
     if not 1 <= port <= 65535:
         raise ValueError(f"invalid BLOODBANK_NATS_PORT: {port}")
     timeout = float(os.environ.get("BLOODBANK_NATS_TIMEOUT", "3.0"))
-    if timeout <= 0:
-        raise ValueError("BLOODBANK_NATS_TIMEOUT must be positive")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("BLOODBANK_NATS_TIMEOUT must be finite and positive")
     return host, port, timeout
 
 
@@ -142,8 +143,8 @@ def publish(
     drops a second publication of the same event (a hook-hub replay). A server without headers gets a plain PUB."""
     host, port, configured_timeout = _config()
     timeout = configured_timeout if timeout is None else timeout
-    if timeout <= 0:
-        raise ValueError("publish timeout must be positive")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("publish timeout must be finite and positive")
     deadline = time.monotonic() + timeout
     with _connect(host, port, deadline) as sock:
         line, buffered = _read_line(sock, bytearray(), deadline)
@@ -186,3 +187,90 @@ def publish(
                 _send(sock, b"PONG\r\n", deadline)
             if line.startswith(b"-ERR"):
                 raise RuntimeError(f"NATS rejected publish: {line!r}")
+
+
+class SentUnacked(TimeoutError):
+    """The frame was sent but the deadline expired without a storage acknowledgement."""
+
+
+def publish_stored(subject: str, body: bytes, *, client_name: str = "bloodbank-agent-hook",
+                   timeout: float | None = None, msg_id: str | None = None) -> dict:
+    """Publish one lifecycle event and accept only its inbox's JetStream PubAck."""
+    host, port, configured = _config()
+    timeout = configured if timeout is None else timeout
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("publish timeout must be finite and positive")
+    deadline = time.monotonic() + timeout
+    inbox = f"_INBOX.{uuid.uuid4().hex}"
+    with _connect(host, port, deadline) as sock:
+        line, buf = _read_line(sock, bytearray(), deadline)
+        if not line.startswith(b"INFO "):
+            raise RuntimeError("invalid NATS greeting")
+        try:
+            info = json.loads(line[5:])
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise RuntimeError("invalid NATS INFO") from exc
+        headers = isinstance(info, dict) and info.get("headers") is True
+        opts = {"verbose": False, "pedantic": False, "tls_required": False,
+                "name": client_name, "lang": "python-stdlib", "version": "1.0",
+                "protocol": 1, "headers": headers, "no_responders": headers}
+        _send(sock, b"CONNECT " + json.dumps(opts).encode() + b"\r\nSUB " + inbox.encode() + b" 1\r\n", deadline)
+        if msg_id and headers and all(c.isascii() and (c.isalnum() or c in "-_.") for c in str(msg_id)):
+            header = b"NATS/1.0\r\nNats-Msg-Id: " + str(msg_id).encode("ascii") + b"\r\n\r\n"
+            frame = (b"HPUB " + subject.encode("ascii") + b" " + inbox.encode() + b" " +
+                     str(len(header)).encode() + b" " + str(len(header) + len(body)).encode() +
+                     b"\r\n" + header + body + b"\r\n")
+        else:
+            frame = (b"PUB " + subject.encode("ascii") + b" " + inbox.encode() + b" " +
+                     str(len(body)).encode() + b"\r\n" + body + b"\r\n")
+        _send(sock, frame + b"PING\r\n", deadline)
+        try:
+            while True:
+                line, buf = _read_line(sock, buf, deadline)
+                if line == b"PING":
+                    _send(sock, b"PONG\r\n", deadline)
+                elif line.startswith(b"-ERR"):
+                    raise RuntimeError("NATS rejected publish")
+                elif line.startswith((b"MSG ", b"HMSG ")):
+                    parts = line.split()
+                    is_header = parts[0] == b"HMSG"
+                    if len(parts) not in ((5, 6) if is_header else (4, 5)):
+                        raise RuntimeError("malformed NATS message control line")
+                    try:
+                        total = int(parts[-1])
+                        header_len = int(parts[-2]) if is_header else 0
+                        if total < 0 or total > 65536 or header_len < 0 or header_len > total:
+                            raise ValueError()
+                    except (ValueError, IndexError):
+                        raise RuntimeError("malformed NATS message") from None
+                    while len(buf) < total + 2:
+                        sock.settimeout(_remaining(deadline))
+                        chunk = sock.recv(min(4096, total + 2 - len(buf)))
+                        if not chunk:
+                            raise RuntimeError("NATS connection reached EOF in message")
+                        buf.extend(chunk)
+                    payload, trailer = bytes(buf[:total]), bytes(buf[total:total + 2])
+                    buf = bytearray(buf[total + 2:])
+                    if trailer != b"\r\n":
+                        raise RuntimeError("malformed NATS message trailer")
+                    if len(parts) < 4 or parts[1] != inbox.encode() or parts[2] != b"1":
+                        continue
+                    if is_header:
+                        header = payload[:header_len]
+                        if not header.endswith(b"\r\n\r\n"):
+                            raise RuntimeError("malformed NATS header")
+                        first = header.split(b"\r\n", 1)[0]
+                        if first != b"NATS/1.0":
+                            raise RuntimeError("NATS status response or malformed header")
+                    try:
+                        ack = json.loads(payload[header_len:])
+                    except (ValueError, UnicodeDecodeError):
+                        raise RuntimeError("malformed PubAck") from None
+                    if not isinstance(ack, dict) or "error" in ack:
+                        raise RuntimeError("JetStream rejected publish")
+                    seq = ack.get("seq")
+                    if ack.get("stream") != "BLOODBANK_EVENTS" or type(seq) is not int or seq <= 0:
+                        raise RuntimeError("invalid PubAck stream or sequence")
+                    return {"stream": ack["stream"], "seq": seq}
+        except TimeoutError as exc:
+            raise SentUnacked("publish sent but PubAck deadline expired") from exc
