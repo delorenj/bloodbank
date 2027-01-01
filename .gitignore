@@ -11,6 +11,9 @@ claude-flow.config.json
 .hive-mind/
 .claude-flow/
 memory/
+# Canonical provider-neutral memory contracts are source, not runtime memory.
+!schemas/bloodbank/memory/
+!schemas/bloodbank/memory/*.json
 coordination/
 memory/claude-flow-data.json
 memory/sessions/*

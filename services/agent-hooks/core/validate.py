@@ -132,6 +132,9 @@ ALLOWED_ENTITIES = frozenset({
     "harvest", "feedback",
     # evaluation: one classifier cycle, and one operator judgment of it
     "run", "assessment",
+    # BB-53 provider-neutral emitter facts (finite pairs below).
+    "memory", "record", "query", "bank", "mental_model", "commit", "push",
+    "nudge", "service", "event",
 })
 
 GAME_ENTITY_ACTIONS = {
@@ -155,6 +158,29 @@ TICKET_ENTITY_ACTIONS = {
 ENTITY_DOMAINS.update({entity: frozenset({"ticket"}) for entity in TICKET_ENTITY_ACTIONS if entity != "binding"})
 ENTITY_DOMAINS["binding"] = frozenset({"ticket", "crank"})
 ENTITY_DOMAINS["flag"] = frozenset({"crank"})
+ENTITY_DOMAINS.update({
+    "memory": frozenset({"reporting"}),
+    "record": frozenset({"memory"}), "query": frozenset({"memory"}),
+    "bank": frozenset({"memory"}), "mental_model": frozenset({"memory"}),
+    "commit": frozenset({"repo"}), "push": frozenset({"repo"}),
+    "nudge": frozenset({"crank"}), "service": frozenset({"system"}),
+    "event": frozenset({"system"}), "attention": frozenset({"agent", "lifecycle"}),
+    "state": frozenset({"agent", "ticket"}),
+})
+BB53_PAIR_ACTIONS = {
+    ("reporting", "memory"): frozenset({"analyzed"}),
+    ("memory", "record"): frozenset({"retained", "deleted"}),
+    ("memory", "query"): frozenset({"recalled"}),
+    ("memory", "bank"): frozenset({"consolidated"}),
+    ("memory", "mental_model"): frozenset({"refreshed"}),
+    ("repo", "commit"): frozenset({"recorded"}),
+    ("repo", "push"): frozenset({"completed"}),
+    ("crank", "nudge"): frozenset({"sent", "refused"}),
+    ("system", "service"): frozenset({"failed", "restarted", "oom_killed"}),
+    ("system", "event"): frozenset({"dead_lettered"}),
+    ("agent", "attention"): frozenset({"raised"}),
+    ("agent", "state"): frozenset({"transitioned"}),
+}
 APP_LAUNCH_TYPE = "bloodbank.project.app_launch.recorded"
 GAME_EVENT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://33god.dev/bloodbank/game")
 
@@ -190,6 +216,8 @@ EVENT_ACTIONS = frozenset({
     "cancel_rejected",
     # project.artifact.deleted: artifact-service removed an artifact's objects (event pair of the delete command)
     "deleted",
+    "analyzed", "retained", "recalled", "consolidated", "refreshed",
+    "refused", "restarted", "oom_killed", "dead_lettered", "transitioned",
 })
 
 COMMAND_ACTIONS = frozenset({
@@ -317,6 +345,11 @@ def assert_type_shape(ce_type: str) -> tuple[str, str, str]:
         raise ContractViolation(f"unregistered game entity/action pair {entity}.{action} (§11.5)")
     if entity == "app_launch" and action != "recorded":
         raise ContractViolation("unregistered project.app_launch action (§11.5)")
+    actions = BB53_PAIR_ACTIONS.get((domain, entity))
+    if domain == "memory" and actions is None:
+        raise ContractViolation(f"unregistered memory entity {entity!r} (§11.6)")
+    if actions is not None and action not in actions:
+        raise ContractViolation(f"unregistered BB-53 entity/action pair {domain}.{entity}.{action}")
     if entity == "feedback" and action != "send":
         raise ContractViolation("review.feedback registers only the send command")
     if domain == "evaluation" and (entity not in ("run", "assessment") or action != "recorded"):
@@ -3311,6 +3344,41 @@ def validate_envelope(envelope: dict) -> None:
     _validate_incident_sources(envelope)
     _validate_conversation_signal(envelope)
     _validate_evaluation(envelope)
+    # BB-53 cross-field rules follow schema shape checks; the existing naming-only
+    # gate intentionally constructs empty payloads and remains unchanged.
+    if envelope["type"].startswith("bloodbank.system.service."):
+        from .service_observation import assert_service_observation
+        try:
+            assert_service_observation(envelope)
+        except (ValueError, TypeError, KeyError, OverflowError) as exc:
+            raise EnvelopeInvalid(f"service observation invariant: {exc}") from exc
+    if envelope["type"] in {
+        *(f"bloodbank.audio.task.{action}" for action in ("start", "requested", "started", "completed", "failed", "skipped")),
+        *(f"bloodbank.audio.file.{action}" for action in ("recorded", "sent", "closed")),
+        "bloodbank.audio.session.started", "bloodbank.audio.session.ended", "bloodbank.audio.status.updated",
+    }:
+        # Only BB-53's new sanitized Wax projections; legacy contracts stay unchanged.
+        from .service_observation import assert_safe_token
+        def audio_tokens(value):
+            if isinstance(value, dict):
+                for field, item in value.items():
+                    if field == "started_at":
+                        continue  # JSON Schema checks the nullable timestamp.
+                    if field in {"cause_code", "from_state"} and item == "":
+                        continue  # Wax's source permits absent cause/previous state as empty.
+                    audio_tokens(item)
+            elif isinstance(value, list):
+                for item in value:
+                    audio_tokens(item)
+            elif isinstance(value, str):
+                assert_safe_token(value)
+        try:
+            audio_tokens(envelope["data"])
+        except ValueError as exc:
+            raise EnvelopeInvalid(f"Wax sanitized payload invariant: {exc}") from exc
+    if envelope["type"] == "bloodbank.agent.state.transitioned":
+        if envelope["data"]["from_state"] == envelope["data"]["to_state"]:
+            raise EnvelopeInvalid("ASM transitions must be actual state edges")
 
 
 def load_schema_for(ce_type: str) -> dict:
