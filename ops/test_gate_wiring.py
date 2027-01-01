@@ -110,6 +110,18 @@ class Ci(unittest.TestCase):
         # pyproject requires >=3.11,<3.14
         self.assertTrue((3, 11) <= tuple(int(p) for p in match.group(1).split(".")) < (3, 14))
 
+    def test_ci_runs_both_hook_suites_whole_and_on_the_python_the_hub_runs(self):
+        # BB-127: the storage-evidence matrix is part of these two; a list of files would miss the next one.
+        body = ci_job("hook-tests")
+        for service in ("agent-hooks", "hook-hub"):
+            self.assertIn(f"working-directory: services/{service}\n        run: python -m pytest tests -q", body)
+        for suite in ("agent-hooks/tests/test_puback_bb39.py", "hook-hub/tests/test_bb39_matrix.py",
+                      "hook-hub/tests/test_bb39_puback.py"):
+            self.assertTrue((ROOT / "services" / suite).is_file(), suite)
+        match = re.search(r'python-version:\s*"?([0-9.]+)"?', body)
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual(tuple(int(p) for p in match.group(1).split(".")), (3, 13))
+
     def test_ci_runs_the_ops_gate_suites_on_push(self):
         # DW-19 / DW-47: a suite that runs only in a bmad-loop [verify] or by hand guards nothing on a push.
         body = ci_job("ops-gate-tests")

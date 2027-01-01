@@ -237,6 +237,42 @@ jobs:
         run: python -m pytest tests -q -p no:cacheprovider
 
   # ---------------------------------------------------------------------------
+  # Hook suites (BB-127) — every agent-hooks and hook-hub test, so the publisher's storage evidence (BB-39: the
+  # broker's answer, the report and the receipt) cannot regress unseen. Each suite runs on its own temporary
+  # state with a fake or owned local broker; nothing here reaches a live hub. Python 3.13 like the live unit:
+  # the socket-activation and crash-replay tests skip on anything older.
+  # ---------------------------------------------------------------------------
+  hook-tests:
+    name: Agent hooks + hook hub suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install test deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest jsonschema==4.26.0 pyyaml==6.0.2
+
+      - name: Install disposable ASM Redis prerequisite
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq redis-server
+
+      - name: Agent hooks suite
+        working-directory: services/agent-hooks
+        run: python -m pytest tests -q -p no:cacheprovider
+
+      - name: Hook hub suite
+        working-directory: services/hook-hub
+        run: python -m pytest tests -q -p no:cacheprovider
+
+  # ---------------------------------------------------------------------------
   # Ops gate suites (DW-19, DW-47) — ops/live (parity, live gate, writer inventory, caller compat, bb41),
   # ops/systemd (redeploy-landed WATCH coverage) and the gate-wiring guard. They skip, not fail, what needs
   # this machine (skillex checkout, live units): measured green on CPython 3.12 with an empty HOME and no
