@@ -114,7 +114,9 @@ class Ci(unittest.TestCase):
         # BB-127: the storage-evidence matrix is part of these two; a list of files would miss the next one.
         body = ci_job("hook-tests")
         for service in ("agent-hooks", "hook-hub"):
-            self.assertIn(f"working-directory: services/{service}\n        run: python -m pytest tests -q", body)
+            self.assertRegex(body, rf"working-directory: services/{service}\n(?: +env:\n +TMPDIR: .*\n)? +run: python -m pytest tests -q")
+        # The whole suite, minus one file by name: it needs the private skills repository.
+        self.assertEqual(re.findall(r"--ignore=(\S+)|--deselect|(?<=pytest) -k", body), ["tests/test_sync_coexistence.py"])
         for suite in ("agent-hooks/tests/test_puback_bb39.py", "hook-hub/tests/test_bb39_matrix.py",
                       "hook-hub/tests/test_bb39_puback.py"):
             self.assertTrue((ROOT / "services" / suite).is_file(), suite)

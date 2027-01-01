@@ -142,7 +142,7 @@ def test_git_checkpoint_fallback_status_matches_real_daemon_dispatch():
     import tempfile
     from test_hub import HubHarness
 
-    with tempfile.TemporaryDirectory(prefix="bb37-", dir=os.environ["TMPDIR"]) as short:
+    with tempfile.TemporaryDirectory(prefix="bb37-", dir=os.environ.get("TMPDIR")) as short:
         base = Path(short)
         home = base / "home"
         fallback = home / "GitMark/bin/git-checkpoint"

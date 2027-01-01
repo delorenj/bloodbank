@@ -264,12 +264,19 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq redis-server
 
+      # One file stays out, by name: it checks the hook sync against the project-notebook skill, whose repository is
+      # private. It still fails loudly on any machine where that skill should be installed and is not.
       - name: Agent hooks suite
         working-directory: services/agent-hooks
-        run: python -m pytest tests -q -p no:cacheprovider
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: python -m pytest tests -q -p no:cacheprovider --ignore=tests/test_sync_coexistence.py
 
+      # Session capture never records a file under /tmp as work, so the suite's scratch repos need another root.
       - name: Hook hub suite
         working-directory: services/hook-hub
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: python -m pytest tests -q -p no:cacheprovider
 
   # ---------------------------------------------------------------------------
