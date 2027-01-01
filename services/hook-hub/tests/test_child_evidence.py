@@ -85,7 +85,7 @@ def readback(root, result, cli, native):
     server.store = store
     server.inflight, server.spooled_keys = {}, set()
     server.accountability = {"journal_failures": 0}
-    async def journal(method, *args, **kwargs):
+    async def journal(method, *args, _native=False, **kwargs):
         return getattr(store, method)(*args, **kwargs)
     server.journal = journal
     handler = mock.Mock(id="candystore-context", mode="sync")
@@ -337,7 +337,7 @@ def test_strict_protocol_actual_adapters_and_exact_readback(sandbox, cli, native
     server.store = store
     server.inflight, server.spooled_keys = {}, set()
     server.accountability = {"journal_failures": 0}
-    async def journal(method, *args, **kwargs):
+    async def journal(method, *args, _native=False, **kwargs):
         return getattr(store, method)(*args, **kwargs)
     server.journal = journal
     handler = Handler({"id": "candystore-context", "mode": "sync", "on_native": [native],

@@ -11,7 +11,7 @@ import threading
 import time
 import tomllib
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -182,7 +182,6 @@ class GateTests(unittest.TestCase):
         self.assertFalse(sv.in_quiet_hours(EIGHT))
         self.assertFalse(sv.in_quiet_hours(NOON))
         # 02:00 UTC on 18 Dec is 21:00 in New York: not quiet; 03:30 UTC is 22:30: quiet.
-        from datetime import timezone
         self.assertFalse(sv.in_quiet_hours(datetime(2026, 12, 18, 2, 0, tzinfo=timezone.utc)))
         self.assertTrue(sv.in_quiet_hours(datetime(2026, 12, 18, 3, 30, tzinfo=timezone.utc)))
 
@@ -476,7 +475,13 @@ class WiringTests(unittest.TestCase):
         env = Env(self)
         env.vars["SEAT_VOICE_DEBOUNCE_S"] = "0.6"
         stdin = json.dumps(env.payload())
-        child_env = {**env.vars, "BB_HOOK_CLI": "claude", "BB_HOOK_NATIVE": "Stop", "BB_HOOK_ROLE": "turn_completed", "HOME": str(Path.home())}
+        # Both processes read the real clock, so a run at night was skipped for quiet hours: give them a New York
+        # where it is noon now.
+        zones = Path(env.vars["SEAT_VOICE_STATE_DIR"]) / "zoneinfo" / "America"
+        zones.mkdir(parents=True)
+        east = 12 - datetime.now(timezone.utc).hour
+        (zones / "New_York").write_bytes(Path(f"/usr/share/zoneinfo/Etc/GMT{-east:+d}").read_bytes())
+        child_env = {**env.vars, "PYTHONTZPATH": str(zones.parent), "BB_HOOK_CLI": "claude", "BB_HOOK_NATIVE": "Stop", "BB_HOOK_ROLE": "turn_completed", "HOME": str(Path.home())}
         started = time.monotonic()
         # The hub reads the handler's stdout pipe to EOF: a worker that kept it open would stall this call for the whole debounce.
         run = subprocess.run([sys.executable, str(HUB / "concerns.py"), "seat-voice"], input=stdin, capture_output=True, text=True,

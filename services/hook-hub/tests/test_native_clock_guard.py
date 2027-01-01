@@ -100,6 +100,19 @@ class ShellDeny(GuardCase):
             with self.subTest(c=c):
                 self.assertTrue(self.denied(bash(c)), c)
 
+    def test_alias_unwrapping(self):
+        """`33god <cli> …` and every registry alias are judged as the command they run (BB-128)."""
+        for cli in ("hermes", "crank", "pjangler", "holocene", "flume"):
+            for wrapped in (f"33god {cli}", f"/opt/bin/33god {cli}", f"env A=1 timeout 5 33god {cli}", cli):
+                with self.subTest(wrapped=wrapped):
+                    self.assertTrue(self.denied(bash(f"{wrapped} cron create '0 9 * * *' x")))
+                    self.assertTrue(self.denied(bash(f"{wrapped} cron edit j --scheduler internal")))
+                    for harmless in ("cron list", "cron run j", "cron create '0 9 * * *' x --scheduler external",
+                                     "cron edit j --name x", "status", "task create 'fix cron create'"):
+                        self.assertFalse(self.denied(bash(f"{wrapped} {harmless}")), harmless)
+        self.assertTrue(self.denied(bash("33god crontab -e")))
+        self.assertFalse(self.denied(bash("33god")))
+
     def test_allow_table(self):
         t = self.tmp
         (t / "existing.timer").write_text("x")

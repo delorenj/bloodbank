@@ -41,6 +41,9 @@ SHELL_TOOLS = {"bash", "shell", "shell_command", "local_shell", "exec_command",
                "run_shell_command", "terminal"}
 WRITE_TOOLS = {"write", "write_file", "create", "edit", "multiedit", "replace",
                "patch", "apply_patch", "str_replace_editor"}
+# Each is the same CLI with or without `33god` in front, and `cron create` is a clock in every one of them
+# (`crank` is the hermes CLI under its own name).
+AGENT_CLIS = {"hermes", "crank", "pjangler", "holocene", "flume"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
 
 TIMER_VERBS = {"enable", "reenable", "start", "restart", "try-restart", "reload-or-restart",
@@ -328,22 +331,9 @@ def strip_prefix(argv: list[str]) -> list[str]:
     while a:
         w = a[0]
         name = os.path.basename(w)
-        # Unwrap 33god and registry aliases
-        if name == "33god":
+        if name == "33god":  # `33god <cli> …` runs that CLI
             a.pop(0)
-            if a:
-                name = os.path.basename(a[0])
-        # Registry aliases: map to canonical names
-        canonical = {
-            "hermes": "hermes",
-            "crank": "hermes",
-            "pjangler": "pjangler",
-            "holocene": "holocene",
-            "flume": "flume",
-        }.get(name)
-        if canonical:
-            a[0] = canonical
-            name = canonical
+            continue
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or name in {
                 "{", "!", "then", "do", "else", "elif", "if", "while", "until", "time",
                 "command", "exec", "nohup", "setsid", "builtin", "stdbuf"}:
@@ -500,7 +490,7 @@ def analyze_command(ctx: Ctx, cmd: Cmd, depth: int) -> None:
     elif name in {"at", "batch"}:
         if not short_flags(args) & {"l", "c", "d", "r", "V"}:
             ctx.hit(frag)
-    elif name == "hermes":
+    elif name in AGENT_CLIS:
         if "cron" in args:
             rest = args[args.index("cron") + 1:]
             sub = rest[0] if rest else ""
