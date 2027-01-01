@@ -16,10 +16,8 @@ if str(SERVICE_DIR) not in sys.path:
 from core.envelope import build_envelope  # noqa: E402
 from core.nats_publish import publish as nats_publish  # noqa: E402
 
-CE_TYPE = os.environ.get(
-    "BLOODBANK_CONTAINER_EXIT_CE_TYPE",
-    "bloodbank.system.process.exited",
-)
+# The official type for a container exit (docs/event-naming.md §11.7).
+CE_TYPE = "bloodbank.system.process.exited"
 SOURCE = os.environ.get(
     "BLOODBANK_CONTAINER_EXIT_SOURCE",
     "urn:33god:service:docker-health-monitor",

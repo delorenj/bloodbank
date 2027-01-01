@@ -403,7 +403,7 @@ Segment 4 of `type` MUST be one of:
 | `imessage`         | `messaging`              | iMessage through BlueBubbles: `messaging.imessage.{received,sent}`. |
 | `invocation`       | `agent`                  | One round of agent runtime calling an LLM. For a Hermes gateway command: `queued` (exactly one per command the gateway accepted, at durable claim, before it waits for a slot; every `queued` closes with exactly one terminal fact) -> `started` (0..1 per attempt, the real start) -> `progressed` (0..n: an interim assistant message of the running turn, `data.seq` 1..n per command, `data.text` <= 500 chars; the Hermes gateway publishes every non-blank one, consumers throttle) -> `detached` (0..1 per attempt: the turn outlived its interactive lane's wall clock and gave its slot back; it runs on, and its terminal fact carries `detached: true`) -> `completed` or `failed`. |
 | `session`          | `cli`                    | One CLI session (e.g. `claude` or `copilot` process tree). Also used under `agent` for the agent-session lifecycle: `agent.session.started`, `agent.session.ended`, and `agent.session.annotated` (the enricher's roll-up of a finished session: `data.session_id`, `cwd`, `summary`, `event_count`, `tool_call_count`, `summary_source`, `target_event_id`; `causationid` = the `session.ended` event id, `correlationid` = the session's; it replaces the retired bare `report.session.completed` topic). |
-| `process`          | `cli`, `system`          | `cli`: an OS process spawned within a CLI session. `system`: a host-observed process or container that exited (`system.process.exited`). |
+| `process`          | `cli`, `system`          | `cli`: an OS process spawned within a CLI session. `system`: a host-observed process or container that exited (`system.process.exited`). This is the official type for a container exit (§11.7). |
 | `stdout`           | `cli`                    | A stdout chunk emitted by a CLI process.                    |
 | `stderr`           | `cli`                    | A stderr chunk emitted by a CLI process.                    |
 | `request`          | `llm`                    | A request sent to an LLM provider.                          |
@@ -1453,6 +1453,27 @@ counted. Unknown attribution is explicit null; neither NRestarts nor archive
 rows establish represented counts. The linked contract specifies disjoint
 initial/summary membership, kernel victim versus oomd action units, durable
 cursor/dedup/replay obligations, incident evidence and bounded privacy rules.
+
+### 11.7 Container exits: `system.process.exited`
+
+A container that stopped is published as `bloodbank.system.process.exited`
+(subject `bloodbank.evt.system.process.exited`), whoever saw it. There is no
+`service.container.exited`: `service` is not a domain, and a container is one
+kind of process, named by `data.resource_kind: "container"` and
+`data.runtime: "docker"`. Decided in BB-28.
+
+- Producers: `docker-health-monitor` (`ops/publish/container_exit.py`) and
+  `traefik-deathwatch`. Another monitor uses the same type with its own
+  `producer`.
+- `data.incident_summary` is the sentence an operator reads.
+  `data.compose_file` is set when the container belongs to a Compose project
+  and is null otherwise.
+- `data.expected_exit: true` marks a container that nothing was going to
+  restart (a one-shot job, a test container). An alert must check it: most exits
+  are expected.
+- It is not `system.service.failed`, `.restarted` or `.oom_killed` (§11.6).
+  Those count what systemd or the kernel reported over a time window; this is
+  one exit of one process.
 
 ---
 
