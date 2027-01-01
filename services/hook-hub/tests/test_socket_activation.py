@@ -138,7 +138,8 @@ def test_restart_drains_publication_then_serves_backlog_once_with_same_socket(tm
 
         thread = threading.Thread(target=broker, daemon=True)
         thread.start()
-        env = {"HOOK_HUB_PUBLISH": "true", "HOOK_HUB_ASYNC_SLOTS": "1",
+        # The broker takes one connection. The hub's own observation report would race the publisher for it.
+        env = {"HOOK_HUB_PUBLISH": "true", "HOOK_HUB_ASYNC_SLOTS": "1", "HOOK_HUB_OBSERVATIONS_PUBLISH": "false",
                "BLOODBANK_ENABLED": "true", "BLOODBANK_ASM": "false",
                "BLOODBANK_NATS_HOST": "127.0.0.1", "BLOODBANK_NATS_PORT": str(broker_socket.getsockname()[1]),
                "HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state")}

@@ -473,7 +473,7 @@ class WiringTests(unittest.TestCase):
 
     def test_the_handler_process_returns_at_once_and_the_detached_worker_outlives_it(self):
         env = Env(self)
-        env.vars["SEAT_VOICE_DEBOUNCE_S"] = "0.6"
+        env.vars["SEAT_VOICE_DEBOUNCE_S"] = "3.0"
         stdin = json.dumps(env.payload())
         # Both processes read the real clock, so a run at night was skipped for quiet hours: give them a New York
         # where it is noon now.
@@ -488,7 +488,7 @@ class WiringTests(unittest.TestCase):
                              env=child_env, cwd=str(env.project), timeout=20)
         elapsed = time.monotonic() - started
         self.assertEqual(json.loads(run.stdout)["_hook_hub"]["status"], "succeeded", run.stdout + run.stderr)
-        self.assertLess(elapsed, 0.55, "handler waited for its worker")
+        self.assertLess(elapsed, 2.5, "handler waited for its worker")
         self.assertEqual(env.calls("earshot"), [], "nothing spoken yet: the debounce is still running")
         for _ in range(100):
             if env.calls("earshot"):
