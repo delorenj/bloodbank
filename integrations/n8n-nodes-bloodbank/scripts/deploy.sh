@@ -82,6 +82,20 @@ INSTALLED_HASH="$(package_hash "$DEST_DIR")"
 echo "[deploy] built     ${BUILT_HASH}"
 echo "[deploy] installed ${INSTALLED_HASH}"
 
+# n8n is not the only reader of this package. Krebs loads dist/ straight from
+# the shared checkout (krebs/tick/deps.mjs), so a deploy from a worktree updates
+# n8n and leaves Krebs on the older build: that is how the two came to send
+# different delegation prompts (BB-69). Report it; the checkout is not ours to
+# rebuild from here.
+KREBS_DIR="${KREBS_BLOODBANK_N8N_DIR:-$HOME/code/33GOD/bloodbank/integrations/n8n-nodes-bloodbank}"
+if [[ -d "$KREBS_DIR" && "$(readlink -f "$KREBS_DIR")" != "$(readlink -f "$PKG_DIR")" ]]; then
+  KREBS_HASH="$(package_hash "$KREBS_DIR")"
+  echo "[deploy] krebs     ${KREBS_HASH}"
+  if [[ "$KREBS_HASH" != "$BUILT_HASH" ]]; then
+    echo "[deploy] NOTE: Krebs loads an older or different build; once this code is in $KREBS_DIR, run 'npm run build' there" >&2
+  fi
+fi
+
 if [[ "$CHECK_ONLY" == 1 ]]; then
   if [[ "$BUILT_HASH" == "$INSTALLED_HASH" ]]; then
     echo "[deploy] installed copy matches the build"

@@ -789,6 +789,21 @@ The deploy identifies a build by a content hash of `dist/` plus
 against it. It copies with `rsync --checksum`: `npm pack` stamps every file with
 the same fixed mtime, so a size-and-mtime comparison skips same-length edits.
 
+Two programs run this package, each from its own copy, and both must hold the
+same build:
+
+| Reader | Copy | How it changes |
+| --- | --- | --- |
+| n8n (Plane ingress, Ticket Triage, workflow nodes) | `~/.n8n/nodes/node_modules/n8n-nodes-bloodbank` | `npm run deploy`; takes effect when n8n relaunches |
+| Krebs (`krebs tick`: routing and the delegation prompt) | `dist/` in the shared checkout, `~/code/33GOD/bloodbank/integrations/n8n-nodes-bloodbank` | `npm run build` there; takes effect on the next tick |
+
+`dist/` is not in Git, so updating the checkout alone changes neither. Run
+`npm run deploy -- --check` from a worktree of `origin/main` to compare both
+copies with main without changing either (from the shared checkout, the check's
+own build replaces the Krebs copy). To adopt a build, update the shared checkout
+and run `npm run deploy` there: it builds the Krebs copy first and then installs
+the n8n one. To roll back, revert the commit on main and do the same.
+
 The restart is a relaunch, never `pm2 restart`: `pm2 delete n8n`, then `pm2
 start ~/.n8n/ecosystem.config.js` from an empty environment, then `pm2 save`
 twice. `pm2 restart` / `reload --update-env` merge the calling shell's whole
