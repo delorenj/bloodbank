@@ -228,6 +228,16 @@ event's id, giving downstream consumers a linkable chain.
 Provider/CLI/model identity goes into `actor.cli`, `actor.provider`,
 `actor.model` — and is **banned from `type`** (§9).
 
+### Secrets never reach the bus (`core/secret_scrub.py`)
+
+Every string in `data`, at any depth and for every CLI, is checked once in `core/publisher.py` before the
+envelope is built, so a retry, a replay and the saved envelope all carry the cleaned copy. Replaced by
+`[redacted:<kind>]`: `sk-` API keys, GitHub and Slack tokens, AWS access key ids, bearer tokens, JWTs, private
+key blocks, `X-API-Key` headers, `PGPASSWORD` values and the password in `scheme://user:password@host`. Only the
+secret goes, and a value that names one (`op://…`, `$VARIABLE`, `{placeholder}`) stays. Such an event says so in
+`data.secrets_redacted`, a sorted list of the kinds. Events already stored are not rewritten. A new kind is one
+row in `_RULES` with its case in `tests/test_secret_scrub.py`; keep its pattern linear, this runs in every hook.
+
 ### Exact Deckard attention fan-out
 
 Registry bindings with `"publish": false, "alert": "attention"` bypass the
@@ -278,6 +288,9 @@ entrypoints still fail open.
 | `PostToolUse`     | `tool-action`      | `bloodbank.agent.tool.completed`     | `bloodbank.evt.agent.tool.completed`        |
 | `SubagentStop`    | `subagent-stopped` | `bloodbank.agent.invocation.completed`   | `bloodbank.evt.agent.invocation.completed`      |
 | `Stop`            | `session-end`      | `bloodbank.agent.session.ended`            | `bloodbank.evt.agent.session.ended`               |
+
+Claude Code also fires `SubagentStop`, with an empty `agent_type`, for side agents of its own that never had a
+`SubagentStart`. Those are not published (`skip_reason`, receipt reason `internal_side_agent`, BB-133).
 
 Session state lives at `~/.claude/bloodbank-session.json` (single global
 session, cwd-independent). On `session-end` it's archived to

@@ -64,6 +64,14 @@ class ClaudeAdapter(ClientAdapter):
     def agent_dir(self) -> Path:
         return Path(__file__).resolve().parent.parent / "claude"
 
+    def skip_reason(self, ce_type: str, payload: Any) -> str | None:
+        # Claude Code runs side agents of its own and fires SubagentStop for them, never SubagentStart (BB-133).
+        # They have an empty agent_type and no transcript file; every agent somebody asked for names its type.
+        if (ce_type == "bloodbank.agent.invocation.completed" and isinstance(payload, dict)
+                and payload.get("agent_type") == ""):
+            return "internal_side_agent"
+        return None
+
     def shape_data(
         self,
         session: SessionState,

@@ -34,6 +34,7 @@ from core.event_map import (HOOK_OF_TYPE, resolve_alert_kind_map, resolve_alert_
                             resolve_map)
 from core.nats_publish import publish as nats_publish, publish_stored, SentUnacked
 from core.opt_out import redact
+from core.secret_scrub import scrub
 from core.session import SessionState
 
 from clients.base import MAX_DIAGNOSTIC_BYTES, ClientAdapter, bounded_scalar
@@ -176,7 +177,7 @@ def build_attention_envelope(
         "time": observed_time(),
         "datacontenttype": "application/json",
         "actor": _bounded_actor(adapter.get_actor(payload)),
-        "data": adapter.shape_attention_alert(hook_name, payload),
+        "data": scrub(adapter.shape_attention_alert(hook_name, payload)),
     }
     return envelope
 
@@ -282,6 +283,10 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
         return 1 if os.environ.get("BLOODBANK_HOOK_STRICT") == "1" else 0
 
     ce_type, bucket_prefix = mapping
+    skip = adapter.skip_reason(ce_type, payload)
+    if skip:
+        _report(report, "skipped", skip)
+        return 0
     native_id = adapter.native_session_id(payload)
     session = SessionState(path=adapter.get_session_path(payload), native_id=native_id,
                            archive_dir=adapter.sessions_dir)
@@ -310,6 +315,8 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
         # Protected client work (`.no-operator-memory`): keep the lifecycle, drop the words.
         data = redact(data, session.working_directory,
                       payload.get("cwd") if isinstance(payload, dict) else None, os.getcwd())
+        # A secret in a prompt, a reply or a command never reaches the bus or the saved envelope.
+        data = scrub(data)
         # Stamp the originating pane so consumers can attribute per TAB, not
         # merely per working directory. Never overwrites what an adapter set.
         if isinstance(data, dict):

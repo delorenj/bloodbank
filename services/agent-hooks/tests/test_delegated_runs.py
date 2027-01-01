@@ -42,6 +42,15 @@ class DelegatedRuns(unittest.TestCase):
                 self.assertEqual(data["invocation_id"], SESSION)
                 self.assertNotIn("parent_invocation_id", data)
 
+    def test_claude_codes_own_side_agents_are_not_published(self):
+        """It fires SubagentStop for them and never SubagentStart, so the finish would have no start (BB-133)."""
+        payload = {"session_id": SESSION, "agent_id": CHILD, "agent_type": ""}
+        with self.assertRaises(AssertionError) as refused:
+            published("claude", "subagent-stopped", payload)
+        self.assertEqual(refused.exception.args[0], ("claude", "subagent-stopped", 0, 0))  # exit 0, nothing sent
+        for named in ({**payload, "agent_type": "Explore"}, {"session_id": SESSION, "agent_id": CHILD}):
+            self.assertEqual(published("claude", "subagent-stopped", named)["data"]["invocation_id"], CHILD)
+
 
 if __name__ == "__main__":
     unittest.main()

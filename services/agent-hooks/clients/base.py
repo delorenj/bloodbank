@@ -260,6 +260,10 @@ class ClientAdapter:
             return argv[1].strip()
         return None
 
+    def skip_reason(self, ce_type: str, payload: Any) -> str | None:
+        """Why this hook firing is no fact to publish, or None. Overridden where a CLI fires a hook for itself."""
+        return None
+
     def should_reset_session(self, ce_type: str, hook_name: str) -> bool:
         """Whether to force a fresh session id for this event."""
         return ce_type == "bloodbank.agent.session.started"
