@@ -40,6 +40,15 @@ A private real-socket test sends 100 short-budget duplicates while a handler is 
 - `PYTHONNOUSERSITE=1 MISE_DISABLE_TOOLS=python PATH="$TMPDIR/bb113-venv/bin:$PATH" PYTEST_ADDOPTS="--basetemp=$TMPDIR/b113-coalesce-final-hub" mise run hub:test`: exit 0, 48 passed, 2 subtests.
 - Schema gate was not repeated for this accounting-only change; the full gate passed on `8cc2b36` above. An initial new-test collection failed due to a missing local import path; fixed before these final runs.
 
+## Bounded distinct-invocation correction after 53926b7 review
+
+SPEC passed `53926b704d0340f2955af09cac15b89575636bd3`; QUALITY rejected its unbounded aggregate IDs and retry amplification. This correction caps aggregates at 512 distinct IDs; already-admitted IDs continue to coalesce. Overflow drops duplicate-accounting increments, never evicts retained facts, increments the status accountability metric `duplicate_accounting_dropped`, and emits rate-limited warnings. On the first journal failure the single flusher stops and defers retries for at least the existing reconciler interval; a bounded shutdown can make one final attempt. Counts remain best-effort, memory-only until committed: they are not a durable accounting guarantee.
+
+The real-socket regression sets the cap to two, injects persistent accounting failure over four distinct invocations, checks deadlines, one flusher, exact retained and dropped counts, bounded failed attempts, and successful recovery after the actual retry interval. Existing 100-duplicate, cancellation and shutdown tests remain in the hub gate.
+
+- `PYTHONNOUSERSITE=1 "$TMPDIR/bb113-venv/bin/python" -m pytest services/hook-hub/tests/test_duplicate_coalescing.py services/hook-hub/tests/test_referenced_workspace.py services/hook-hub/tests/test_observations.py services/agent-hooks/tests/test_attribution.py services/hook-hub/tests/test_receipts.py services/hook-hub/tests/test_publisher_receipts.py services/hook-hub/tests/test_bb39_matrix.py -q --basetemp="$TMPDIR/b113-cap-final-focused"`: exit 0, 130 passed.
+- `PYTHONNOUSERSITE=1 MISE_DISABLE_TOOLS=python PATH="$TMPDIR/bb113-venv/bin:$PATH" PYTEST_ADDOPTS="--basetemp=$TMPDIR/b113-cap-final-hub" mise run hub:test`: exit 0, 49 passed, 2 subtests.
+
 ## Next
 
 One narrow independent QUALITY review of the exact final commit; no main landing, installation, live-service change, history rewrite, board write or deployment in this worker turn.

@@ -126,3 +126,77 @@ def test_cancelled_claim_keeps_accounting_until_claim_finishes(tmp_path, monkeyp
             await asyncio.gather(*list(server.background), return_exceptions=True)
             server.attribution_pool.shutdown(wait=True); server.store.close()
     asyncio.run(run())
+
+
+def test_distinct_duplicate_backlog_cap_and_retry_cadence(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(h, 'RECEIPT_PATH', tmp_path / 'cap.db')
+    monkeypatch.setattr(h, 'PUBLISH_SPOOL', str(tmp_path / 'spool'))
+    monkeypatch.setattr(h, 'DUPLICATE_AGGREGATE_LIMIT', 2)
+    monkeypatch.setattr(h, 'RECONCILE_INTERVAL', 1.5)
+    warnings = []
+    monkeypatch.setattr(h, 'warn', warnings.append)
+
+    async def run():
+        server = h.Server()
+        server.cfg.handlers = [h.Handler({'id': 'slow', 'mode': 'sync', 'on': ['prompt_submit'],
+            'command': ['/bin/sh', '-c', 'sleep .4; printf SAFE'], 'timeout_ms': 3000})]
+        server.cfg.bindings = {('claude', 'UserPromptSubmit'): {'role': 'prompt_submit'}}
+        server.cfg.maybe_reload = lambda: None
+        server._resolve_attribution = lambda req: ('hook-hub', 'service', None)
+        original = server.journal
+        fail = True
+        writes = []
+        async def journal(method, *args, **kwargs):
+            if method == 'record_duplicate':
+                writes.append(args)
+                if fail:
+                    raise sqlite3.OperationalError('accounting unavailable')
+            return await original(method, *args, **kwargs)
+        server.journal = journal
+        listener = await asyncio.start_unix_server(server.handle, path='cap.sock')
+        async def invoke(i, budget):
+            reader, writer = await asyncio.open_unix_connection('cap.sock')
+            writer.write(json.dumps({'v': 1, 'cli': 'claude', 'native': 'UserPromptSubmit',
+                'budget_s': budget, 'env': {}, 'payload': {'session_id': str(i), 'event_id': str(i)}}).encode() + b'\n')
+            await writer.drain()
+            reply = json.loads(await asyncio.wait_for(reader.readline(), 4))
+            writer.close(); await writer.wait_closed()
+            return reply
+        try:
+            for wave in range(2):
+                ids = range(wave * 2, wave * 2 + 2)
+                owners = [asyncio.create_task(invoke(i, 2)) for i in ids]
+                for _ in range(200):
+                    if len(server.pending) >= 2:
+                        break
+                    await asyncio.sleep(.005)
+                assert len(server.pending) == 2
+                start = time.monotonic()
+                dupes = await asyncio.gather(*(invoke(i, .1) for i in ids))
+                assert time.monotonic() - start < .7
+                assert all(r['deduplicated'] and r['stdout'] == '' for r in dupes)
+                assert all(r['stdout'] == 'SAFE' for r in await asyncio.gather(*owners))
+                await asyncio.sleep(.05)
+                assert len(server.duplicate_counts) == 2
+                assert sum(getattr(t.get_coro(), '__name__', '') == 'flush_duplicate_counts'
+                           for t in server.background) <= 1
+            assert len(writes) == 1
+            assert server.accountability['duplicate_accounting_dropped'] == 2
+            assert any('capacity exceeded' in message for message in warnings)
+            assert not server.pending
+            fail = False
+            await asyncio.sleep(max(0, server.duplicate_retry_after - time.monotonic()) + .01)
+            await server.reconcile_receipts()
+            worker = server.duplicate_flusher
+            assert worker is not None
+            await asyncio.wait_for(worker, 2)
+            assert not server.duplicate_counts and not server.duplicate_done
+            with sqlite3.connect(tmp_path / 'cap.db') as db:
+                assert db.execute('SELECT sum(deduplicated) FROM invocations').fetchone()[0] == 2
+                assert db.execute('SELECT count(*) FROM executions').fetchone()[0] == 4
+        finally:
+            listener.close(); await listener.wait_closed()
+            await asyncio.gather(*list(server.background), return_exceptions=True)
+            server.attribution_pool.shutdown(wait=True); server.store.close()
+    asyncio.run(run())

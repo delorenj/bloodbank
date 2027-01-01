@@ -74,6 +74,8 @@ PUBLISH_SLOTS = max(1, int(os.environ.get("HOOK_HUB_PUBLISH_SLOTS", "2")))
 # Admission includes running resolution and journal retries: no unbounded queue of
 # native payloads or work submitted to the executor under registry contention.
 ATTRIBUTION_SLOTS = 4
+# Duplicate accounting is best-effort, payload-free and bounded across IDs.
+DUPLICATE_AGGREGATE_LIMIT = 512
 SHUTDOWN_GRACE = min(2.0, max(0.0, float(os.environ.get("HOOK_HUB_SHUTDOWN_GRACE", "2.0"))))
 SYNC_BUDGET = float(os.environ.get("HOOK_HUB_SYNC_BUDGET", "2.5"))
 MAX_SYNC_BUDGET = float(os.environ.get("HOOK_HUB_MAX_SYNC_BUDGET", "14.0"))
@@ -733,6 +735,7 @@ class Server:
         self.duplicate_counts: dict[str, int] = {}
         self.duplicate_done: dict[str, asyncio.Future] = {}
         self.duplicate_flusher: asyncio.Task | None = None
+        self.duplicate_retry_after = 0.0
         self.replies: OrderedDict[str, dict] = OrderedDict()
         self.unjournaled_replies: set[str] = set()
         self.session_locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -768,7 +771,8 @@ class Server:
         self.inflight: dict[tuple[str, str], tuple[str, HandlerResult, int] | None] = {}
         self.unrecorded_selections: dict[str, tuple[list[tuple[str, str, str | None]], int]] = {}
         self.accountability = {"journal_failures": 0, "unjournaled_invocations": 0,
-                               "outcomes_rewritten": 0, "outcomes_abandoned": 0, "orphaned": 0}
+                               "outcomes_rewritten": 0, "outcomes_abandoned": 0, "orphaned": 0,
+                               "duplicate_accounting_dropped": 0}
 
     async def journal(self, method: str, *args, _native: bool = False, **kwargs):
         try:
@@ -940,7 +944,7 @@ class Server:
                                return_when=asyncio.FIRST_COMPLETED)
         # A duplicate flusher may have failed while the journal was busy.
         # Give its coalesced counts one final bounded-drain attempt.
-        self.start_duplicate_flusher()
+        self.start_duplicate_flusher(force=True)
         remaining = {task for task in self.connections | self.background if not task.done()}
         if self.duplicate_flusher in remaining and time.monotonic() < deadline:
             await asyncio.wait({self.duplicate_flusher}, timeout=max(0.0, deadline - time.monotonic()))
@@ -1203,19 +1207,18 @@ class Server:
                 continue
             return
 
-    def start_duplicate_flusher(self) -> None:
-        if (any(iid not in self.pending and iid not in self.attribution_admissions
+    def start_duplicate_flusher(self, *, force: bool = False) -> None:
+        if ((force or time.monotonic() >= self.duplicate_retry_after)
+                and any(iid not in self.pending and iid not in self.attribution_admissions
                 for iid in self.duplicate_counts)
                 and (self.duplicate_flusher is None or self.duplicate_flusher.done())):
             self.duplicate_flusher = self.task(self.flush_duplicate_counts())
 
     async def flush_duplicate_counts(self) -> None:
         """One worker batches counts per admission; never retain native payloads."""
-        failed: set[str] = set()
         while True:
             ready = next((iid for iid in self.duplicate_counts
-                          if iid not in self.pending and iid not in self.attribution_admissions
-                          and iid not in failed), None)
+                          if iid not in self.pending and iid not in self.attribution_admissions), None)
             if ready is None:
                 return
             iid = ready
@@ -1223,9 +1226,9 @@ class Server:
             try:
                 await self.journal("record_duplicate", iid, count, _native=True)
             except Exception as exc:
+                self.duplicate_retry_after = time.monotonic() + RECONCILE_INTERVAL
                 warn(f"duplicate accounting deferred: invocation={iid} error={error_name(exc)}")
-                failed.add(iid)
-                continue
+                return
             remaining = self.duplicate_counts[iid] - count
             if remaining:
                 self.duplicate_counts[iid] = remaining
@@ -1246,15 +1249,21 @@ class Server:
             budget = min(MAX_SYNC_BUDGET, max(float(requested), 0.1)) if isinstance(requested, (int, float)) else SYNC_BUDGET
             deadline = time.monotonic() + budget
 
-            if iid not in self.duplicate_counts:
-                self.duplicate_counts[iid] = 0
-                self.duplicate_done[iid] = asyncio.get_running_loop().create_future()
-            self.duplicate_counts[iid] += 1
-            accounting = self.duplicate_done[iid]
+            accounting = None
+            if iid in self.duplicate_counts or len(self.duplicate_counts) < DUPLICATE_AGGREGATE_LIMIT:
+                if iid not in self.duplicate_counts:
+                    self.duplicate_counts[iid] = 0
+                    self.duplicate_done[iid] = asyncio.get_running_loop().create_future()
+                self.duplicate_counts[iid] += 1
+                accounting = self.duplicate_done[iid]
+            else:
+                dropped = self.accountability["duplicate_accounting_dropped"] = self.accountability["duplicate_accounting_dropped"] + 1
+                if dropped & (dropped - 1) == 0:
+                    warn(f"duplicate accounting capacity exceeded: dropped={dropped}")
             try:
                 reply = await asyncio.wait_for(asyncio.shield(future), budget)
                 remaining = deadline - time.monotonic()
-                if remaining > 0:
+                if remaining > 0 and accounting is not None:
                     try:
                         await asyncio.wait_for(asyncio.shield(accounting), remaining)
                     except asyncio.TimeoutError:
