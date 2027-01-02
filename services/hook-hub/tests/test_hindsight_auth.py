@@ -89,13 +89,13 @@ class WriterTests(unittest.TestCase):
 
     def test_writer_keeps_every_other_key_comment_and_table(self):
         self.config.write_text('# note\napi_url = "old"\napi_key_ref = "op://keep/me/x"\nother = 1\n[t]\napi_url = "nested"\n')
-        auth.write_config({"api_url": "https://hs-api.delo.sh"}, self.config)
+        auth.write_config({"api_url": "https://api-hs.delo.sh"}, self.config)
         text = self.config.read_text()
         self.assertIn('api_key_ref = "op://keep/me/x"', text)
         self.assertIn("# note", text)
         self.assertIn("other = 1", text)
         self.assertIn('[t]\napi_url = "nested"', text, "a table's keys are not top-level keys")
-        self.assertIn('api_url = "https://hs-api.delo.sh"', text)
+        self.assertIn('api_url = "https://api-hs.delo.sh"', text)
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
 
     def test_new_keys_land_before_the_first_table_and_none_removes(self):

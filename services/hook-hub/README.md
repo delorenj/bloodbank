@@ -351,7 +351,7 @@ write another config parser.
 
 | | first hit wins |
 | --- | --- |
-| URL | `HINDSIGHT_API_URL`, then `api_url` in `~/.hindsight/config`, then `https://hs-api.delo.sh` |
+| URL | `HINDSIGHT_API_URL`, then `api_url` in `~/.hindsight/config`, then `https://api-hs.delo.sh` |
 | key | `HINDSIGHT_API_KEY`, then `api_key` in the config (literal = flagged plaintext; `op://` = read from the vault), then `HINDSIGHT_API_KEY_REF`, then `api_key_ref` in the config, then `op://DeLoSecrets/vgfndnrcupczmjs55nnyjmq2km/credential` (the "Hindsight" item) |
 
 - **The config holds an `op://` reference or no key, never a literal.** The
@@ -364,7 +364,7 @@ write another config parser.
   `hindsight-auth configure --api-url URL --api-key-ref op://...` (it refuses a
   literal key; `--drop-plaintext` removes one only after checking the vault holds
   the same value).
-- **`hs-api.delo.sh` is the route.** `api.hs.delo.sh` is the nested legacy name; it
+- **`api-hs.delo.sh` is the route.** `api.hs.delo.sh` is the nested legacy name; it
   answers on the LAN only (Cloudflare Universal SSL covers one subdomain level, so
   it fails TLS on the public edge). `hindsight-auth check` warns on it.
 - `op` is called as `~/.local/bin/op` (the op-router wrapper). Under a bare PATH

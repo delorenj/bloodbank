@@ -13,9 +13,10 @@ Resolution, first hit wins (URL and key resolve independently):
 
   URL  1. $HINDSIGHT_API_URL
        2. `api_url` in ~/.hindsight/config ($HINDSIGHT_CONFIG overrides the path)
-       3. https://hs-api.delo.sh, the canonical route. The nested legacy name
+       3. https://api-hs.delo.sh, the canonical route. The nested legacy name
           api.hs.delo.sh only answers on the LAN: Cloudflare's Universal SSL
           covers one subdomain level, so it fails TLS on the public edge.
+          hs-api.delo.sh is an older alias of the same route.
   KEY  1. $HINDSIGHT_API_KEY
        2. `api_key` in the config (an op:// value there is read from the vault;
           a literal still works, and `check` flags it as plaintext)
@@ -56,10 +57,10 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_URL = "https://hs-api.delo.sh"
+DEFAULT_URL = "https://api-hs.delo.sh"
 # DeLoSecrets item "Hindsight" (by UUID: the vault has duplicate titles).
 DEFAULT_KEY_REF = "op://DeLoSecrets/vgfndnrcupczmjs55nnyjmq2km/credential"
-LEGACY_HOSTS = {"api.hs.delo.sh": "hs-api.delo.sh"}
+LEGACY_HOSTS = {"api.hs.delo.sh": "api-hs.delo.sh", "hs-api.delo.sh": "api-hs.delo.sh"}
 
 _VAULT: dict[str, tuple[str, str]] = {}  # ref -> (value, error); one op read per process
 
@@ -235,7 +236,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         warnings.append("plaintext api_key in the config: run `hindsight-auth configure --drop-plaintext`")
     host = re.sub(r"^https?://([^/:]+).*$", r"\1", found.url)
     if host in LEGACY_HOSTS:
-        warnings.append(f"{host} is the LAN-only legacy name; use {LEGACY_HOSTS[host]}")
+        warnings.append(f"{host} is a retired name; use {LEGACY_HOSTS[host]}")
     report = {"ok": status == 200, "status": status, "detail": detail, "url": found.url,
               "url_source": found.url_source, "key_source": found.key_source,
               "key_present": bool(found.key), "config": str(config_path()),

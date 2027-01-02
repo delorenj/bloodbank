@@ -179,7 +179,7 @@ behaves exactly as if no hook were installed.
 
 | # | concern | native event(s) | mode |
 |---|---|---|---|
-| 1 | `hindsight-recall` | UserPromptSubmit | **SYNC** — stdout injected into the prompt; calls `api.hs.delo.sh` |
+| 1 | `hindsight-recall` | UserPromptSubmit | **SYNC** — stdout injected into the prompt; calls `api-hs.delo.sh` |
 | 2 | `hindsight-retain` | PostToolUse `Write\|Edit\|MultiEdit` | async |
 | 3 | `hindsight-session-end` | SessionEnd | async (already `setsid nohup`) |
 | 4 | `claude-notify` | Notification, PermissionRequest | async (host audio) |
