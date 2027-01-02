@@ -10,8 +10,9 @@ Two handlers:
                         `subagent_start` it reports who started the child instead.
     ticket-intake-line  sync. Hands the agent the one line Krebs answered with, once.
 
-A request is written to a queue before it is sent, so a hub restart, a dead Krebs or a killed handler loses nothing:
-the next intake of any session picks up what is left. The operation is the turn. Krebs commits a turn once and gives
+A request is written to a queue before it is sent, so a dead Krebs or a killed handler loses nothing: the next intake of
+any session picks up what is left. What a stopping hub cancels before this handler began is not in the queue; that turn
+stays unattributed unless its client calls the hook again, as Hermes does. The operation is the turn. Krebs commits a turn once and gives
 the first answer again, which is why an uncertain send is looked up first and can then be repeated unchanged.
 
 State, all 0600 under ~/.local/state/33god/hook-hub/ticket-intake/. A session belongs to one of 256 shards, and one
@@ -19,13 +20,13 @@ process at a time works through a shard:
 
     pending/<shard>/     requests without an answer yet, oldest first; dropped after PENDING_H hours
     locks/<shard>        never removed: two processes must not lock two files for one shard
-    attempts/<day>/      intake_execution.py's records, by the day the turn was submitted, KEEP_DAYS days. A request is
-                         dropped long before its day goes, so no operation outlives its record
+    attempts/<day>/      intake_execution.py's records with Krebs's answers, by the day the turn was submitted, KEEP_DAYS
+                         days. A request is dropped long before its day goes, so no operation outlives its record
     sessions/            the last answer per session, without words
     lines/               a line nobody has seen yet; showing it removes it
 
-The queue holds prompts (secrets taken out, nothing at all under `.no-operator-memory`). Neither they nor a ticket's
-title go into a receipt, a log or an error.
+The queue holds prompts (secrets taken out, nothing at all under `.no-operator-memory`), the answers hold ticket titles.
+Neither goes into the hub's receipts, a log or an error.
 """
 from __future__ import annotations
 
@@ -71,15 +72,21 @@ LINE_WAIT_S = 1.5
 RETRY_S = 20.0        # a Hermes turn calls its hook once per model call; Plane must not be asked that often
 STRAY_S = 30.0        # a request this old is nobody's current work
 STRAYS = 5
-PENDING_H = 24
-KEEP_DAYS = 3
+PENDING_H = 72        # a weekend without Plane
+KEEP_DAYS = 5
 SESSION_DAYS = 14
 
 # What a program started from an agent's shell inherits from it.
 LAUNCHER_IDS = {"CLAUDE_CODE_SESSION_ID": "claude", "HERMES_SESSION_ID": "hermes", "CODEX_THREAD_ID": "codex"}
 # One process that serves many sessions: what it was started from says nothing about any of them.
-SERVERS = {"hermes": {"gateway", "dashboard", "serve"}, "codex": {"app-server", "mcp-server"},
+SERVERS = {"claude": {"daemon"}, "hermes": {"gateway", "dashboard", "serve"}, "codex": {"app-server", "mcp-server"},
            "opencode": {"serve", "web"}}
+# These outlive the shell they were started from and give everything below them that shell's environment.
+TERMINAL_SERVERS = {"zellij", "tmux", "tmux: server", "screen"}
+
+
+def stale_environment(process: Process) -> bool:
+    return process.comm.lower() in TERMINAL_SERVERS or (process.comm == "claude" and "daemon" in process.arguments())
 
 Krebs = Callable[[str, dict, float], dict]
 
@@ -219,14 +226,17 @@ def launched_by(harness: str, native_id: str, pid: str, start: str, proc: Path =
     environment = agent.environment()
     found = {cli: environment[name] for name, cli in LAUNCHER_IDS.items()
              if environment.get(name) and (cli, environment[name]) != (harness, native_id)}
-    nearest = next(iter(found)) if len(found) == 1 else None
-    above = agent.parent
+    nearest, above = None, agent.parent
     for _ in range(32):  # nested agents pass their ids on: the closest one started this process
-        if nearest or len(found) < 2 or above <= 1:
+        ancestor = Process(above, proc) if above > 1 else None
+        if ancestor and stale_environment(ancestor):
+            return None, None
+        nearest = ancestor and next((cli for cli in found if _matches(ancestor.comm, cli)), None)
+        if nearest or not ancestor:
             break
-        ancestor = Process(above, proc)
-        nearest = next((cli for cli in found if _matches(ancestor.comm, cli)), None)
         above = ancestor.parent
+    if len(found) == 1:  # detached from its shell, so not below the agent any more
+        nearest = next(iter(found))
     parent = nearest and {"harness": nearest, "native_session_id": found[nearest], "source": "process_environment"}
     return parent or None, environment.get("KREBS_COMMAND_ID") or None
 
@@ -272,12 +282,12 @@ class Queue:
 
     def add(self, key: str, verb: str, operation: str, at: str, request: dict) -> None:
         """Once per operation: a repeated hook for the same turn keeps the request that is already there."""
-        path = self.path(key, operation, at)
+        path = self.path(key, operation, at, request.get("turn_seq", 0))
         if not path.exists():
             write_json(path, {"session": key, "verb": verb, "operation": operation, "at": at, "request": request})
 
-    def path(self, key: str, operation: str, at: str) -> Path:
-        return self.root / "pending" / key[:2] / f"{epoch_ms(at):015d}-{operation}.json"
+    def path(self, key: str, operation: str, at: str, turn: int = 0) -> Path:
+        return self.root / "pending" / key[:2] / f"{epoch_ms(at):015d}-{turn:06d}-{operation}.json"
 
     @contextmanager
     def _only(self, shard: str) -> Iterator[bool]:
@@ -393,9 +403,10 @@ class Queue:
                        {"operation": record["operation"], "at": record["at"], "answered": False, "bound": False})
 
     def strays(self, own: str) -> None:
-        """Requests whose session may never prompt again: most dispatched sessions have one turn."""
+        """Requests whose session may never prompt again: most dispatched sessions have one turn. Each session starts
+        at its own shard, so one request that cannot be decided does not stand before all the others."""
         done = 0
-        for directory in sorted((self.root / "pending").glob("[0-9a-f][0-9a-f]")):
+        for directory in sorted((self.root / "pending").glob("[0-9a-f][0-9a-f]"), key=lambda d: (d.name < own, d.name)):
             if done >= STRAYS or self.deadline - time.monotonic() < 10:
                 return
             first = next(iter(self.waiting(directory.name)), None)
@@ -461,7 +472,7 @@ def intake(payload: dict, cli: str, queue: Queue | None = None, board: Callable[
     last = read_json(queue.session(key))
     if last.get("answered") and last.get("operation") == turn["event_id"]:
         return outcome("skipped", "turn_already_answered")
-    if not queue.path(key, turn["event_id"], turn["submitted_at"]).exists():
+    if not queue.path(key, turn["event_id"], turn["submitted_at"], turn["turn_seq"]).exists():
         request = intake_request(adapter, payload, state, turn, incarnation, native_id, bool(last.get("bound")),
                                  board, proc)
         queue.add(key, INTAKE, turn["event_id"], turn["submitted_at"], request)

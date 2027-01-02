@@ -287,6 +287,31 @@ def test_nested_ids_without_a_living_ancestor_are_ambiguous(machine):
     assert ti.launched_by("codex", "s", *PROCESS, machine.proc)[0] is None
 
 
+def test_a_detached_agent_with_one_id_still_names_its_parent(machine):
+    machine.process(41, "codex", HERMES_SESSION_ID="h1", KREBS_COMMAND_ID="cmd")
+    assert ti.launched_by("codex", "s", *PROCESS, machine.proc) == (
+        {"harness": "hermes", "native_session_id": "h1", "source": "process_environment"}, "cmd")
+
+
+@pytest.mark.parametrize("comm, args", [("zellij", ("--server", "/run/x")), ("tmux: server", ()),
+                                        ("claude", ("daemon", "run"))])
+def test_what_a_long_lived_server_was_started_from_is_nobodys_parent(machine, comm, args):
+    """Every pane inherits the environment of whoever started the terminal server, perhaps weeks ago."""
+    old = {"CLAUDE_CODE_SESSION_ID": "old", "KREBS_COMMAND_ID": "old"}
+    machine.process(41, "codex", parent=40, **old)
+    machine.process(40, "zsh", parent=39, **old)
+    machine.process(39, comm, args=args, parent=38)
+    machine.process(38, "claude")
+    assert ti.launched_by("codex", "s", *PROCESS, machine.proc) == (None, None)
+
+
+def test_an_agent_in_a_pane_is_the_parent_of_what_it_starts(machine):
+    machine.process(41, "codex", parent=40, CLAUDE_CODE_SESSION_ID="c1")
+    machine.process(40, "claude", parent=39)
+    machine.process(39, "zellij")
+    assert ti.launched_by("codex", "s", *PROCESS, machine.proc)[0]["native_session_id"] == "c1"
+
+
 def test_a_dispatched_hermes_turn_names_its_sender(machine):
     machine.prompt("PORTAL-1 is yours", cli="hermes", native_turn="t1", platform="bloodbank", sender_id="krebs.tick")
     assert machine.krebs.sent()[0]["dispatch"] == {"platform": "bloodbank", "sender_id": "krebs.tick",
@@ -410,7 +435,28 @@ def test_a_session_that_never_prompts_again_is_picked_up_by_another(machine):
     assert set(machine.krebs.kept) == {publish_event_id("gone:0"), publish_event_id("other:60")}
 
 
-def test_a_request_is_given_up_after_a_day_and_old_state_goes_with_it(machine):
+def test_two_turns_of_one_millisecond_go_out_in_turn_order(machine):
+    queue, key = machine.queue(), ti.key_of("hermes", "s")
+    for turn, operation in ((2, "a"), (1, "b")):
+        queue.add(key, ti.INTAKE, operation, at(0), {"event_id": operation, "turn_seq": turn})
+    queue.work(key[:2])
+    assert [r["turn_seq"] for r in machine.krebs.sent()] == [1, 2]
+
+
+def test_one_undecided_request_does_not_stand_before_all_other_shards(machine):
+    machine.krebs.down = True
+    shard = {sid: ti.key_of("claude", sid)[:2] for sid in (f"s{n}" for n in range(40))}
+    stuck, own, waiting = sorted(list(shard)[:3], key=shard.get)
+    assert len({shard[s] for s in (stuck, own, waiting)}) == 3
+    machine.prompt("x", sid=stuck, when=0)
+    machine.prompt("x", sid=waiting, when=1)
+    machine.krebs.down, machine.now = False, machine.now + 60
+    machine.krebs.undecided.add(publish_event_id(f"{stuck}:0"))
+    machine.prompt("x", sid=own, when=60)
+    assert [r["request"]["native_session_id"] for r in machine.pending()] == [stuck]
+
+
+def test_a_request_is_given_up_after_three_days_and_old_state_goes_with_it(machine):
     machine.krebs.down = True
     machine.prompt("x", when=0)
     day = machine.root / "attempts" / at(0)[:10]

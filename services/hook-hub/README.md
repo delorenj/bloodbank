@@ -587,7 +587,8 @@ only says what it saw, in `ticket_intake.py`:
 
 - **`ticket-intake`** (async, after the publisher) sends one `krebs authority session-intake` per counted turn: the
   agent process and turn number, who typed the prompt (`origin_kind`), the prompt, and, where they apply, the folder's
-  board from `pj info`, the session whose shell started this one (the agent process's own first environment), the
+  board from `pj info`, the session whose shell started this one (the agent process's own first environment, unless a
+  terminal server or the Claude daemon stands between them: their environment is that of whoever started them once), the
   Bloodbank sender of a Hermes turn, and Krebs's command id. On Hermes' `subagent_start` it sends `session-edge`.
 - **`ticket-intake-line`** (sync) gives the agent the one line Krebs answered with, once. A session's first prompt
   waits up to 1.5 s for it; no other prompt does.
@@ -599,7 +600,12 @@ once and the session goes on.
 A turn is one operation, however often Hermes repeats its hook. The request is queued under
 `$XDG_STATE_HOME/33god/hook-hub/ticket-intake/pending/` before it is sent and goes through `intake_execution.py`: after
 an uncertain send the next intake of any session asks Krebs for the first answer and otherwise sends the same request
-again, for up to a day. Nothing waits on this path: with Krebs, PJangler or the disk unavailable the turn goes ahead.
+again, for up to three days. Nothing waits on this path: with Krebs, PJangler or the disk unavailable the turn goes
+ahead. One gap: a hub that stops cancels handlers that have not begun, so a turn of that moment may never reach the
+queue and then stays unattributed, unless its client repeats the hook as Hermes does.
+
+The queue holds prompts with secrets taken out (none at all under `.no-operator-memory`); Krebs's answers, with ticket
+titles, stay beside it for five days. Both are readable by the owner only.
 
 Receipts carry only the outcome. `ticket_bound`, `ticket_carried`, `ticket_inherited`, `ticket_unchanged`, `ticket_ask`
 and `ticket_none` are Krebs's answers; `krebs_undecided` is queued for another try; `process_not_certified`,
