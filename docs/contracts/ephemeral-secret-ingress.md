@@ -5,8 +5,10 @@
 BB-86 the producer side in `bb-emit --secret-stdin` / `--secret-tty`. MOBI-82
 registered the first command on it, `bloodbank.project.device.pair`
 ([naming contract](../event-naming.md)), and the owner program that serves one;
-nothing is deployed. The requirements below are normative for a conforming
-implementation. The activation gates at the end must hold before this path is used.
+that one is deployed on big-chungus since 2027-01-01
+([the deployment](../../services/ephemeral-ingress/README.md#the-deployment)). The requirements
+below are normative for a conforming implementation. The activation gates at the end must hold
+before another consumer uses this path.
 
 ## Scope and decision
 

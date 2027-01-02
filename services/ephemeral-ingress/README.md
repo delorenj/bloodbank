@@ -7,8 +7,9 @@ only the handle in a durable command. The consumer redeems it in memory.
 
 The consumer is one owner program under a process supervisor, plus the application's own
 adapter, a program in any language; the producer is `bb-emit`. One command is registered,
-`bloodbank.project.device.pair`, whose adapter is mobile-deploy-hub's. **Nothing is
-deployed, and no real secret may be sent** until the deployment gates below hold.
+`bloodbank.project.device.pair`, whose adapter is mobile-deploy-hub's. **It has run on
+big-chungus since 2027-01-01** ([The deployment](#the-deployment)), proved with made-up
+secrets; no real phone has been paired through it yet (MOBI-82).
 
 | File | Owns |
 | --- | --- |
@@ -176,13 +177,21 @@ op run --env-file=$D/<consumer>.caller-<caller>.env.op -- bb-emit --secret-tty -
   --kind command --type bloodbank.<domain>.<entity>.<action> --data '{"scope": {...}}'
 ```
 
-## Before activation
+## Before another consumer goes live
 
 `service.py` checks what it can see from its own connection: encryption, the streams'
 subjects, the staleness entry, and that no two callers share a name, login, inbox or
 key. Per-caller broker permissions, account imports, key custody and a local-filesystem
 lock directory on the one designated host are deployment facts it cannot prove
 ([release gates](../../docs/contracts/ephemeral-secret-ingress.md#activation-decisions-and-release-gates)).
+Prove them live with made-up secrets first, as was done for the pairing service on 2027-01-01:
+
+- no login, a wrong one and an empty password are refused; a caller's login can neither
+  publish nor subscribe outside its own subjects;
+- a service nobody serves is refused before any command is published;
+- the secret is in no stream message, journal, log or Candystore row, and a command holds
+  only its `scope` and the one-time reference;
+- stopping the unit or the broker ends with one new owner that answers again.
 
 ## Tests
 
