@@ -108,12 +108,16 @@ class ProjectionTest(unittest.TestCase):
         self.emit('bloodbank.agent.tool.requested', tool='active')
         with Connection(self.redis.url) as c:
             key = f'{self.prefix}asm:a:{self.scope}'
+            c.command('HSET', key, 'last_ms', '1')
             raw = c.command('HGETALL', key)
             h = dict(zip(raw[::2], raw[1::2]))
             asm.fire(c, self.scope, 'discover', h, prefix=self.prefix)
             self.assertEqual(asm.read_projection(c, self.scope, prefix=self.prefix)['lanes']['main']['primary'],
                              ['session', 'working'])
-            asm.fire(c, self.scope, 'gone', h, prefix=self.prefix)
+            raw = c.command('HGETALL', key)
+            current = dict(zip(raw[::2], raw[1::2]))
+            self.assertNotEqual(current['last_ms'], h['last_ms'])
+            asm.fire(c, self.scope, 'gone', current, prefix=self.prefix)
             self.assertIsNone(asm.read_projection(c, self.scope, prefix=self.prefix))
 
     def test_absent_unresolved_and_config_validation(self):
