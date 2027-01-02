@@ -140,29 +140,56 @@ def sweep_once(conn: Connection, *, now_ms: float | None = None,
 
         if observable and (pid <= 0 or not _alive(pid, starttime)):
             edge = _fire(conn, scope, "gone", h, live_key, prefix=prefix)
-            gone += 1
             if edge:
+                gone += 1
                 transitions.append(edge)
             continue
 
+        if not observable and h.get("activity_ms"):
+            try:
+                activity = int(h["activity_ms"])
+                cfg = asm.validate_projection_config(json.loads(h.get("projection_config") or "null") or asm.DEFAULT_DERIVED)
+                threshold = cfg.get("inactivity_ms", 86400000)
+                if now - activity >= threshold:
+                    expired = asm.fire(conn, scope, "expire", h, live_key, prefix=prefix,
+                                       expected_activity=activity, expire_before=int(now - threshold))
+                    if expired:
+                        reaped += 1
+                    continue
+            except (TypeError, ValueError, KeyError):
+                continue
+
         if observable:
+            # Record the positive liveness observation separately from activity;
+            # an older sweeper snapshot must not reap this newly observed worker.
+            observed = _fire(conn, scope, "observe_alive", h, live_key, prefix=prefix)
+            if not observed:
+                continue
+            h["liveness_seq"] = str(observed["observed_alive"])
             # Proven alive: keep the row warm so a long-running agent does not
             # expire out of the table mid-task. Only a real state change goes
             # through the arbiter; this is just a TTL touch.
-            for key in (f"{prefix}asm:a:{scope}", f"{prefix}asm:t:{scope}",
-                        f"{prefix}asm:lane:{scope}"):
-                conn.command("EXPIRE", key, asm.TTL_SECONDS)
+            ttl = asm.TTL_SECONDS
+            try:
+                cfg = asm.validate_projection_config(json.loads(h.get("projection_config") or "null") or asm.DEFAULT_DERIVED)
+                ttl = max(ttl, ((cfg.get("inactivity_ms", 86400000) + 999) // 1000) * 2)
+            except (ValueError, TypeError):
+                pass
+            keys = [f"{prefix}asm:a:{scope}", f"{prefix}asm:lane:{scope}"]
+            if not h.get("projection_v1"):
+                keys.append(f"{prefix}asm:t:{scope}")
+            for key in keys:
+                conn.command("EXPIRE", key, ttl)
             conn.command("ZADD", live_key, "XX", "CH", str(int(now)), scope)
 
         if busy and state not in NEVER_STALE and (now - last_ms) > STALE_MS:
             edge = _fire(conn, scope, "stale", h, live_key, prefix=prefix)
-            stale += 1
             if edge:
+                stale += 1
                 transitions.append(edge)
 
-    # asm:live is the one shared key, so it gets trimmed here as well as in Lua.
-    conn.command("ZREMRANGEBYSCORE", live_key, "-inf",
-                 str(int(now - asm.TTL_SECONDS * 1000)))
+    # Scope pointers are removed only after their individual hashes are checked;
+    # a global age trim would discard longer configured inactivity windows.
     # Liveness. Absent => asmctl and Holocene must not believe any row, because
     # `stale` and `gone` are only true while something is asking.
     conn.command("SET", f"{prefix}asm:sweeper", f"{os.getpid()}:{boot_id()}", "EX", "60")

@@ -86,7 +86,9 @@ jobs:
           ASM_REDIS_URL: redis://127.0.0.1:6379
           TOOLING_REDIS_URL: redis://127.0.0.1:6379
           REDIS_URL: redis://127.0.0.1:6379
-        run: python -m unittest discover -s services/agent-hooks/tests -p 'test_asm.py' -v
+        run: |
+          python -m unittest discover -s services/agent-hooks/tests -p 'test_asm.py' -v
+          python -m unittest discover -s services/agent-hooks/tests -p 'test_asm_projection.py' -v
 
       - name: Turn numbers per agent process (BB-33)
         env:
