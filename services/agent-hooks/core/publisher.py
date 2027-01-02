@@ -379,6 +379,24 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
             for key, value in zellij_origin().items():
                 data.setdefault(key, value)
             data.update(hook_names(ce_type, hook_name, payload))
+            if ce_type == "bloodbank.agent.session.started":
+                # Hermes cron runs in a separate gateway: only its hook payload
+                # can carry the initiating CLI's invocation, not the gateway env.
+                if adapter.name == "hermes":
+                    extra = payload.get("extra") if isinstance(payload, dict) else None
+                    invocation = (extra.get("candybar_invocation_id") if isinstance(extra, dict) else None)
+                    if invocation is None and isinstance(payload, dict):
+                        invocation = payload.get("candybar_invocation_id")
+                    if invocation is None:
+                        invocation = os.environ.get("CANDYBAR_INVOCATION_ID")
+                else:
+                    invocation = os.environ.get("CANDYBAR_INVOCATION_ID")
+                if isinstance(invocation, str) and re.fullmatch(
+                    r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", invocation
+                ):
+                    data["candybar_invocation_id"] = invocation
+                else:
+                    data.pop("candybar_invocation_id", None)
             # No run is its own parent. A client that cannot tell the child from
             # its session says "no parent known" instead of pointing at itself.
             if data.get("parent_invocation_id") == data.get("invocation_id"):

@@ -5,7 +5,9 @@ Claude Code published none at all, and the other CLIs spelled ten concepts 23 wa
 event's schema: these tests hold the three together and run every binding that publishes.
 """
 import json
+import os
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from hook_runner import SERVICE_DIR, published
@@ -43,6 +45,29 @@ class HookNames(unittest.TestCase):
                     self.assertEqual(data["native_hook"], binding["native"])
                     checked += 1
         self.assertGreater(checked, 50)
+
+    def test_candybar_invocation_is_only_on_session_start_for_every_cli(self):
+        valid = "12345678-1234-1234-1234-123456789abc"
+        count = 0
+        for cli, agent in MASTER["agents"].items():
+            for binding in agent["bindings"]:
+                if binding.get("role") != "session_start" or not binding.get("arg"):
+                    continue
+                for value in (valid, valid.upper(), "invalid", ""):
+                    with self.subTest(cli=cli, value=value), patch.dict(os.environ, {"CANDYBAR_INVOCATION_ID": value}):
+                        data = published(cli, binding["arg"], {"session_id": "s1", "hook_event_name": binding["native"]})["data"]
+                        self.assertEqual(data.get("candybar_invocation_id"), valid if value == valid else None)
+                count += 1
+        self.assertGreater(count, 3)
+        with patch.dict(os.environ, {"CANDYBAR_INVOCATION_ID": valid}):
+            data = published("opencode", "tool.execute.before", {"session_id": "s1", "tool_name": "bash"})["data"]
+            self.assertNotIn("candybar_invocation_id", data)
+
+    def test_hermes_payload_invocation_takes_precedence_over_gateway_environment(self):
+        valid = "12345678-1234-1234-1234-123456789abc"
+        with patch.dict(os.environ, {"CANDYBAR_INVOCATION_ID": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}):
+            data = published("hermes", "on_session_start", {"session_id": "s1", "extra": {"candybar_invocation_id": valid}})["data"]
+        self.assertEqual(data["candybar_invocation_id"], valid)
 
     def test_a_cli_that_sends_no_event_name_is_still_named(self):
         data = published("opencode", "tool.execute.before", {"session_id": "s1", "tool_name": "bash"})["data"]

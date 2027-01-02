@@ -580,6 +580,19 @@ class TestEnvCapture(unittest.TestCase):
             f"credential-shaped env captured: {sorted(set(got) - {'ZELLIJ_PANE_ID'})}",
         )
 
+    def test_candybar_invocation_is_forwarded_from_caller_not_hub(self):
+        from unittest.mock import patch
+        sys.path.insert(0, str(HUB_DIR))
+        self.addCleanup(sys.path.remove, str(HUB_DIR))
+        import hub
+        invocation = "12345678-1234-1234-1234-123456789abc"
+        self.assertEqual(self._captured({"CANDYBAR_INVOCATION_ID": invocation}),
+                         {"CANDYBAR_INVOCATION_ID": invocation})
+        with patch.dict(os.environ, {"CANDYBAR_INVOCATION_ID": "stale"}):
+            self.assertNotIn("CANDYBAR_INVOCATION_ID", hub._child_env({"env": {}}, None))
+            self.assertEqual(hub._child_env({"env": {"CANDYBAR_INVOCATION_ID": invocation}}, None)
+                             ["CANDYBAR_INVOCATION_ID"], invocation)
+
     def test_attribution_and_control_vars_are_captured(self):
         """Dropping a control var silently revokes the caller's opt-out."""
         want = {

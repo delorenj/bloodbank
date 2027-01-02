@@ -365,6 +365,8 @@ def handler_path(environment: dict[str, str] | None = None) -> str:
 
 def _child_env(req: dict[str, Any], role: str | None, handler_id: str = "") -> dict[str, str]:
     env = dict(os.environ)
+    # Invocation context belongs to the caller, never to the long-lived hub.
+    env.pop("CANDYBAR_INVOCATION_ID", None)
     for key, value in (req.get("env") or {}).items():
         if isinstance(key, str) and isinstance(value, str) and key != "PATH":
             env[key] = value

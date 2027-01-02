@@ -27,6 +27,11 @@
           "type": "string",
           "minLength": 1
         },
+        "candybar_invocation_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$",
+          "description": "Candybar invocation whose execution started this agent session, when known; consumers must verify the invocation was still running at session start."
+        },
         "working_directory": {
           "type": [
             "string",
