@@ -300,9 +300,19 @@ def test_what_a_long_lived_server_was_started_from_is_nobodys_parent(machine, co
     old = {"CLAUDE_CODE_SESSION_ID": "old", "KREBS_COMMAND_ID": "old"}
     machine.process(41, "codex", parent=40, **old)
     machine.process(40, "zsh", parent=39, **old)
-    machine.process(39, comm, args=args, parent=38)
+    machine.process(39, comm, args=args, parent=38, **old)
     machine.process(38, "claude")
     assert ti.launched_by("codex", "s", *PROCESS, machine.proc) == (None, None)
+
+
+def test_what_was_set_below_a_terminal_server_counts(machine):
+    """`krebs tick` run by hand in a pane: the command id is its own, the session id is the server's."""
+    machine.process(41, "hermes", parent=40, CLAUDE_CODE_SESSION_ID="old", KREBS_COMMAND_ID="new")
+    machine.process(40, "zellij", CLAUDE_CODE_SESSION_ID="old", KREBS_COMMAND_ID="old")
+    assert ti.launched_by("hermes", "s", *PROCESS, machine.proc) == (None, "new")
+    machine.process(51, "hermes", parent=50, CLAUDE_CODE_SESSION_ID="old", KREBS_COMMAND_ID="new")
+    machine.process(50, "zellij")  # its environment cannot be read
+    assert ti.launched_by("hermes", "s", "51", "900", machine.proc) == (None, None)
 
 
 def test_an_agent_in_a_pane_is_the_parent_of_what_it_starts(machine):
@@ -446,7 +456,7 @@ def test_two_turns_of_one_millisecond_go_out_in_turn_order(machine):
 def test_one_undecided_request_does_not_stand_before_all_other_shards(machine):
     machine.krebs.down = True
     shard = {sid: ti.key_of("claude", sid)[:2] for sid in (f"s{n}" for n in range(40))}
-    stuck, own, waiting = sorted(list(shard)[:3], key=shard.get)
+    own, stuck, waiting = sorted(list(shard)[:3], key=shard.get)
     assert len({shard[s] for s in (stuck, own, waiting)}) == 3
     machine.prompt("x", sid=stuck, when=0)
     machine.prompt("x", sid=waiting, when=1)

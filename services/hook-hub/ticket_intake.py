@@ -81,12 +81,13 @@ LAUNCHER_IDS = {"CLAUDE_CODE_SESSION_ID": "claude", "HERMES_SESSION_ID": "hermes
 # One process that serves many sessions: what it was started from says nothing about any of them.
 SERVERS = {"claude": {"daemon"}, "hermes": {"gateway", "dashboard", "serve"}, "codex": {"app-server", "mcp-server"},
            "opencode": {"serve", "web"}}
-# These outlive the shell they were started from and give everything below them that shell's environment.
 TERMINAL_SERVERS = {"zellij", "tmux", "tmux: server", "screen"}
 
 
-def stale_environment(process: Process) -> bool:
+def outlives_its_shell(process: Process) -> bool:
+    """Then everything below it still has the environment of whoever started it once."""
     return process.comm.lower() in TERMINAL_SERVERS or (process.comm == "claude" and "daemon" in process.arguments())
+
 
 Krebs = Callable[[str, dict, float], dict]
 
@@ -224,13 +225,20 @@ def launched_by(harness: str, native_id: str, pid: str, start: str, proc: Path =
     if SERVERS.get(harness, set()).intersection(agent.arguments()):
         return None, None
     environment = agent.environment()
+    command = environment.get("KREBS_COMMAND_ID") or None
     found = {cli: environment[name] for name, cli in LAUNCHER_IDS.items()
              if environment.get(name) and (cli, environment[name]) != (harness, native_id)}
     nearest, above = None, agent.parent
     for _ in range(32):  # nested agents pass their ids on: the closest one started this process
         ancestor = Process(above, proc) if above > 1 else None
-        if ancestor and stale_environment(ancestor):
-            return None, None
+        if ancestor and outlives_its_shell(ancestor):
+            old = ancestor.environment()
+            if not old:
+                return None, None
+            found = {cli: environment[name] for name, cli in LAUNCHER_IDS.items()
+                     if cli in found and old.get(name) != environment[name]}
+            command = None if command == old.get("KREBS_COMMAND_ID") else command
+            break
         nearest = ancestor and next((cli for cli in found if _matches(ancestor.comm, cli)), None)
         if nearest or not ancestor:
             break
@@ -238,7 +246,7 @@ def launched_by(harness: str, native_id: str, pid: str, start: str, proc: Path =
     if len(found) == 1:  # detached from its shell, so not below the agent any more
         nearest = next(iter(found))
     parent = nearest and {"harness": nearest, "native_session_id": found[nearest], "source": "process_environment"}
-    return parent or None, environment.get("KREBS_COMMAND_ID") or None
+    return parent or None, command
 
 
 def intake_request(adapter: Any, payload: dict, state: SessionState, turn: dict, incarnation: str, native_id: str,
@@ -404,8 +412,8 @@ class Queue:
 
     def strays(self, own: str) -> None:
         """Requests whose session may never prompt again: most dispatched sessions have one turn. Each session starts
-        at its own shard, so one request that cannot be decided does not stand before all the others."""
-        done = 0
+        at its own shard and passes one that stays undecided, so that one does not stand before all the others."""
+        done = undecided = 0
         for directory in sorted((self.root / "pending").glob("[0-9a-f][0-9a-f]"), key=lambda d: (d.name < own, d.name)):
             if done >= STRAYS or self.deadline - time.monotonic() < 10:
                 return
@@ -413,8 +421,9 @@ class Queue:
             if directory.name == own or not first or self.clock() - int(first.name[:15]) / 1000 < STRAY_S:
                 continue
             answers = self.work(directory.name)
-            if None in answers.values():
-                return
+            undecided += None in answers.values()
+            if undecided > 1:
+                return  # Krebs is down rather than that one request odd
             done += len(answers)
 
 

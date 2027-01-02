@@ -587,8 +587,8 @@ only says what it saw, in `ticket_intake.py`:
 
 - **`ticket-intake`** (async, after the publisher) sends one `krebs authority session-intake` per counted turn: the
   agent process and turn number, who typed the prompt (`origin_kind`), the prompt, and, where they apply, the folder's
-  board from `pj info`, the session whose shell started this one (the agent process's own first environment, unless a
-  terminal server or the Claude daemon stands between them: their environment is that of whoever started them once), the
+  board from `pj info`, the session whose shell started this one (the agent process's own first environment, less what
+  it only has from a terminal server or the Claude daemon above it: theirs is that of whoever started them once), the
   Bloodbank sender of a Hermes turn, and Krebs's command id. On Hermes' `subagent_start` it sends `session-edge`.
 - **`ticket-intake-line`** (sync) gives the agent the one line Krebs answered with, once. A session's first prompt
   waits up to 1.5 s for it; no other prompt does.
