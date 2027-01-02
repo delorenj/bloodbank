@@ -99,6 +99,72 @@ local seq           = num('seq')
 -- every time the human walked past its tab.
 if SURFACE[sig] and (prev == nil or prev == '') then return nil end
 
+-- The richer projection is part of this same atomic arbitration, not a second
+-- consumer fold. Legacy callers that omit the projection marker are unchanged.
+if meta.projection_v1 == true then
+  local p = { lanes = {}, projects = {}, events = {}, work_ms = 0, work_since = 0 }
+  if cur['projection_v1'] then
+    local ok, decoded = pcall(cjson.decode, cur['projection_v1'])
+    if ok and type(decoded) == 'table' then p = decoded end
+  end
+  p.lanes = p.lanes or {}; p.projects = p.projects or {}; p.events = p.events or {}
+  p.work_ms = tonumber(p.work_ms) or 0; p.work_since = tonumber(p.work_since) or 0
+  local incoming_sid = s(meta.session_id)
+  local changed_session = incoming_sid ~= '' and cur['session_id'] and cur['session_id'] ~= '' and incoming_sid ~= cur['session_id'] and sig ~= 'session_end' and sig ~= 'gone'
+  if changed_session then
+    p = { lanes = {}, projects = {}, events = {}, work_ms = 0, work_since = 0 }
+  end
+  local eid = s(meta.event_id)
+  if eid ~= '' and p.events[eid] then return nil end
+  if eid ~= '' then
+    local event_count = tonumber(p.event_count) or 0
+    if event_count < 4096 then p.events[eid] = true; p.event_count = event_count + 1 end
+  end
+  if p.work_since > 0 then p.work_ms = p.work_ms + math.max(0, now - p.work_since); p.work_since = 0 end
+  local main = cur['main_lane'] or lane
+  if main == '' or sig == 'start' then main = lane end
+  local target = lane
+  if lane == 'main' then target = main end
+  local id = s(meta.tool_id)
+  if sig == 'start' then
+    p.lanes = {}; p.lanes[main] = { frames = {} }
+  elseif sig == 'session_end' or sig == 'gone' then
+    p.lanes = {}
+  elseif sig == 'quiesce' then
+    if p.lanes[main] then p.lanes[main].frames = {} end
+  elseif sig == 'sub_start' then
+    if target ~= main then p.lanes[target] = p.lanes[target] or { frames = {} } end
+  elseif sig == 'sub_done' then
+    if target ~= main then p.lanes[target] = nil end
+  elseif sig == 'prompt' or sig == 'tool_req' or sig == 'tool_done' or sig == 'fail' then
+    p.lanes[target] = p.lanes[target] or { frames = {} }
+    local frames = p.lanes[target].frames or {}
+    p.lanes[target].frames = frames
+    if sig == 'prompt' then
+      p.lanes[target].frames = {}
+    elseif sig == 'tool_req' then
+      local found = false
+      if id ~= '' then for _, frame in ipairs(frames) do if frame == id then found = true end end end
+      if not found and #frames < 64 then table.insert(frames, id) end
+    elseif sig == 'tool_done' or (sig == 'fail' and id ~= '') then
+      if id ~= '' then
+        for i = #frames, 1, -1 do if frames[i] == id then table.remove(frames, i); break end end
+      elseif #frames > 0 then table.remove(frames) end
+    end
+  end
+  local working = false
+  for _, item in pairs(p.lanes) do if item.frames and #item.frames > 0 then working = true end end
+  local project = s(meta.project)
+  if project ~= '' and working then p.projects[project] = true end
+  if working then p.work_since = now end
+  local prior_employee = (not changed_session and cur['projection_employee']) or ''
+  local prior_parent = (not changed_session and cur['projection_parent_scope']) or ''
+  redis.call('HSET', hkey, 'projection_v1', cjson.encode(p),
+    'projection_main', main,
+    'projection_employee', (s(meta.employee) ~= '' and s(meta.employee)) or prior_employee,
+    'projection_parent_scope', (s(meta.parent_scope) ~= '' and s(meta.parent_scope)) or prior_parent)
+end
+
 -- ---- which lane is 'main'? ------------------------------------------------
 --
 -- SELF-CALIBRATING, and it has to be. CLAUDE_CODE_SESSION_ID is set in EVERY

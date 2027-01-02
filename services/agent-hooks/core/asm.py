@@ -257,6 +257,22 @@ def resolve_scope(cli: str, payload: object) -> tuple[str, str, int, int]:
     return f"{cli}:x:{ppid}.{starttime}", "ppid", ppid, starttime
 
 
+def _field(payload: object, *keys: str) -> str:
+    """Read a bounded native identity, never synthesize one from content."""
+    if not isinstance(payload, dict):
+        return ""
+    rows = [payload]
+    for key in ("payload", "extra", "data"):
+        if isinstance(payload.get(key), dict):
+            rows.append(payload[key])
+    for row in rows:
+        for key in keys:
+            value = row.get(key)
+            if isinstance(value, str) and value and len(value.encode("utf-8")) <= 512:
+                return value
+    return ""
+
+
 def _lane(signal: str, payload: object) -> str:
     """Which lane this event belongs to.
 
@@ -266,6 +282,9 @@ def _lane(signal: str, payload: object) -> str:
     set in every child process Claude Code spawns, hook runners included, so a
     judgement made here would mark every claude agent as delegating forever.
     """
+    child = _field(payload, "child_session_id", "subagent_id", "agent_id", "agentId")
+    if child:
+        return child[:64]
     child = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if child:
         return child[:64]
@@ -366,6 +385,72 @@ def dispatch(transition: dict, cli: str, cwd: str) -> None:
             pass
 
 
+DEFAULT_DERIVED = {
+    "version": 1,
+    "derived": {
+        "busy": {"primary": "working"},
+        "idle": {"primary": "session"},
+        "burnout": {"primary": "working", "min_work_ms": 7200000, "min_projects": 3},
+    },
+}
+
+
+def validate_projection_config(config: object) -> dict:
+    """Validate the deliberately small schema without adding a runtime dependency."""
+    import re
+    if not isinstance(config, dict) or set(config) != {"version", "derived"} or type(config["version"]) is not int or config["version"] != 1:
+        raise ValueError("invalid ASM config")
+    derived = config["derived"]
+    if not isinstance(derived, dict) or len(derived) > 64:
+        raise ValueError("invalid derived definitions")
+    for name, rule in derived.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
+            raise ValueError("invalid derived name")
+        if not isinstance(rule, dict) or not set(rule) <= {"primary", "min_work_ms", "min_projects"} or rule.get("primary") not in ("working", "session"):
+            raise ValueError("invalid derived rule")
+        for key, maximum in (("min_work_ms", 9007199254740991), ("min_projects", 1000)):
+            if key in rule and (type(rule[key]) is not int or not 0 <= rule[key] <= maximum):
+                raise ValueError("invalid derived threshold")
+    return config
+
+
+def read_projection(conn: Connection, scope: str, *, prefix: str = "",
+                    config: dict | None = None, now_ms: int | None = None) -> dict | None:
+    """Read the arbiter's primary lanes and independently declared derived states."""
+    rules = validate_projection_config(DEFAULT_DERIVED if config is None else config)["derived"]
+    raw = conn.command("HGETALL", f"{prefix}asm:a:{scope}")
+    if not raw:
+        return None
+    h = dict(zip(raw[::2], raw[1::2]))
+    if not h.get("projection_v1"):
+        return {"scope": scope, "status": "unresolved", "legacy_state": h.get("state")}
+    p = json.loads(h["projection_v1"])
+    if now_ms is None:
+        clock = conn.command("TIME")
+        now_ms = int(clock[0]) * 1000 + int(clock[1]) // 1000
+    work = int(p.get("work_ms", 0))
+    if p.get("work_since", 0):
+        work += max(0, now_ms - int(p["work_since"]))
+    projects = sorted(p.get("projects", {}).keys())
+    lanes = {}
+    for lane, item in p.get("lanes", {}).items():
+        frames = item.get("frames") or []
+        if isinstance(frames, dict):
+            frames = []
+        primary = ["session"] + ["working"] * len(frames)
+        active = "working" if frames else "session"
+        derived = {name: active == rule["primary"] and work >= rule.get("min_work_ms", 0)
+                   and len(projects) >= rule.get("min_projects", 0) for name, rule in rules.items()}
+        lanes[lane] = {"primary": primary, "derived": derived}
+    main = h.get("projection_main", "")
+    return {"scope": scope, "status": "resolved", "legacy_state": h.get("state"),
+            "session": h.get("session_id") or None,
+            "employee": h.get("projection_employee") or None,
+            "parent_scope": h.get("projection_parent_scope") or None,
+            "main_lane": main or None, "lanes": lanes,
+            "work_ms": work, "projects": projects}
+
+
 # --- entry point -----------------------------------------------------------
 
 def _eval(conn: Connection, keys: list[str], args: list[object]) -> object:
@@ -417,6 +502,7 @@ def fire(conn: Connection, scope: str, signal: str, h: dict,
         # carried by `reason` on the transition.
         "session_id": h.get("session_id", ""), "last_role": "",
         "profile": h.get("profile", ""),
+        "projection_v1": bool(h.get("projection_v1")),
     }
     keys = [f"{prefix}asm:a:{scope}", f"{prefix}asm:t:{scope}",
             f"{prefix}asm:lane:{scope}",
@@ -437,7 +523,9 @@ def fire(conn: Connection, scope: str, signal: str, h: dict,
 def record(cli: str, ce_type: str | None, alert_kind: str | None,
            payload: object, log=None, attention_kind: str | None = None, *,
            prefix: str = "", native_session_id: str = "", correlationid: str = "",
-           hook_name: str = "") -> None:
+           hook_name: str = "", event_id: str | None = None,
+           project: str | None = None, employee: str | None = None,
+           parent_scope: str | None = None) -> None:
     """Fold one hook into the state machine. Never raises. Never blocks."""
     if os.environ.get("BLOODBANK_ASM", "true") != "true":
         return
@@ -482,6 +570,10 @@ def record(cli: str, ce_type: str | None, alert_kind: str | None,
             # Only set for an agent-env scope; the sweeper resolves liveness
             # from this profile's gateway unit rather than from a pid.
             "profile": scope.split(":a:", 1)[1] if ":a:" in scope else "",
+            "event_id": event_id or "", "projection_v1": True,
+            "tool_id": _field(payload, "tool_call_id", "tool_use_id", "toolCallId", "toolUseId"),
+            "project": project or "", "employee": employee or "",
+            "parent_scope": parent_scope or "",
         }
         # The pane is carried as a FIELD and a secondary index, never as
         # identity -- see resolve_scope().

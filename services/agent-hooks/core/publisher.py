@@ -276,7 +276,7 @@ def serialize_attention_envelope(envelope: dict[str, Any]) -> bytes:
     return body
 
 
-def _asm_observe(adapter: ClientAdapter, hook_name: str, payload: Any) -> None:
+def _asm_observe(adapter: ClientAdapter, hook_name: str, payload: Any, *, event_id: str | None = None) -> None:
     """Fold this hook into the Agent State Machine (core/asm.py).
 
     Placed at ONE call site, and deliberately BEFORE the `alert_kind` branch in
@@ -312,7 +312,7 @@ def _asm_observe(adapter: ClientAdapter, hook_name: str, payload: Any) -> None:
         correlation = adapter.correlation_for_native(native_id) if native_id else ""
         asm.record(adapter.name, ce_type, alert_kind, payload, log=adapter.log,
                    attention_kind=attention_kind, native_session_id=native_id,
-                   correlationid=correlation, hook_name=hook_name)
+                   correlationid=correlation, hook_name=hook_name, event_id=event_id)
     except Exception:
         return
 
@@ -352,7 +352,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
         )
         return 2
 
-    _asm_observe(adapter, hook_name, payload)
+    _asm_observe(adapter, hook_name, payload, event_id=pinned)
 
     alert_kind = resolve_alert_map(adapter.agent_dir).get(hook_name)
     if alert_kind is not None:

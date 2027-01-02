@@ -1,0 +1,19 @@
+# ASM projection milestone (BB-66, not complete)
+
+This source-only milestone adds `core.asm.read_projection(conn, scope, prefix='', config=None, now_ms=None)` to the existing hook/Redis arbiter. It returns `None` for an absent or expired live hash, `status: unresolved` for a legacy row without projection, and otherwise a resolved scope with native session, optional employee and parent-scope references, main lane, lanes, work milliseconds and observed project names. `None` identity means unknown, not a negative assertion. Scope-parent is a scope relation, **not** an employee, reporting or organizational edge. Callers may pass already-resolved `project`, `employee`, and `parent_scope` facts to `record`; ordinary publisher calls do not currently resolve these and therefore leave them unknown. No terminal presence is required.
+
+## Configuration and evaluation
+
+`schemas/asm-state-config.v1.json` defines the accepted read config; `validate_projection_config` enforces that subset with stdlib. Derived definitions are named rules selecting `primary` (`working` or `session`) and optional integer `min_work_ms` and `min_projects`. Each lane returns independent booleans without replacing the primary stack or the old flat `state`. The default defines busy, idle, and burnout (working with at least 7,200,000 ms and 3 distinct supplied projects); callers can declare another rule without changing the fold.
+
+## Fold, identity and accounting
+
+The Lua arbiter records lanes atomically with the legacy state. Start makes a main `session` frame; an identified tool start appends a `working` frame and a matching completion removes that ID, even if parallel completions arrive out of order. A completion without an ID pops one frame, and an unmatched ID does not pop. A lane is separately addressed by a native child identifier when supplied; a turn boundary clears main tool frames but is not session exit. True session exit removes session frames. Existing flat state remains available and maintains its own existing behavior.
+
+Elapsed working time is accumulated per **scope and current native session**, as the union of time with at least one lane holding a tool frame, not the sum of overlapping tools or children. The reader includes time since the last fold using Redis TIME (or its explicitly injected `now_ms`). Projects count only explicit caller-supplied project references seen while any frame is working. A different native session resets this projection's time, projects, and dedupe; quiescence does not. It does not aggregate across separate scope rows or infer repositories from paths. The current publisher does not supply verified projects, so live burnout requiring three repositories is not yet wired end-to-end.
+
+The hub-pinned event ID is passed from publisher to `record`. The first 4096 distinct pinned IDs are remembered per projection; later IDs are processed but not retained, so replay suppression beyond this bound is **not guaranteed**. IDs missing from native events cannot support exact matching/deduplication. Tool stacks cap at 64 frames. The richer view is live-only: existing TTL, stale/gone and transition history behavior is unchanged. Observer calls preserve the projection and can terminate it on `gone`; no additional publisher or clock is introduced.
+
+## Not delivered
+
+Conditional subscriptions, exactly-once thresholds, configurable 24-hour inactivity, independently observed worker preservation, durable history, canonical project attribution into this seam, comprehensive races/replay proof and independent exact-candidate SPEC/QUALITY reviews remain for continuation. This is neither a complete BB-66 delivery nor a live deployment. Pillars: `belsky-doctrine`, `framework-agnostic`, `reversible-beats-cautious`; Momo 2 and 3 (reuse platform and pluggable seams).
