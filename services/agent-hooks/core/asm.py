@@ -283,17 +283,16 @@ def _lane(signal: str, payload: object) -> str:
     judgement made here would mark every claude agent as delegating forever.
     """
     child = _field(payload, "child_session_id", "subagent_id", "agent_id", "agentId")
+    if not child:
+        candidate = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+        if len(candidate.encode("utf-8")) <= 512:
+            child = candidate
     if child:
-        return child[:64]
-    child = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    if child:
-        return child[:64]
-    if isinstance(payload, dict):
-        inner = payload.get("payload") if isinstance(payload.get("payload"), dict) else payload
-        for key in ("agent_id", "agentId", "subagent_id"):
-            val = inner.get(key) if isinstance(inner, dict) else None
-            if isinstance(val, str) and val:
-                return val[:64]
+        if len(child.encode("utf-8")) <= 64 and not child.startswith(("sha256:", "raw:")):
+            return child
+        if len(child.encode("utf-8")) <= 64:
+            return "raw:" + child
+        return "sha256:" + hashlib.sha256(child.encode("utf-8")).hexdigest()
     if signal in ("sub_start", "sub_done"):
         # We know a subagent exists but cannot name it. One shared lane means N
         # concurrent subagents count as one -- imprecise, never an underflow.
@@ -448,8 +447,8 @@ def configure_projection(conn: Connection, scope: str, config: dict, *, prefix: 
     script = """if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
     if redis.call('GET', KEYS[2]) ~= ARGV[1] then
       redis.call('SET', KEYS[2], ARGV[1])
-      redis.call('INCR', KEYS[2] .. ':generation')
-      redis.call('HSET', KEYS[1], 'projection_config', ARGV[1])
+      local generation = redis.call('INCR', KEYS[2] .. ':generation')
+      redis.call('HSET', KEYS[1], 'projection_config', ARGV[1], 'projection_config_generation', generation)
       redis.call('HDEL', KEYS[1], 'subscription_v1')
       local sid = redis.call('HGET', KEYS[1], 'session_id')
       if sid and sid ~= '' then
@@ -564,12 +563,18 @@ def fire(conn: Connection, scope: str, signal: str, h: dict,
         # and `hermes|sweep:gone` into asm:seen beside real CloudEvents types,
         # and attributed a surface's ack to the sweeper. The verdict is already
         # carried by `reason` on the transition.
-        "session_id": h.get("session_id", ""), "last_role": "",
+        "session_id": "", "last_role": "",
         "profile": h.get("profile", ""),
         "projection_v1": bool(h.get("projection_v1")),
         "expected_activity": expected_activity, "expire_before": expire_before,
         "expected_revision": h.get("activity_seq", "0"),
         "expected_liveness": h.get("liveness_seq", "0"),
+        "observer": True,
+        "snapshot": ({key: str(h.get(key) or "") for key in
+                      ("state", "session_id", "activity_seq", "liveness_seq", "projection_config", "projection_config_generation",
+                       "last_ms", "seq", "pid", "starttime", "basis")}
+                     if signal in ("stale", "gone", "ack", "expire", "observe_alive") and "state" in h
+                     else None),
     }
     keys = [f"{prefix}asm:a:{scope}", f"{prefix}asm:t:{scope}",
             f"{prefix}asm:lane:{scope}",

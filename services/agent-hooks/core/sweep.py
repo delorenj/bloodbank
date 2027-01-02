@@ -140,8 +140,8 @@ def sweep_once(conn: Connection, *, now_ms: float | None = None,
 
         if observable and (pid <= 0 or not _alive(pid, starttime)):
             edge = _fire(conn, scope, "gone", h, live_key, prefix=prefix)
-            gone += 1
             if edge:
+                gone += 1
                 transitions.append(edge)
             continue
 
@@ -162,7 +162,10 @@ def sweep_once(conn: Connection, *, now_ms: float | None = None,
         if observable:
             # Record the positive liveness observation separately from activity;
             # an older sweeper snapshot must not reap this newly observed worker.
-            _fire(conn, scope, "observe_alive", h, live_key, prefix=prefix)
+            observed = _fire(conn, scope, "observe_alive", h, live_key, prefix=prefix)
+            if not observed:
+                continue
+            h["liveness_seq"] = str(observed["observed_alive"])
             # Proven alive: keep the row warm so a long-running agent does not
             # expire out of the table mid-task. Only a real state change goes
             # through the arbiter; this is just a TTL touch.
@@ -181,8 +184,8 @@ def sweep_once(conn: Connection, *, now_ms: float | None = None,
 
         if busy and state not in NEVER_STALE and (now - last_ms) > STALE_MS:
             edge = _fire(conn, scope, "stale", h, live_key, prefix=prefix)
-            stale += 1
             if edge:
+                stale += 1
                 transitions.append(edge)
 
     # Scope pointers are removed only after their individual hashes are checked;

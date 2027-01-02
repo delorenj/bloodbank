@@ -16,7 +16,7 @@ A session accepts at most 100,000 pinned event IDs; once the ceiling is reached 
 
 ## Accounting, attribution and lifetime
 
-Each lane has a session frame and nested identified tool frames. Matching completion unwinds the appropriate frame. A conversation prompt marks the lane busy even without tool frames; turn completion clears the prompt and main tool frames, not the session. A child identifier addresses a separate lane. Work time is the union of active prompt or tool work across lanes within one scope/session, not the sum of parallel tasks. Projects observed during work contribute to burnout; no cross-scope aggregation occurs.
+Each lane has a session frame and nested identified tool frames. Matching completion unwinds the appropriate frame. A conversation prompt marks the lane busy even without tool frames; turn completion clears the prompt and main tool frames, not the session. A child identifier addresses a separate lane: ordinary short IDs remain unchanged; long IDs use a bounded SHA-256 namespace and literal reserved-namespace IDs are escaped. Work time is the union of active prompt or tool work across lanes within one scope/session, not the sum of parallel tasks. Projects observed during work contribute to burnout; no cross-scope aggregation occurs.
 
 Publisher observation uses the existing `verified_workspace_project` resolver with cached registry and native payload workspace evidence, never the publisher cwd or a basename. Unavailable/ambiguous evidence is unknown. Pinned event replay is fenced before applying newly resolved attribution. Direct callers may supply verified project, employee and parent_scope facts.
 

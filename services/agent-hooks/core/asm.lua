@@ -59,9 +59,16 @@ local now = sk.now_ms()
 local prefix = string.sub(hkey, 1, #hkey - #'asm:a:' - #scope)
 local configkey = prefix .. 'asm:config:' .. scope
 local cur = sk.hgetall(hkey)
+if type(meta.snapshot) == 'table' then
+  for key, value in pairs(meta.snapshot) do
+    if (cur[key] or '') ~= value then return nil end
+  end
+end
 if not cur['projection_config'] then cur['projection_config'] = redis.call('GET', configkey) end
 if sig == 'observe_alive' then
-  if redis.call('EXISTS', hkey) == 1 then redis.call('HINCRBY', hkey, 'liveness_seq', 1) end
+  if redis.call('EXISTS', hkey) == 1 then
+    return cjson.encode({observed_alive = redis.call('HINCRBY', hkey, 'liveness_seq', 1)})
+  end
   return nil
 end
 if sig == 'expire' then
@@ -259,7 +266,7 @@ if meta.projection_v1 == true then
   if sid ~= '' and not stored_subs then redis.call('HDEL', hkey, 'subscription_v1') end
   local stored_config = redis.call('GET', configkey)
   if stored_subs then redis.call('HSET', hkey, 'subscription_v1', stored_subs) end
-  if stored_config then redis.call('HSET', hkey, 'projection_config', stored_config) end
+  if stored_config then redis.call('HSET', hkey, 'projection_config', stored_config, 'projection_config_generation', generation) end
   redis.call('HSET', hkey, 'projection_v1', cjson.encode(p),
     'projection_main', main,
     'projection_employee', (s(meta.employee) ~= '' and s(meta.employee)) or prior_employee,
@@ -479,8 +486,8 @@ redis.call('HSET', hkey,
   'zellij_session', s(meta.zellij_session),
   'zellij_pane',    s(meta.zellij_pane),
   -- Never replace previously observed identity with an empty sweep update.
-  'correlationid',  (sig == 'session_end' and '') or (s(meta.correlationid) ~= '' and s(meta.correlationid)) or cur['correlationid'] or '',
-  'session_id',     (sig == 'session_end' and '') or (s(meta.session_id) ~= '' and s(meta.session_id)) or cur['session_id'] or '',
+  'correlationid',  (meta.observer == true and (cur['correlationid'] or '')) or (sig == 'session_end' and '') or (s(meta.correlationid) ~= '' and s(meta.correlationid)) or cur['correlationid'] or '',
+  'session_id',     (meta.observer == true and (cur['session_id'] or '')) or (sig == 'session_end' and '') or (s(meta.session_id) ~= '' and s(meta.session_id)) or cur['session_id'] or '',
   'last_role',      s(meta.last_role),
   'profile',        s(meta.profile))
 

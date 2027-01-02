@@ -189,6 +189,81 @@ class ProjectionTest(unittest.TestCase):
         with Connection(self.redis.url) as c:
             self.assertEqual(c.command('XLEN', f'{self.prefix}asm:subscription:{self.scope}'), 1)
 
+    def test_observer_verdicts_are_fenced_against_fresh_sessions(self):
+        for verdict in ('stale', 'gone'):
+            with self.subTest(verdict=verdict):
+                scope = f'{self.scope}-{verdict}'
+                def send(kind, sid, event, tool=''):
+                    with mock.patch.object(asm, 'resolve_scope', return_value=(scope, 'agent-env', 0, 0)):
+                        asm.record('hermes', kind, None, {'tool_call_id': tool}, prefix=self.prefix,
+                                   native_session_id=sid, event_id=event)
+                send('bloodbank.agent.session.started', 'A', 'start-a')
+                send('bloodbank.agent.tool.requested', 'A', 'tool-a', 'a')
+                with Connection(self.redis.url) as c:
+                    key = f'{self.prefix}asm:a:{scope}'
+                    c.command('HSET', key, 'basis', 'proc-env', 'pid', 12345, 'starttime', 99)
+                    timestamp = int(c.command('HGET', key, 'last_ms'))
+                    original = asm.fire
+                    seen = []
+                    def interleave(conn, target, signal, h, *args, **kwargs):
+                        if target == scope and signal == verdict:
+                            seen.append(signal)
+                            send('bloodbank.agent.session.started', 'B', 'start-b')
+                            send('bloodbank.agent.tool.requested', 'B', 'tool-b', 'b')
+                        return original(conn, target, signal, h, *args, **kwargs)
+                    with mock.patch.object(sweep, '_alive', return_value=(verdict == 'stale')), mock.patch.object(asm, 'fire', side_effect=interleave):
+                        sweep.sweep_once(c, now_ms=timestamp + sweep.STALE_MS + 1, discover=False, prefix=self.prefix)
+                    self.assertEqual(seen, [verdict])
+                    row = asm.read_projection(c, scope, prefix=self.prefix)
+                    self.assertEqual(row['session'], 'B')
+                    self.assertEqual(row['lanes']['main']['primary'], ['session', 'working'])
+                    self.assertNotIn(row['legacy_state'], ('stale', 'gone'))
+
+    def test_expiry_configuration_change_fences_stale_sweep(self):
+        self.emit('bloodbank.agent.session.started', event='start')
+        with Connection(self.redis.url) as c:
+            key = f'{self.prefix}asm:a:{self.scope}'
+            c.command('HSET', key, 'basis', 'sid', 'pid', 0)
+            activity = int(c.command('HGET', key, 'activity_ms'))
+            asm.configure_projection(c, self.scope, {'version': 1, 'derived': {}, 'inactivity_ms': 1000}, prefix=self.prefix)
+            original = asm.fire
+            for bounce in (False, True):
+                def interleave(conn, scope, signal, h, *args, **kwargs):
+                    if signal == 'expire':
+                        asm.configure_projection(conn, scope, {'version': 1, 'derived': {}, 'inactivity_ms': 86400000}, prefix=self.prefix)
+                        if bounce:
+                            asm.configure_projection(conn, scope, {'version': 1, 'derived': {}, 'inactivity_ms': 1000}, prefix=self.prefix)
+                    return original(conn, scope, signal, h, *args, **kwargs)
+                with mock.patch.object(asm, 'fire', side_effect=interleave):
+                    result = sweep.sweep_once(c, now_ms=activity + 1000, discover=False, prefix=self.prefix)
+                self.assertEqual(result['reaped'], 0)
+                self.assertEqual(self.read()['status'], 'resolved')
+                if not bounce:
+                    asm.configure_projection(c, self.scope, {'version': 1, 'derived': {}, 'inactivity_ms': 1000}, prefix=self.prefix)
+            self.assertEqual(sweep.sweep_once(c, now_ms=activity + 1000, discover=False, prefix=self.prefix)['reaped'], 1)
+            self.assertEqual(self.read()['status'], 'expired')
+
+    def test_long_child_lane_identity_and_replay(self):
+        self.emit('bloodbank.agent.session.started', event='start')
+        first, second = 'a' * 64 + '1', 'a' * 64 + '2'
+        first_key = asm._lane('sub_start', {'child_session_id': first})
+        second_key = asm._lane('sub_start', {'child_session_id': second})
+        self.assertNotEqual(first_key, second_key)
+        self.assertEqual(asm._lane('sub_start', {'child_session_id': 'short'}), 'short')
+        self.assertNotEqual(first_key, asm._lane('sub_start', {'child_session_id': first_key}))
+        self.assertNotEqual('raw:sha256:x', asm._lane('sub_start', {'child_session_id': 'raw:sha256:x'}))
+        for i, child in enumerate((first, second)):
+            self.emit('bloodbank.agent.invocation.started', event=f's{i}', lane=child)
+            self.emit('bloodbank.agent.tool.requested', event=f'r{i}', tool=f't{i}', lane=child)
+        self.assertEqual(self.read()['lanes'][first_key]['primary'], ['session', 'working'])
+        self.assertEqual(self.read()['lanes'][second_key]['primary'], ['session', 'working'])
+        self.emit('bloodbank.agent.invocation.completed', event='d0', lane=first)
+        self.emit('bloodbank.agent.invocation.completed', event='d0', lane=first)
+        self.assertNotIn(first_key, self.read()['lanes'])
+        self.assertEqual(self.read()['lanes'][second_key]['primary'], ['session', 'working'])
+        self.emit('bloodbank.agent.invocation.completed', event='d1', lane=second)
+        self.assertNotIn(second_key, self.read()['lanes'])
+
     def test_superseded_session_cannot_take_over(self):
         def send(kind, sid, event, tool='', **kw):
             asm.record('hermes', kind, None, {'tool_call_id': tool}, prefix=self.prefix,
