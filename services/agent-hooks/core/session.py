@@ -193,13 +193,14 @@ class SessionState:
         self._note_step(event_id, "turn")
         before = self._data.get("bound_turns")
         if incarnation and submitted_at:
-            self._bind_turn(incarnation, submitted_at, native_turn_id)
+            self._bind_turn(incarnation, submitted_at, native_turn_id, event_id)
         if not self._save():
             # A number nobody remembers would be given out twice.
             self._data["bound_turns"] = before
         return self.current_turn_id
 
-    def _bind_turn(self, incarnation: str, submitted_at: str, native_turn_id: str | None) -> None:
+    def _bind_turn(self, incarnation: str, submitted_at: str, native_turn_id: str | None,
+                   event_id: str | None) -> None:
         if self.bound_turn(incarnation, submitted_at=submitted_at, native_turn_id=native_turn_id):
             return  # a retry, or Hermes, which calls its hook once per model call: still the same turn
         held = self._data.get("bound_turns") or {}
@@ -207,6 +208,8 @@ class SessionState:
         if mine["recent"] and submitted_at < mine["recent"][-1]["submitted_at"]:
             return  # a late replay; numbering it now would put it after turns it came before
         turn = {"seq": mine["count"] + 1, "submitted_at": submitted_at, "native_turn_id": native_turn_id}
+        if event_id:
+            turn["event_id"] = event_id
         # Every process keeps its count: two can hold one session in turns, and neither may start at 1 again.
         self._data["bound_turns"] = {**held, incarnation: {
             "count": turn["seq"], "recent": [*mine["recent"], turn][-RECENT_TURNS:]}}
@@ -220,6 +223,19 @@ class SessionState:
             turn["native_turn_id"] == native_turn_id if native_turn_id
             else submitted_at in (None, turn["submitted_at"]))]
         return {"turn_seq": found[-1]["seq"], "submitted_at": found[-1]["submitted_at"]} if found else {}
+
+    def invocation_turn(self, incarnation: str, *, event_id: str | None = None,
+                        native_turn_id: str | None = None) -> dict[str, Any]:
+        """Find this hook's turn without falling back to another invocation's turn."""
+        recent = ((self._data.get("bound_turns") or {}).get(incarnation) or {}).get("recent", [])
+        for turn in reversed(recent):
+            if ((event_id and turn.get("event_id") == event_id) or
+                    (native_turn_id and turn.get("native_turn_id") == native_turn_id)):
+                result = {"turn_seq": turn["seq"], "submitted_at": turn["submitted_at"]}
+                if turn.get("event_id"):
+                    result["event_id"] = turn["event_id"]
+                return result
+        return {}
 
     def end_turn(self, native_turn_id: str | None = None, *, event_id: str | None = None) -> bool:
         """Count the reply being published. True when it had no prompt: the current turn already had its reply.

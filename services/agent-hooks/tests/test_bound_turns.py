@@ -174,6 +174,20 @@ def test_hermes_calls_its_hook_once_per_model_call_and_that_is_one_turn(monkeypa
     assert turn(hermes.hook("pre_llm_call", at(20), process=gateway, turn_id="turn-b")) == ("20:300", 2, at(20))
 
 
+def test_invocation_lookup_preserves_first_event_and_old_entries(tmp_path):
+    state = session_module.SessionState(tmp_path / "session.json", native_id="session")
+    state.begin_turn("native", event_id="first", incarnation="10:100", submitted_at=at(0))
+    state.begin_turn("native", event_id="second", incarnation="10:100", submitted_at=at(1))
+    expected = {"turn_seq": 1, "submitted_at": at(0), "event_id": "first"}
+    assert state.invocation_turn("10:100", native_turn_id="native") == expected
+    assert state.invocation_turn("10:100", event_id="first") == expected
+    assert state.invocation_turn("10:100", event_id="second") == {}
+    assert state.invocation_turn("11:100", native_turn_id="native") == {}
+    state._data["bound_turns"]["10:100"]["recent"][0].pop("event_id")
+    assert state.invocation_turn("10:100", native_turn_id="native") == {
+        "turn_seq": 1, "submitted_at": at(0)}
+
+
 def test_protected_work_keeps_its_numbers_and_loses_its_words(claude):
     (claude.home / ".no-operator-memory").write_text("")
     data = claude.submit(at(0), prompt="the client's words")

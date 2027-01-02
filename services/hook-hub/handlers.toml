@@ -105,6 +105,36 @@ order = 6
 enabled = true
 
 [[handler]]
+# BB-103..105: which ticket a session works on. Tells Krebs about every counted turn (ticket_intake.py): who typed the
+# prompt, the folder's board, the session that started this one. Krebs decides and keeps the record; nothing here picks
+# a ticket or writes to a board. After the publisher, because the publisher counts the turn. `subagent_start` is the
+# name only Hermes uses, so no other CLI's invocation_start is selected. Not listed: CLIs Krebs has no harness for.
+# /usr/bin/python3, not the mise shim: this runs on every Hermes model call.
+id = "ticket-intake"
+mode = "async"
+on = ["prompt_submit"]
+on_native = ["subagent_start"]
+after = ["bloodbank-publisher"]
+clis = ["claude", "codex", "hermes", "opencode"]
+command = ["/usr/bin/python3", "~/.agents/hooks/hub/concerns.py", "ticket-intake"]
+timeout_ms = 45000
+order = 30
+enabled = true
+
+[[handler]]
+# The one line Krebs answered with, shown to the agent once. Last of the prompt rows, so the answer is usually there by
+# then; only a session's first prompt waits for it, 1.5 s at most. Claude only: it is the one CLI that says somebody is
+# at the session, and Krebs has nothing to say to an unattended one.
+id = "ticket-intake-line"
+mode = "sync"
+on = ["prompt_submit"]
+clis = ["claude"]
+command = ["/usr/bin/python3", "~/.agents/hooks/hub/concerns.py", "ticket-intake-line"]
+timeout_ms = 2500
+order = 90
+enabled = true
+
+[[handler]]
 # Session write-back, per turn (session_capture.py). prompt_submit buffers the
 # user's ask (recall's harness-XML hygiene); the turn end pairs it with the
 # agent's final message and buffers the turn. Antigravity has no turn-end role

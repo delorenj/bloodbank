@@ -446,6 +446,10 @@ def dispatch(concern: str, raw: dict) -> dict:
         if not text:
             return result("skipped", reason)
         return result("succeeded", reason, context_output(text, cli, native))
+    if concern in {"ticket-intake", "ticket-intake-line"}:
+        # BB-103..105: Krebs hears about every counted turn and decides which ticket the session works on.
+        from ticket_intake import handle as ticket_intake
+        return ticket_intake(concern, raw, cli, native)
     if concern == "seat-voice":
         # I-17 phase 1: the reply to a prompt Jarad typed is spoken in his project PM's voice at his current seat.
         # Decides and hands off to a detached worker; never waits (seat_voice.py has the gates and the debounce).

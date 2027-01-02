@@ -1,6 +1,6 @@
 """Bounded, durable orchestration for a verified native operation.
 
-This module is not wired to a handler. All instances must use the same local
+`ticket_intake.py` uses it for Krebs. All instances must use the same local
 SQLite file and lock directory on a filesystem supporting flock and SQLite
 locking. IDs are opaque, already verified by the caller, and must not be reused
 for distinct operations. Never use prompt text or a working directory as an ID.
@@ -14,7 +14,7 @@ must never return RETRY_SAFE while a prior effect might still commit.
 
 The caller's deadline is an absolute time.monotonic() value. Work runs on a
 daemon thread: a timed-out callback cannot be cancelled and may finish later.
-Do not use this as a general job queue; the future adapter must bound its own
+Do not use this as a general job queue; an adapter must bound its own
 callback resources. Results must be JSON values; no input/prompt is stored.
 Records (including terminal ones) are deliberately retained: this helper does
 not own a safe retention horizon or a binding/provenance store.

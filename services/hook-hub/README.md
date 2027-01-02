@@ -68,6 +68,7 @@ explicit skips for absent project context or optional tools.
 | Zellij attention and Git checkpoint | OpenCode only; attention requires a Zellij pane, and the existing checkpoint project opt-out is preserved. |
 | Native-clock guard | Claude, Codex, Copilot, Kimi, Gemini, Hermes, OpenCode `pre_tool` on shell, file-write and `cronjob_manage` tools. Denies crontab writes, new `*.timer`/cron.d/launchd-interval files, `systemd-run --on-*`, `at`/`batch`, Hermes internal cron jobs. Candybar is the single clock; exemptions come from `candybar/deploy/scheduling-policy.json`. Standalone script (`native_clock_guard.py`): a deny is a real exit 2 + stderr, with stdout JSON for Gemini (trailer) and OpenCode. Antigravity has no `pre_tool` binding and is not guarded. |
 | Crank-keys guard | Hermes `pre_tool` on terminal and code tools. Denies `zellij action write-chars`/`write`/`paste`: an autonomous agent (Crank, a PM driving Workspace panes) types into a pane only through `~/.local/bin/zcrank-send`, which tags the text `[crank]` and checks the screen before and after. Standalone script (`crank_keys_guard.py`), real exit 2 + stderr, fails open. |
+| Ticket intake | Claude, Codex, Hermes, OpenCode `prompt_submit`, and Hermes `subagent_start`. Needs a certified agent process and a turn the publisher counted; otherwise it is skipped with the reason. The line shown to the agent is Claude only (see Ticket intake). |
 | Crank tag | Claude, Codex, Copilot, Kimi, Gemini, OpenCode `prompt_submit`. A prompt starting `[crank]`/`[crank relay]` gets the rule for weighing Crank's words as context (`concerns.py crank-tag`); session capture files such turns to Hindsight as "typed by Crank, not the operator". |
 
 Project Notebook, Nanoleaf, CodeGraph, Code Review Graph, Orca, CommonProject/PJangler projections,
@@ -571,12 +572,39 @@ the one check, and every path that would send words out honors it:
 | an edit to a covered file from an uncovered session | the session's buffer is deleted unsent and a `<cli>-<session>.opted-out` tombstone makes every later hook of that session skip |
 | jot flush (hub and sweep) | the jotfile is left on disk; no normalizer call, no retain; `jot-flush.jsonl` logs `operator_memory_opt_out` |
 | bus events (`agent-hooks/core/opt_out.py`, at the publisher seam) | events still publish, but prompts, replies, tool arguments and output are emptied and `content_redacted` is set, so turn-enricher, the rollups and the Dev Journal never see the words |
+| ticket intake (`ticket_intake.py`) | Krebs is told about the turn without its prompt, so a dispatch, a parent or an earlier binding still gives it a ticket; nothing is matched on words |
 
 The briefing still runs: it reads standing models of the cwd's bank and sends
 no prompt text. Batches confirmed before a marker existed, or before a session
 touched a covered file, are not recalled; delete them with
 `hindsight document delete <bank> <document-id>`. Other writers of session
 content that bypass both (the Hermes memory plugin, which serves Hermes profiles, not Claude or Codex sessions) do not read this marker.
+
+## Ticket intake
+
+Which ticket a session works on is Krebs's record (`krebs/binding/`, contract `krebs-i19-authority/3` §5.5). The hub
+only says what it saw, in `ticket_intake.py`:
+
+- **`ticket-intake`** (async, after the publisher) sends one `krebs authority session-intake` per counted turn: the
+  agent process and turn number, who typed the prompt (`origin_kind`), the prompt, and, where they apply, the folder's
+  board from `pj info`, the session whose shell started this one (the agent process's own first environment), the
+  Bloodbank sender of a Hermes turn, and Krebs's command id. On Hermes' `subagent_start` it sends `session-edge`.
+- **`ticket-intake-line`** (sync) gives the agent the one line Krebs answered with, once. A session's first prompt
+  waits up to 1.5 s for it; no other prompt does.
+
+Nothing here chooses a ticket, writes to a board or repairs a project record. A folder without a usable board is named
+as what it is (`no_project`, `no_board`, `trello`, `other_workspace`, `stale`, `conflict`, `unavailable`); Krebs says so
+once and the session goes on.
+
+A turn is one operation, however often Hermes repeats its hook. The request is queued under
+`$XDG_STATE_HOME/33god/hook-hub/ticket-intake/pending/` before it is sent and goes through `intake_execution.py`: after
+an uncertain send the next intake of any session asks Krebs for the first answer and otherwise sends the same request
+again, for up to a day. Nothing waits on this path: with Krebs, PJangler or the disk unavailable the turn goes ahead.
+
+Receipts carry only the outcome. `ticket_bound`, `ticket_carried`, `ticket_inherited`, `ticket_unchanged`, `ticket_ask`
+and `ticket_none` are Krebs's answers; `krebs_undecided` is queued for another try; `process_not_certified`,
+`turn_not_counted` and `harness_unknown_to_krebs` are sessions that stay unattributed. `TICKET_INTAKE=0` in an agent's
+environment switches both rows off for it, `.agents/local.json` `hooks.disabled` for a project.
 
 ## Hindsight session write-back
 
