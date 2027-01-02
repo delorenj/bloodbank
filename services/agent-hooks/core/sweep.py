@@ -160,6 +160,9 @@ def sweep_once(conn: Connection, *, now_ms: float | None = None,
                 continue
 
         if observable:
+            # Record the positive liveness observation separately from activity;
+            # an older sweeper snapshot must not reap this newly observed worker.
+            _fire(conn, scope, "observe_alive", h, live_key, prefix=prefix)
             # Proven alive: keep the row warm so a long-running agent does not
             # expire out of the table mid-task. Only a real state change goes
             # through the arbiter; this is just a TTL touch.

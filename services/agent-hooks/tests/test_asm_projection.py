@@ -189,6 +189,99 @@ class ProjectionTest(unittest.TestCase):
         with Connection(self.redis.url) as c:
             self.assertEqual(c.command('XLEN', f'{self.prefix}asm:subscription:{self.scope}'), 1)
 
+    def test_superseded_session_cannot_take_over(self):
+        def send(kind, sid, event, tool='', **kw):
+            asm.record('hermes', kind, None, {'tool_call_id': tool}, prefix=self.prefix,
+                       native_session_id=sid, event_id=event, **kw)
+        start, req, done = ('bloodbank.agent.session.started', 'bloodbank.agent.tool.requested',
+                            'bloodbank.agent.tool.completed')
+        send(start, 'A', 'as', employee='old')
+        send(req, 'A', 'ar', 'a')
+        send(start, 'B', 'bs', employee='current', parent_scope='parent')
+        send(req, 'B', 'br', 'b')
+        for kind, event, tool, kw in ((done, 'ad', 'a', {}),
+                ('bloodbank.conversation.turn.completed', 'aq', '', {}),
+                (req, 'ar2', 'late', {}),
+                ('bloodbank.agent.session.ended', 'ae', '', {'hook_name': 'on_session_finalize'}),
+                (start, 'as2', '', {})):
+            send(kind, 'A', event, tool, **kw)
+            row = self.read()
+            self.assertEqual((row['session'], row['employee'], row['parent_scope']), ('B', 'current', 'parent'))
+            self.assertEqual(row['lanes']['main']['primary'], ['session', 'working'])
+        send(start, 'C', 'cs')
+        self.assertEqual(self.read()['session'], 'C')
+
+    def test_existing_history_adopted_on_noop(self):
+        with Connection(self.redis.url) as c:
+            asm.fire(c, self.scope, 'start', {'cli': 'hermes', 'basis': 'agent-env', 'profile': 'example'}, prefix=self.prefix)
+            stream, key = f'{self.prefix}asm:t:{self.scope}', f'{self.prefix}asm:a:{self.scope}'
+            self.assertGreater(c.command('TTL', stream), 0)
+            self.emit('bloodbank.agent.session.started', event='adopt')
+            self.assertEqual(c.command('XLEN', stream), 1)
+            self.assertEqual(c.command('TTL', stream), -1)
+            c.command('HSET', key, 'basis', 'sid', 'pid', 0)
+            activity = int(c.command('HGET', key, 'activity_ms'))
+            asm.configure_projection(c, self.scope, {'version': 1, 'derived': {}, 'inactivity_ms': 1000}, prefix=self.prefix)
+            sweep.sweep_once(c, now_ms=activity + 1000, discover=False, prefix=self.prefix)
+            self.assertEqual(self.read()['status'], 'expired')
+            self.assertEqual(c.command('TTL', stream), -1)
+            self.assertEqual(c.command('XLEN', stream), 1)
+
+    def test_interleaved_discovery_fences_stale_expiry(self):
+        self.emit('bloodbank.agent.session.started', event='s')
+        discovered = {'cli': 'hermes', 'profile': 'example', 'pid': 12345, 'starttime': 99,
+                      'scope': self.scope, 'cwd': '', 'session': '', 'pane': ''}
+        with Connection(self.redis.url) as c:
+            key = f'{self.prefix}asm:a:{self.scope}'
+            asm.configure_projection(c, self.scope, {'version': 1, 'derived': {}, 'inactivity_ms': 1000}, prefix=self.prefix)
+            activity = int(c.command('HGET', key, 'activity_ms'))
+            original = asm.fire
+            observed = []
+            def interleave(conn, scope, signal, h, *args, **kwargs):
+                if signal == 'expire':
+                    with mock.patch.object(asm, 'fire', original), mock.patch.object(sweep.agent_discovery, 'discover', return_value=[discovered]), mock.patch.object(sweep, '_alive', return_value=True):
+                        observed.append(sweep.sweep_once(conn, now_ms=activity + 1000, discover=True, prefix=self.prefix))
+                return original(conn, scope, signal, h, *args, **kwargs)
+            with mock.patch.object(asm, 'fire', side_effect=interleave):
+                outer = sweep.sweep_once(c, now_ms=activity + 1000, discover=False, prefix=self.prefix)
+            self.assertEqual(observed[0]['found'], 1)
+            self.assertEqual(outer['reaped'], 0)
+            self.assertEqual(self.read()['status'], 'resolved')
+            self.assertEqual(int(c.command('HGET', key, 'activity_ms')), activity)
+            self.assertEqual(sweep.sweep_once(c, now_ms=activity + 2000, discover=False, prefix=self.prefix)['reaped'], 1)
+            self.assertEqual(self.read()['status'], 'expired')
+
+    def test_publisher_hub_and_standalone_native_completion_identity(self):
+        adapter = HermesAdapter()
+        original = asm.record
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {'BB_HOOK_HUB': 'off', 'BLOODBANK_ENABLED': 'true', 'XDG_STATE_HOME': tmp}), \
+                 mock.patch.object(adapter, 'get_session_path', return_value=Path(tmp) / 'session.json'), \
+                 mock.patch.object(adapter, 'log'), mock.patch.object(publisher, 'publish_stored', return_value={'stream': 'TEST', 'seq': 1}), \
+                 mock.patch('core.attribution._read_snapshot', return_value={'projects': {}}), \
+                 mock.patch('core.attribution.verified_workspace_project', return_value='one'), \
+                 mock.patch.object(asm, 'record', wraps=lambda *a, **kw: original(*a, prefix=self.prefix, **kw)):
+                def run(name, payload, event=None):
+                    if event is None: os.environ.pop('BB_HOOK_EVENT_ID', None)
+                    else: os.environ['BB_HOOK_EVENT_ID'] = event
+                    with mock.patch.object(adapter, 'read_payload', return_value=payload):
+                        self.assertEqual(publisher.run(adapter, ['publish.py', name]), 0)
+                for mode in ('standalone', 'hub'):
+                    sid = mode + '-session'
+                    pin = lambda i: f'00000000-0000-4000-8000-{i:012d}' if mode == 'hub' else None
+                    run('on_session_start', {'session_id': sid}, pin(1))
+                    with Connection(self.redis.url) as c:
+                        asm.configure_projection(c, self.scope, {'version': 1, 'derived': {}, 'subscriptions': {'five': {'projects': ['one', 'two'], 'threshold': 5}}}, prefix=self.prefix)
+                    for i in range(6):
+                        payload = {'session_id': sid, 'tool_call_id': f'tool-{i}'}
+                        run('pre_tool_call', payload, pin(10 + i * 2))
+                        run('pre_tool_call', payload, pin(10 + i * 2))
+                        run('post_tool_call', payload, pin(11 + i * 2))
+                        run('post_tool_call', payload, pin(11 + i * 2))
+                        with Connection(self.redis.url) as c:
+                            self.assertEqual(c.command('XLEN', f'{self.prefix}asm:subscription:{self.scope}'), (0 if mode == 'standalone' else 1) + (1 if i >= 4 else 0))
+                    self.assertEqual(self.read()['subscriptions']['five'], {'count': 5, 'fired': True})
+
     def test_identity_ceiling_refuses_without_evicting(self):
         import hashlib
         self.emit('bloodbank.agent.session.started', event='s')
@@ -355,6 +448,13 @@ class ProjectionTest(unittest.TestCase):
     def test_schema_parity_and_pinned_event_carriage(self):
         import jsonschema
         schema = json.loads((SERVICE / 'schemas/asm-state-config.v1.json').read_text())
+        for invalid in ({'version': 1, 'derived': {'valid\n': {'primary': 'working'}}},
+                        {'version': 1, 'derived': {}, 'subscriptions': {'sub': {'projects': ['one\n'], 'threshold': 1}}}):
+            with self.assertRaises(ValueError): asm.validate_projection_config(invalid)
+            self.assertFalse(jsonschema.Draft202012Validator(schema).is_valid(invalid))
+        for valid in ({'version': 1.0, 'derived': {}}, {'version': 1, 'derived': {}, 'inactivity_ms': 1000.0}):
+            self.assertTrue(jsonschema.Draft202012Validator(schema).is_valid(valid))
+            asm.validate_projection_config(valid)
         jsonschema.Draft202012Validator.check_schema(schema)
         jsonschema.validate(asm.DEFAULT_DERIVED, schema)
         for invalid in ({}, {'version': 1, 'derived': {'a': {'primary': 'working', 'min_projects': True}}},

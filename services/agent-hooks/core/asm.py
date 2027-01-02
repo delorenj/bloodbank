@@ -398,6 +398,16 @@ DEFAULT_DERIVED = {
 def validate_projection_config(config: object) -> dict:
     """Validate the deliberately small schema without adding a runtime dependency."""
     import re
+    import math
+    def normalize(value):
+        if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+            return int(value)
+        if isinstance(value, dict):
+            return {key: normalize(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [normalize(item) for item in value]
+        return value
+    config = normalize(config)
     if not isinstance(config, dict) or not {"version", "derived"} <= set(config) or not set(config) <= {"version", "derived", "subscriptions", "inactivity_ms"} or type(config["version"]) is not int or config["version"] != 1:
         raise ValueError("invalid ASM config")
     inactivity = config.get("inactivity_ms", 86400000)
@@ -432,7 +442,7 @@ def validate_projection_config(config: object) -> dict:
 
 def configure_projection(conn: Connection, scope: str, config: dict, *, prefix: str = "") -> None:
     """Install declarations on an existing scope; changes start a new counter generation."""
-    validate_projection_config(config)
+    config = validate_projection_config(config)
     key = f"{prefix}asm:a:{scope}"
     body = json.dumps(config, sort_keys=True, separators=(",", ":"))
     script = """if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
@@ -559,6 +569,7 @@ def fire(conn: Connection, scope: str, signal: str, h: dict,
         "projection_v1": bool(h.get("projection_v1")),
         "expected_activity": expected_activity, "expire_before": expire_before,
         "expected_revision": h.get("activity_seq", "0"),
+        "expected_liveness": h.get("liveness_seq", "0"),
     }
     keys = [f"{prefix}asm:a:{scope}", f"{prefix}asm:t:{scope}",
             f"{prefix}asm:lane:{scope}",
@@ -613,6 +624,12 @@ def record(cli: str, ce_type: str | None, alert_kind: str | None,
         zsess = os.environ.get("ZELLIJ_SESSION_NAME", "")
         zpane = os.environ.get("ZELLIJ_PANE_ID", "")
 
+        tool_id = _field(payload, "tool_call_id", "tool_use_id", "toolCallId", "toolUseId")
+        lane = _lane(signal, payload)
+        if not event_id and native_session_id and tool_id and signal in ("tool_req", "tool_done", "fail"):
+            phase = "request" if signal == "tool_req" else "completion"
+            identity = json.dumps([cli, native_session_id, lane, tool_id, phase], separators=(",", ":"))
+            event_id = "native-tool:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
         meta = {
             "cli": cli, "pid": pid, "starttime": starttime, "cwd": cwd,
             "basis": basis, "zellij_session": zsess, "zellij_pane": zpane,

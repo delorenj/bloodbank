@@ -60,10 +60,15 @@ local prefix = string.sub(hkey, 1, #hkey - #'asm:a:' - #scope)
 local configkey = prefix .. 'asm:config:' .. scope
 local cur = sk.hgetall(hkey)
 if not cur['projection_config'] then cur['projection_config'] = redis.call('GET', configkey) end
+if sig == 'observe_alive' then
+  if redis.call('EXISTS', hkey) == 1 then redis.call('HINCRBY', hkey, 'liveness_seq', 1) end
+  return nil
+end
 if sig == 'expire' then
   local activity = tonumber(cur['activity_ms']) or 0
   if activity > 0 and activity == tonumber(meta.expected_activity) and activity <= tonumber(meta.expire_before)
-     and (cur['activity_seq'] or '0') == tostring(meta.expected_revision or '0') then
+     and (cur['activity_seq'] or '0') == tostring(meta.expected_revision or '0')
+     and (cur['liveness_seq'] or '0') == tostring(meta.expected_liveness or '0') then
     redis.call('DEL', hkey, lkey)
     redis.call('ZREM', live, scope)
     if pidx ~= '' and redis.call('GET', pidx) == scope then redis.call('DEL', pidx) end
@@ -122,6 +127,23 @@ if meta.projection_v1 == true then
   local fence = prefix .. 'asm:session:' .. redis.sha1hex(scope .. '\0' .. sid)
   local eventkey = fence .. ':events'
   local eid = s(meta.event_id)
+  if meta.hook_activity == true and sid ~= '' and (redis.call('HGET', fence, 'terminal') == '1' or redis.call('HGET', fence, 'superseded') == '1') then return nil end
+  if meta.hook_activity == true and sid ~= '' and eid ~= '' and redis.call('SISMEMBER', eventkey, eid) == 1 then return nil end
+  if meta.hook_activity == true and sid ~= '' and eid ~= '' and redis.call('SCARD', eventkey) >= 100000 then
+    redis.call('HSET', fence, 'accounting', 'refused_identity_limit')
+    return cjson.encode({asm_refused = 'identity_limit', scope = scope})
+  end
+  if meta.hook_activity == true and sid ~= '' then
+    local ownerkey = prefix .. 'asm:owner:' .. scope
+    local owner = redis.call('GET', ownerkey) or cur['session_id'] or ''
+    if redis.call('HGET', fence, 'superseded') == '1' then return nil end
+    if owner ~= '' and owner ~= sid then
+      if sig ~= 'start' and sig ~= 'prompt' then return nil end
+      local oldfence = prefix .. 'asm:session:' .. redis.sha1hex(scope .. '\0' .. owner)
+      redis.call('HSET', oldfence, 'superseded', '1')
+    end
+    redis.call('SET', ownerkey, sid)
+  end
   if meta.hook_activity == true and sid ~= '' and eid ~= '' then
     if redis.call('SISMEMBER', eventkey, eid) == 1 or redis.call('HGET', fence, 'terminal') == '1' then return nil end
     if redis.call('SCARD', eventkey) >= 100000 then
@@ -521,6 +543,7 @@ local function reap()
   if pidx ~= '' and redis.call('GET', pidx) == scope then redis.call('DEL', pidx) end
 end
 
+if meta.projection_v1 == true then redis.call('PERSIST', tkey) end
 if prev == level then
   -- `gone` is terminal, so reap even on the (rare) repeat observation rather
   -- than leaving a dead row pinned in the table forever.
