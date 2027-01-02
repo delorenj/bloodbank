@@ -96,8 +96,7 @@ const extractor = node('Extract and classify findings', 'n8n-nodes-base.httpRequ
   authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth',
   sendHeaders: true,
   headerParameters: { parameters: [{ name: 'X-AutomaticAI-Session-Id',
-    value: "={{ (() => { const id = $('Find reports to process').isExecuted ? $('Find reports to process').first().json.body?.candybar?.invocationId : ''; return typeof id === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(id) ? id : 'n8n-' + $execution.id; })() }}" },
-    { name: 'X-AutomaticAI-Parent-Session-Id', value: "={{ (() => { const id = $('Find reports to process').isExecuted ? $('Find reports to process').first().json.body?.candybar?.invocationId : ''; return typeof id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id) ? id : ''; })() }}" }] },
+    value: "={{ (() => { const id = $('Find reports to process').isExecuted ? $('Find reports to process').first().json.body?.candybar?.invocationId : ''; return typeof id === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(id) ? id : 'n8n-' + $execution.id; })() }}" }] },
   sendBody: true, contentType: 'json', specifyBody: 'json',
   jsonBody: '={{ JSON.stringify($json.llm_request) }}',
   // The request streams for ~200 s on auto/fast; finish before the next 5-minute tick.

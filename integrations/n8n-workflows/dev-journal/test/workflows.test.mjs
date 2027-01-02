@@ -106,15 +106,7 @@ test('gateway requests use the Candybar invocation or the execution id', () => {
   assert.equal(run(true, 'invalid id'), 'n8n-123');
   assert.equal(run(false, ''), 'n8n-123');
   assert.notEqual(run(false, '', '123'), run(false, '', '124'));
-  const parent = node.parameters.headerParameters.parameters.find((item) => item.name === 'X-AutomaticAI-Parent-Session-Id');
-  const evalParent = new Function('$', `return (${parent.value.slice(3, -2)});`);
-  const parentFor = (isExecuted, id) => evalParent(() => ({
-    isExecuted, first: () => ({ json: { body: { candybar: { invocationId: id } } } }),
-  }));
-  const uuid = '12345678-1234-1234-1234-123456789abc';
-  assert.equal(parentFor(true, uuid), uuid);
-  assert.equal(parentFor(true, 'invalid'), '');
-  assert.equal(parentFor(false, uuid), '');
+  assert.equal(node.parameters.headerParameters.parameters.length, 1);
 });
 
 test('generated workflows have valid graph, deterministic IDs, and compilable Code nodes', () => {
