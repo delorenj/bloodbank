@@ -30,6 +30,10 @@ CREATE TABLE IF NOT EXISTS gmail_seen (
   outcome TEXT NOT NULL,
   seen_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gmail_watches (
+  handle TEXT PRIMARY KEY,
+  since_epoch REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS routes (
   detection_id TEXT PRIMARY KEY,
   watch_id TEXT NOT NULL,
@@ -179,6 +183,22 @@ class State:
                 "INSERT OR REPLACE INTO gmail_seen VALUES(?,?,?,?)",
                 (message_id, event_id, outcome, time.time()),
             )
+
+    def gmail_since(self, added: dict[str, float]) -> dict[str, float]:
+        """When each watched address or subject phrase started. `added` maps it to its file's save time, used
+        the first time it is seen. The first poll ever takes everything, so no watch that predates this
+        table loses mail."""
+        try:
+            with self.connect() as db:
+                known = dict(db.execute("SELECT handle, since_epoch FROM gmail_watches").fetchall())
+                new = {h: (at if known else 0.0) for h, at in added.items() if h not in known}
+                if new and not self.read_only:
+                    db.executemany("INSERT OR IGNORE INTO gmail_watches VALUES(?,?)", sorted(new.items()))
+        except sqlite3.OperationalError:
+            if not self.read_only:
+                raise
+            return dict.fromkeys(added, 0.0)  # a read-only look at a database from before this table
+        return {h: known.get(h, new.get(h, 0.0)) for h in added}
 
     # --- sink ---------------------------------------------------------------
 

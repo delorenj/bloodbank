@@ -334,12 +334,21 @@ def parse_target(document: dict, path: Path) -> Target:
     )
 
 
+def _in_linked_worktree(path: Path) -> bool:
+    """True for a target file in a temporary `git worktree` copy of a repo. The repo's own checkout holds the
+    live one; a copy would be a duplicate id, or silently win over it. A submodule's `.git` file is not one."""
+    try:
+        return "/worktrees/" in (path.parent.parent / ".git").read_text()
+    except (OSError, UnicodeDecodeError):
+        return False  # a normal checkout (.git is a directory) or no repo at all
+
+
 def discover(globs: list[str]) -> list[Path]:
     found: dict[str, Path] = {}
     for pattern in globs:
         for name in glob.glob(os.path.expanduser(pattern.strip())):
             path = Path(name)
-            if path.is_file():
+            if path.is_file() and not _in_linked_worktree(path):
                 found[str(path.resolve())] = path.resolve()
     return [found[k] for k in sorted(found)]
 

@@ -51,6 +51,19 @@ def topic_phrases(targets: list[Target]) -> set[str]:
     return {phrase for target in targets for phrase in target.subject_any}
 
 
+def watch_times(targets: list[Target]) -> dict[str, float]:
+    """Every watched address and `subject:<phrase>` with the save time of its (oldest) target file."""
+    out: dict[str, float] = {}
+    for target in targets:
+        try:
+            saved = target.path.stat().st_mtime
+        except OSError:
+            saved = 0.0
+        for key in [*target.email, *(f"subject:{p}" for p in target.subject_any)]:
+            out[key] = min(out.get(key, saved), saved)
+    return out
+
+
 class _Text(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -164,6 +177,7 @@ async def poll(targets: list[Target], gog: Gog, state, publisher, *, validate=en
     if not queries:
         summary["note"] = "no target has an email handle or a topic"
         return summary
+    since = state.gmail_since(watch_times(targets))
     hits: dict[str, dict] = {}
     for query in queries:
         for hit in gog.search(query):
@@ -182,8 +196,18 @@ async def poll(targets: list[Target], gog: Gog, state, publisher, *, validate=en
             log("gmail_fetch_failed", message_id=message_id, error=str(exc)[:200])
             continue
         subject = (message.get("headers") or {}).get("subject") or (message.get("headers") or {}).get("Subject")
-        on_topic = subject_phrase(subject if isinstance(subject, str) else None, phrases) is not None
-        if envelope["data"]["sender"]["handle"] not in emails and not on_topic:
+        subject = subject if isinstance(subject, str) else None
+        sender = envelope["data"]["sender"]["handle"]
+        if sender in emails or subject_phrase(subject, phrases) is not None:
+            # Mail from before the watch was set up is history, not news: never ring the operator for it.
+            received = datetime.fromisoformat(envelope["data"]["received_at"].replace("Z", "+00:00")).timestamp()
+            live = {p for p in phrases if since[f"subject:{p}"] <= received}
+            if not (sender in emails and since[sender] <= received) and subject_phrase(subject, live) is None:
+                summary["skipped"] += 1
+                if not dry_run:
+                    state.mark_gmail(message_id, None, "before_watch")
+                continue
+        else:
             # Gmail's from: and subject: are looser than an exact match; never publish mail no target asked for.
             summary["skipped"] += 1
             if not dry_run:

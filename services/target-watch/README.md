@@ -410,6 +410,9 @@ when testing alongside real watches. The matcher and sink reload target files
 within 30 s, with no restart. A synthetic probe does not change Jim's client
 watch, Telegram ticket notification, SIP ring or cooldown.
 
+A file inside a linked `git worktree` is ignored: only the repo's own checkout
+counts, so a temporary copy can't duplicate or replace a live watch.
+
 Put real targets in the client's own repo under `.watch/`, never in this one:
 this repo is public.
 
@@ -511,7 +514,9 @@ through Cloudflare forwarding. Each run searches
 from:(<every target email>) newer_than:2d in:anywhere -in:sent -in:drafts
 ```
 
-skips message ids it has already seen, fetches each new message and publishes
+skips message ids it has already seen and mail that arrived before the watch was
+set up (the save time of its target file, kept per address and phrase in
+`gmail_watches`), so a new target never rings for old mail. It fetches each new message and publishes
 it exactly per `messaging.email.received`: the sender's address and name, the
 first `To:`, `content.text` as subject plus plain-text body (capped at 8000
 characters), `thread_id` = Gmail threadId and `message_id` = Gmail id. A message
