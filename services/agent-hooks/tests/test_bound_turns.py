@@ -118,6 +118,31 @@ def test_a_submit_from_before_the_last_counted_one_gets_no_number(claude):
     assert turn(claude.submit(at(20)))[1] == 2
 
 
+def test_two_processes_in_one_session_never_share_a_number(claude):
+    other = (11, 200, "claude")
+    seen = [turn(claude.submit(at(n), process=who))[:2] for n, who in enumerate(
+        ((10, 100, "claude"), other, (10, 100, "claude"), other))]
+    assert seen == [("10:100", 1), ("11:200", 1), ("10:100", 2), ("11:200", 2)]
+
+
+def test_a_retry_keeps_its_number_after_a_newer_submit_went_out(claude):
+    event_id = str(uuid.uuid4())
+    with mock.patch.object(publisher, "publish_stored", side_effect=OSError("bus down")):
+        claude.submit(at(0), event_id=event_id)
+    assert turn(claude.submit(at(5))) == ("10:100", 2, at(5))
+    assert turn(claude.submit(at(0), event_id=event_id)) == ("10:100", 1, at(0))
+    assert turn(claude.submit(at(9)))[1] == 3
+
+
+def test_a_late_reply_is_of_the_turn_it_names(monkeypatch, tmp_path):
+    codex = Producer(monkeypatch, tmp_path, "codex")
+    process = (30, 400, "codex")
+    for n, name in enumerate("ab"):
+        codex.submit(at(n), process=process, turn_id=name)
+    assert turn(codex.hook("Stop", at(5), process=process, turn_id="a")) == ("30:400", 1, at(0))
+    assert turn(codex.hook("Stop", at(6), process=process, turn_id="never-seen")) == ("30:400", None, None)
+
+
 @pytest.mark.parametrize("process", [("", "", ""), (10, "", "claude"), (10, 100, ""), (10, 100, "zellij"), (10, 100, "systemd"),
                                      (10, 100, "claude-desktop"), (0, 100, "claude"), ("10\n", 100, "claude")])
 def test_an_ancestor_that_is_not_this_cli_certifies_nothing(claude, process):
@@ -164,6 +189,11 @@ def test_a_stale_pid_hint_does_not_override_the_captured_agent(monkeypatch):
         monkeypatch.setenv(key, value)
     with mock.patch.object(asm, "proc_stat", side_effect=lambda p: {10: ("claude", 1, 100), 20: ("claude", 1, 200)}.get(p)):
         assert asm.resolve_scope("claude", {}) == ("claude:p:10.100", "proc-captured", 10, 100)
+
+
+@pytest.mark.parametrize(("cli", "comm"), [("claude", "claude-desktop"), ("codex", "codex-update-ma"), ("copilot", "ghostty")])
+def test_a_program_whose_name_only_begins_like_the_cli_is_no_agent(cli, comm):
+    assert not asm._matches(comm, cli) and asm._matches(cli, cli)
 
 
 def test_a_versioned_binary_is_the_agent_its_install_directory_names(monkeypatch):

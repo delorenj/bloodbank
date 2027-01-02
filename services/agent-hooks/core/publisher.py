@@ -100,10 +100,10 @@ def session_incarnation(cli: str) -> str:
 
     Certified only when that process is this CLI by name: the nearest ancestor that is no shell can also be a
     terminal or systemd. The name comes from bb-hook too, because the process may have exited since."""
-    from core.asm import COMM_FOR_CLI
+    from core.asm import _matches
 
     pid, start, comm = (os.environ.get(f"BB_HOOK_AGENT_{k}", "") for k in ("PID", "START", "COMM"))
-    if re.fullmatch(r"[1-9][0-9]*", pid) and re.fullmatch(r"[0-9]+", start) and comm in COMM_FOR_CLI.get(cli, (cli,)):
+    if re.fullmatch(r"[1-9][0-9]*", pid) and re.fullmatch(r"[0-9]+", start) and _matches(comm, cli):
         return f"{pid}:{start}"
     return UNCERTIFIED
 
@@ -419,7 +419,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
                     if seen_at:
                         data.update(session.bound_turn(incarnation, submitted_at=seen_at, native_turn_id=native_turn))
                 elif ce_type == TURN_TYPES[1]:
-                    data.update(session.bound_turn(incarnation))
+                    data.update(session.bound_turn(incarnation, native_turn_id=native_turn))
             if ce_type == "bloodbank.agent.session.started":
                 # Hermes cron runs in a separate gateway: only its hook payload
                 # can carry the initiating CLI's invocation, not the gateway env.

@@ -165,8 +165,8 @@ def proc_stat(pid: int) -> tuple[str, int, int] | None:
 
 
 def _matches(comm: str, cli: str) -> bool:
-    wanted = COMM_FOR_CLI.get(cli, (cli,))
-    return any(comm == w or comm.startswith(w) for w in wanted)
+    """By its whole name: claude-desktop and codex-update-manager are no agents."""
+    return comm in COMM_FOR_CLI.get(cli, (cli,))
 
 
 def session_scope(cli: str, native_id: str) -> str:

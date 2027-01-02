@@ -62,6 +62,10 @@ def git_commits_since(since_iso: str, cwd: str | None = None) -> list[str]:
     return [line for line in out.splitlines() if line.strip()]
 
 
+# Enough to know a turn again when its hook is retried or its reply comes late.
+RECENT_TURNS = 32
+
+
 class SessionState:
     """File-backed per-CLI session state.
 
@@ -73,8 +77,8 @@ class SessionState:
         turn_number     — bumped on each tool-use event
         conversation_turn_number, current_turn_id — prompt/response identity
         turn_replies    — replies the current turn has had
-        bound_turn      — {incarnation, seq, submitted_at, native_turn_id} of the last turn counted for the
-                          agent process that holds the session (krebs-i19-authority/3 §5.4)
+        bound_turns     — by agent process that held the session, its counted turns (krebs-i19-authority/3 §5.4):
+                          {count, recent: the last of them as {seq, submitted_at, native_turn_id}}
         tools_used      — name → count
     """
 
@@ -128,7 +132,7 @@ class SessionState:
         reissued `<session>:turn:1`, so every consumer that pairs a prompt with its reply by turn id saw one turn
         with many prompts, and a reply that finished after a mid-turn compaction landed on the wrong turn."""
         if previous and previous.get("session_id") == fresh["session_id"]:
-            for key in ("conversation_turn_number", "current_turn_id", "turn_replies", "bound_turn", "prepared_publication"):
+            for key in ("conversation_turn_number", "current_turn_id", "turn_replies", "bound_turns", "prepared_publication"):
                 if key in previous:
                     fresh[key] = previous[key]
         return fresh
@@ -187,34 +191,35 @@ class SessionState:
         self._data["current_turn_id"] = native_turn_id or f"{self.session_id}:turn:{self.conversation_turn_number}"
         self._data["turn_replies"] = 0
         self._note_step(event_id, "turn")
-        before = self._data.get("bound_turn")
+        before = self._data.get("bound_turns")
         if incarnation and submitted_at:
             self._bind_turn(incarnation, submitted_at, native_turn_id)
         if not self._save():
             # A number nobody remembers would be given out twice.
-            self._data["bound_turn"] = before
+            self._data["bound_turns"] = before
         return self.current_turn_id
 
     def _bind_turn(self, incarnation: str, submitted_at: str, native_turn_id: str | None) -> None:
-        last = self._data.get("bound_turn") or {}
-        same_process = last.get("incarnation") == incarnation
-        if same_process and native_turn_id and last.get("native_turn_id") == native_turn_id:
-            return  # Hermes calls its hook once per model call: still the same turn
-        if last and submitted_at < last["submitted_at"]:
+        if self.bound_turn(incarnation, submitted_at=submitted_at, native_turn_id=native_turn_id):
+            return  # a retry, or Hermes, which calls its hook once per model call: still the same turn
+        held = self._data.get("bound_turns") or {}
+        mine = held.get(incarnation) or {"count": 0, "recent": []}
+        if mine["recent"] and submitted_at < mine["recent"][-1]["submitted_at"]:
             return  # a late replay; numbering it now would put it after turns it came before
-        self._data["bound_turn"] = {"incarnation": incarnation, "seq": last["seq"] + 1 if same_process else 1,
-                                    "submitted_at": submitted_at, "native_turn_id": native_turn_id}
+        turn = {"seq": mine["count"] + 1, "submitted_at": submitted_at, "native_turn_id": native_turn_id}
+        # Every process keeps its count: two can hold one session in turns, and neither may start at 1 again.
+        self._data["bound_turns"] = {**held, incarnation: {
+            "count": turn["seq"], "recent": [*mine["recent"], turn][-RECENT_TURNS:]}}
 
     def bound_turn(self, incarnation: str, *, submitted_at: str | None = None,
                    native_turn_id: str | None = None) -> dict[str, Any]:
-        """{turn_seq, submitted_at} of this process's open turn, or {}. For a submit, only when it is that turn."""
-        last = self._data.get("bound_turn") or {}
-        if last.get("incarnation") != incarnation:
-            return {}
-        if submitted_at and last["submitted_at"] != submitted_at and not (
-                native_turn_id and last.get("native_turn_id") == native_turn_id):
-            return {}
-        return {"turn_seq": last["seq"], "submitted_at": last["submitted_at"]}
+        """{turn_seq, submitted_at} of one counted turn of this process, or {}: the one with this id from the
+        harness, else the one submitted then, else (a reply that names no turn) the last."""
+        recent = ((self._data.get("bound_turns") or {}).get(incarnation) or {}).get("recent", [])
+        found = [turn for turn in recent if (
+            turn["native_turn_id"] == native_turn_id if native_turn_id
+            else submitted_at in (None, turn["submitted_at"]))]
+        return {"turn_seq": found[-1]["seq"], "submitted_at": found[-1]["submitted_at"]} if found else {}
 
     def end_turn(self, native_turn_id: str | None = None, *, event_id: str | None = None) -> bool:
         """Count the reply being published. True when it had no prompt: the current turn already had its reply.
