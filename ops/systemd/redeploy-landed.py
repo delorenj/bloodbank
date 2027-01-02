@@ -75,6 +75,10 @@ WATCH = {
     # landing needs a restart too: the DW-23 guard found this row missing.
     "hook-hub.service": ("services/agent-hooks/core", "schemas", "services/agent-hooks/codex_native.py",
                          "services/agent-hooks/cli_paths.py"),
+    # contract.py builds its closed operation list from the whole schema tree at start, through
+    # scripts/secret_topology_guard.py; the consumer's json and env file are read by ExecStart.
+    "bloodbank-ephemeral-mobile-deploy-hub-pair.service": (
+        "schemas", "scripts/secret_topology_guard.py", "ops/systemd/ephemeral-ingress"),
 }
 # target-watch (both units, WorkingDirectory services/target-watch): envelope.py puts services/agent-hooks on
 # sys.path and imports core.validate once, then match_service.py / sink.py call it on every envelope;
