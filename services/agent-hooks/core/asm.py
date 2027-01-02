@@ -36,7 +36,7 @@ from .statekit import Script
 
 # --- tunables --------------------------------------------------------------
 
-TTL_SECONDS   = int(os.environ.get("BLOODBANK_ASM_TTL", "900"))
+TTL_SECONDS   = int(os.environ.get("BLOODBANK_ASM_TTL", "172800"))
 LANE_GRACE_MS = 300_000      # a subagent lane older than this is presumed done
 ERR_GRACE_MS  = 30_000       # how long a failure keeps the row red
 ATTENTION_MS  = 1_800_000    # a BELL: capped at 30 min
@@ -398,8 +398,24 @@ DEFAULT_DERIVED = {
 def validate_projection_config(config: object) -> dict:
     """Validate the deliberately small schema without adding a runtime dependency."""
     import re
-    if not isinstance(config, dict) or set(config) != {"version", "derived"} or type(config["version"]) is not int or config["version"] != 1:
+    if not isinstance(config, dict) or not {"version", "derived"} <= set(config) or not set(config) <= {"version", "derived", "subscriptions", "inactivity_ms"} or type(config["version"]) is not int or config["version"] != 1:
         raise ValueError("invalid ASM config")
+    inactivity = config.get("inactivity_ms", 86400000)
+    if type(inactivity) is not int or not 1000 <= inactivity <= 2592000000:
+        raise ValueError("invalid inactivity threshold")
+    subscriptions = config.get("subscriptions", {})
+    if not isinstance(subscriptions, dict) or len(subscriptions) > 64:
+        raise ValueError("invalid subscriptions")
+    for name, rule in subscriptions.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
+            raise ValueError("invalid subscription name")
+        if not isinstance(rule, dict) or set(rule) != {"projects", "threshold"}:
+            raise ValueError("invalid subscription rule")
+        projects = rule["projects"]
+        if not isinstance(projects, list) or not 1 <= len(projects) <= 64 or any(not isinstance(x, str) or len(x) > 128 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", x) for x in projects) or len(set(projects)) != len(projects):
+            raise ValueError("invalid subscription projects")
+        if type(rule["threshold"]) is not int or not 1 <= rule["threshold"] <= 1000000:
+            raise ValueError("invalid subscription threshold")
     derived = config["derived"]
     if not isinstance(derived, dict) or len(derived) > 64:
         raise ValueError("invalid derived definitions")
@@ -414,14 +430,34 @@ def validate_projection_config(config: object) -> dict:
     return config
 
 
+def configure_projection(conn: Connection, scope: str, config: dict, *, prefix: str = "") -> None:
+    """Install declarations on an existing scope; changes start a new counter generation."""
+    validate_projection_config(config)
+    key = f"{prefix}asm:a:{scope}"
+    body = json.dumps(config, sort_keys=True, separators=(",", ":"))
+    script = """if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+    if redis.call('HGET', KEYS[1], 'projection_config') ~= ARGV[1] then
+      redis.call('HSET', KEYS[1], 'projection_config', ARGV[1])
+      redis.call('HDEL', KEYS[1], 'subscription_v1')
+      redis.call('EXPIRE', KEYS[1], ARGV[2])
+    end
+    return 1"""
+    lifetime = max(TTL_SECONDS, ((config.get("inactivity_ms", 86400000) + 999) // 1000) * 2)
+    if conn.command("EVAL", script, 1, key, body, lifetime) != 1:
+        raise ValueError("scope absent")
+
+
 def read_projection(conn: Connection, scope: str, *, prefix: str = "",
                     config: dict | None = None, now_ms: int | None = None) -> dict | None:
     """Read the arbiter's primary lanes and independently declared derived states."""
-    rules = validate_projection_config(DEFAULT_DERIVED if config is None else config)["derived"]
     raw = conn.command("HGETALL", f"{prefix}asm:a:{scope}")
     if not raw:
+        if conn.command("EXISTS", f"{prefix}asm:expired:{scope}"):
+            return {"scope": scope, "status": "expired"}
         return None
     h = dict(zip(raw[::2], raw[1::2]))
+    effective = config if config is not None else json.loads(h.get("projection_config") or "null") or DEFAULT_DERIVED
+    rules = validate_projection_config(effective)["derived"]
     if not h.get("projection_v1"):
         return {"scope": scope, "status": "unresolved", "legacy_state": h.get("state")}
     p = json.loads(h["projection_v1"])
@@ -448,7 +484,9 @@ def read_projection(conn: Connection, scope: str, *, prefix: str = "",
             "employee": h.get("projection_employee") or None,
             "parent_scope": h.get("projection_parent_scope") or None,
             "main_lane": main or None, "lanes": lanes,
-            "work_ms": work, "projects": projects}
+            "work_ms": work, "projects": projects,
+            "subscriptions": {name: {"count": item.get("count", 0), "fired": item.get("fired", False)}
+                              for name, item in json.loads(h.get("subscription_v1") or "{}").items()}}
 
 
 # --- entry point -----------------------------------------------------------
@@ -473,7 +511,8 @@ def _eval(conn: Connection, keys: list[str], args: list[object]) -> object:
 
 def fire(conn: Connection, scope: str, signal: str, h: dict,
          live_key: str | None = None, seen_key: str | None = None, *,
-         prefix: str = "") -> dict | None:
+         prefix: str = "", expected_activity: int | None = None,
+         expire_before: int | None = None) -> dict | None:
     """Push one signal for an EXISTING scope through asm.lua. The transition, or None.
 
     The proposer entry point for everything that is not a hook: the sweeper's
@@ -503,6 +542,7 @@ def fire(conn: Connection, scope: str, signal: str, h: dict,
         "session_id": h.get("session_id", ""), "last_role": "",
         "profile": h.get("profile", ""),
         "projection_v1": bool(h.get("projection_v1")),
+        "expected_activity": expected_activity, "expire_before": expire_before,
     }
     keys = [f"{prefix}asm:a:{scope}", f"{prefix}asm:t:{scope}",
             f"{prefix}asm:lane:{scope}",
@@ -570,7 +610,7 @@ def record(cli: str, ce_type: str | None, alert_kind: str | None,
             # Only set for an agent-env scope; the sweeper resolves liveness
             # from this profile's gateway unit rather than from a pid.
             "profile": scope.split(":a:", 1)[1] if ":a:" in scope else "",
-            "event_id": event_id or "", "projection_v1": True,
+            "event_id": event_id or "", "projection_v1": True, "hook_activity": True,
             "tool_id": _field(payload, "tool_call_id", "tool_use_id", "toolCallId", "toolUseId"),
             "project": project or "", "employee": employee or "",
             "parent_scope": parent_scope or "",

@@ -57,6 +57,18 @@ local nothing
 local now = sk.now_ms()
 
 local cur = sk.hgetall(hkey)
+if sig == 'expire' then
+  local activity = tonumber(cur['activity_ms']) or 0
+  if activity > 0 and activity == tonumber(meta.expected_activity) and activity <= tonumber(meta.expire_before) then
+    redis.call('DEL', hkey, lkey)
+    redis.call('ZREM', live, scope)
+    if pidx ~= '' and redis.call('GET', pidx) == scope then redis.call('DEL', pidx) end
+    local marker = string.sub(hkey, 1, #hkey - #'asm:a:' - #scope) .. 'asm:expired:' .. scope
+    redis.call('SET', marker, 'expired', 'EX', ttl)
+    return 'expired'
+  end
+  return nil
+end
 local function num(k) return tonumber(cur[k]) or 0 end
 
 -- Coerce anything into a value redis.call will accept.
@@ -102,6 +114,12 @@ if SURFACE[sig] and (prev == nil or prev == '') then return nil end
 -- The richer projection is part of this same atomic arbitration, not a second
 -- consumer fold. Legacy callers that omit the projection marker are unchanged.
 if meta.projection_v1 == true then
+  local configured_ttl = ttl
+  if cur['projection_config'] then
+    local valid, cfg = pcall(cjson.decode, cur['projection_config'])
+    if valid and type(cfg) == 'table' then configured_ttl = math.max(ttl, math.ceil((tonumber(cfg.inactivity_ms) or 86400000) / 1000) * 2) end
+  end
+  ttl = configured_ttl
   local p = { lanes = {}, projects = {}, events = {}, work_ms = 0, work_since = 0 }
   if cur['projection_v1'] then
     local ok, decoded = pcall(cjson.decode, cur['projection_v1'])
@@ -113,13 +131,12 @@ if meta.projection_v1 == true then
   local changed_session = incoming_sid ~= '' and cur['session_id'] and cur['session_id'] ~= '' and incoming_sid ~= cur['session_id'] and sig ~= 'session_end' and sig ~= 'gone'
   if changed_session then
     p = { lanes = {}, projects = {}, events = {}, work_ms = 0, work_since = 0 }
+    redis.call('HDEL', hkey, 'subscription_v1')
   end
+  local matched_completion = false
   local eid = s(meta.event_id)
   if eid ~= '' and p.events[eid] then return nil end
-  if eid ~= '' then
-    local event_count = tonumber(p.event_count) or 0
-    if event_count < 4096 then p.events[eid] = true; p.event_count = event_count + 1 end
-  end
+  if eid ~= '' then p.events[eid] = true end
   if p.work_since > 0 then p.work_ms = p.work_ms + math.max(0, now - p.work_since); p.work_since = 0 end
   local main = cur['main_lane'] or lane
   if main == '' or sig == 'start' then main = lane end
@@ -148,13 +165,44 @@ if meta.projection_v1 == true then
       if not found and #frames < 64 then table.insert(frames, id) end
     elseif sig == 'tool_done' or (sig == 'fail' and id ~= '') then
       if id ~= '' then
-        for i = #frames, 1, -1 do if frames[i] == id then table.remove(frames, i); break end end
+        for i = #frames, 1, -1 do if frames[i] == id then table.remove(frames, i); matched_completion = true; break end end
       elseif #frames > 0 then table.remove(frames) end
     end
   end
   local working = false
   for _, item in pairs(p.lanes) do if item.frames and #item.frames > 0 then working = true end end
   local project = s(meta.project)
+  if matched_completion and eid ~= '' and project ~= '' and cur['projection_config'] then
+    local ok, cfg = pcall(cjson.decode, cur['projection_config'])
+    if ok and type(cfg) == 'table' and type(cfg.subscriptions) == 'table' then
+      local subs_state = {}
+      if not changed_session and cur['subscription_v1'] then
+        local valid, existing = pcall(cjson.decode, cur['subscription_v1'])
+        if valid and type(existing) == 'table' then subs_state = existing end
+      end
+      for name, rule in pairs(cfg.subscriptions) do
+        local allowed = false
+        for _, candidate in ipairs(rule.projects) do if candidate == project then allowed = true end end
+        if allowed then
+          local state = subs_state[name] or { count = 0, fired = false, completed = {} }
+          state.completed = state.completed or {}
+          local identity = cjson.encode({target, id})
+          if not state.completed[identity] then
+            state.completed[identity] = true
+            state.count = (tonumber(state.count) or 0) + 1
+            if not state.fired and state.count >= rule.threshold then
+              state.fired = true
+              local subkey = string.sub(hkey, 1, #hkey - #'asm:a:' - #scope) .. 'asm:subscription:' .. scope
+              redis.call('XADD', subkey, 'MAXLEN', '~', maxlen, '*', 'name', name, 'event_id', eid, 'session_id', incoming_sid, 'project', project)
+              redis.call('EXPIRE', subkey, ttl)
+            end
+            subs_state[name] = state
+          end
+        end
+      end
+      redis.call('HSET', hkey, 'subscription_v1', cjson.encode(subs_state))
+    end
+  end
   if project ~= '' and working then p.projects[project] = true end
   if working then p.work_since = now end
   local prior_employee = (not changed_session and cur['projection_employee']) or ''
@@ -358,6 +406,11 @@ if sig == 'discover' and cur['basis'] ~= nil and cur['basis'] ~= ''
   basis_out = cur['basis']
 end
 
+if meta.hook_activity == true then
+  redis.call('HSET', hkey, 'activity_ms', s(now))
+  redis.call('DEL', string.sub(hkey, 1, #hkey - #'asm:a:' - #scope) .. 'asm:expired:' .. scope)
+end
+
 redis.call('HSET', hkey,
   'state', level, 'turn', s(turn), 'tools', s(tools), 'subs', s(subs),
   'blocked_until', s(blocked_until), 'gated_until', s(gated_until),
@@ -434,7 +487,7 @@ end
 if pidx ~= '' and level ~= 'gone' then redis.call('SET', pidx, scope, 'EX', ttl) end
 
 local function reap()
-  redis.call('DEL', hkey, tkey, lkey)
+  redis.call('DEL', hkey, lkey)
   redis.call('ZREM', live, scope)
   if pidx ~= '' and redis.call('GET', pidx) == scope then redis.call('DEL', pidx) end
 end

@@ -145,13 +145,32 @@ def sweep_once(conn: Connection, *, now_ms: float | None = None,
                 transitions.append(edge)
             continue
 
+        if not observable and h.get("activity_ms"):
+            try:
+                activity = int(h["activity_ms"])
+                cfg = asm.validate_projection_config(json.loads(h.get("projection_config") or "null") or asm.DEFAULT_DERIVED)
+                threshold = cfg.get("inactivity_ms", 86400000)
+                if now - activity >= threshold:
+                    asm.fire(conn, scope, "expire", h, live_key, prefix=prefix,
+                             expected_activity=activity, expire_before=int(now - threshold))
+                    reaped += 1
+                    continue
+            except (TypeError, ValueError, KeyError):
+                continue
+
         if observable:
             # Proven alive: keep the row warm so a long-running agent does not
             # expire out of the table mid-task. Only a real state change goes
             # through the arbiter; this is just a TTL touch.
+            ttl = asm.TTL_SECONDS
+            try:
+                cfg = asm.validate_projection_config(json.loads(h.get("projection_config") or "null") or asm.DEFAULT_DERIVED)
+                ttl = max(ttl, ((cfg.get("inactivity_ms", 86400000) + 999) // 1000) * 2)
+            except (ValueError, TypeError):
+                pass
             for key in (f"{prefix}asm:a:{scope}", f"{prefix}asm:t:{scope}",
                         f"{prefix}asm:lane:{scope}"):
-                conn.command("EXPIRE", key, asm.TTL_SECONDS)
+                conn.command("EXPIRE", key, ttl)
             conn.command("ZADD", live_key, "XX", "CH", str(int(now)), scope)
 
         if busy and state not in NEVER_STALE and (now - last_ms) > STALE_MS:
