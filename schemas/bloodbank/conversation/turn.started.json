@@ -23,6 +23,31 @@
       "type": "object",
       "description": "Payload for bloodbank.conversation.turn.started.",
       "properties": {
+        "harness": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The agent CLI that holds the session: claude, codex, hermes, ..."
+        },
+        "native_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The CLI's own session id, unchanged."
+        },
+        "session_incarnation": {
+          "type": "string",
+          "pattern": "^(uncertified|[1-9][0-9]*:[0-9]+)$",
+          "description": "The agent process that held the session: <pid>:<start time in clock ticks since boot>, read while it waited for the hook. `uncertified` when it could not be read."
+        },
+        "turn_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Which prompt submit of this process in this session, in the order hook-hub accepted them. Absent when the process is uncertified or the submit arrived out of order."
+        },
+        "submitted_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the prompt of this turn was submitted. Present exactly when turn_seq is."
+        },
         "thread_id": {
           "type": "string",
           "minLength": 1

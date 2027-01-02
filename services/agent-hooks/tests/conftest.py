@@ -25,3 +25,6 @@ def isolate_live_hook_hub(monkeypatch, tmp_path):
     """Publisher tests must not forward through an installed machine hub."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))  # never the live registry snapshot
     monkeypatch.setenv("BB_HOOK_OWNERSHIP", str(tmp_path / "absent-ownership.json"))
+    # Nor publish to the live bus when they forget to stand in for it (47 events did on 2027-01-02).
+    monkeypatch.setenv("BLOODBANK_NATS_HOST", "127.0.0.1")
+    monkeypatch.setenv("BLOODBANK_NATS_PORT", "1")

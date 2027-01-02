@@ -111,6 +111,18 @@ def cost_payload(**changes) -> dict:
     return {"usd": 0.00123, "basis": "upstream_reported", **changes}
 
 
+def ledger_payload(**changes) -> dict:
+    """data.ledger: which request of which gateway ledger the row is."""
+    return {"incarnation": "pg:7695922051279081508", "logical_request_id": "20270102100000123456789AbCd",
+            "cost_scope": "request", "usage_source": "completed", **changes}
+
+
+def work_payload(**changes) -> dict:
+    """data.work: the session, turn and dispatch the request named."""
+    return {"binding_key": "claude:01a0fd53-54bb-79f1-bc8d-ca57627ba8b9:uncertified", "turn_seq": 3,
+            "dispatch_ticket": "BB-33", **changes}
+
+
 def spend_rule_violations(data: dict) -> list[str]:
     """The cross-field rules of data.routing and data.cost that JSON Schema cannot express."""
     problems: list[str] = []
@@ -484,6 +496,42 @@ class LLMContractTests(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(EnvelopeInvalid):
                     validate_envelope(usage_envelope(**{"data.task": value}))
+
+    def test_usage_ledger_and_work_are_optional_and_independent(self) -> None:
+        for key, value in (
+            ("ledger", ledger_payload()),
+            ("ledger", ledger_payload(cost_scope="attempt", usage_source="operator_correction")),
+            ("ledger", {k: v for k, v in ledger_payload().items() if k != "usage_source"}),
+            ("work", work_payload()),
+            ("work", work_payload(binding_key="hermes:s:4242:1783654")),
+            ("work", {"dispatch_ticket": "plane:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222"}),
+            ("work", {"binding_key": "codex:t:uncertified"}),
+        ):
+            with self.subTest(key=key, value=value):
+                validate_envelope(usage_envelope(**{f"data.{key}": value}))
+        validate_envelope(usage_envelope(**{"data.ledger": ledger_payload(), "data.work": work_payload()}))
+
+    def test_usage_ledger_and_work_reject_invalid_values(self) -> None:
+        for key, build, changes in (
+            ("ledger", ledger_payload, (("incarnation", "pg:"), ("incarnation", "7695922051279081508"), ("incarnation", None),
+                                        ("logical_request_id", ""), ("logical_request_id", "two words"), ("logical_request_id", 42),
+                                        ("cost_scope", "total"), ("cost_scope", None), ("usage_source", "guess"), ("request_id", "req-42"))),
+            ("work", work_payload, (("binding_key", "claude:s"), ("binding_key", "s:uncertified\n"), ("binding_key", ":s:uncertified"),
+                                    ("turn_seq", 0), ("turn_seq", True), ("turn_seq", "3"), ("dispatch_ticket", "please fix the login"),
+                                    ("dispatch_ticket", ""), ("prompt", "x"))),
+        ):
+            for field, value in changes:
+                with self.subTest(key=key, field=field, value=value):
+                    with self.assertRaises(EnvelopeInvalid):
+                        validate_envelope(usage_envelope(**{f"data.{key}": build(**{field: value})}))
+            for value in (None, {}, [], "x"):
+                with self.subTest(key=key, value=value):
+                    with self.assertRaises(EnvelopeInvalid):
+                        validate_envelope(usage_envelope(**{f"data.{key}": value}))
+        for missing in ("incarnation", "logical_request_id", "cost_scope"):  # half an identity is none
+            with self.subTest(missing=missing):
+                with self.assertRaises(EnvelopeInvalid):
+                    validate_envelope(usage_envelope(**{"data.ledger": {k: v for k, v in ledger_payload().items() if k != missing}}))
 
     def test_usage_cost_bases_validate(self) -> None:
         cases = (

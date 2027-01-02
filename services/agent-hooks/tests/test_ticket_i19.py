@@ -218,6 +218,61 @@ class TicketContract(unittest.TestCase):
         bad = copy.deepcopy(e); bad["data"]["ticket"]["origin"] = "agent"; self.invalid(bad)
         bad = copy.deepcopy(e); bad["data"]["evidence"]["actor_member_uuid"] = "not-uuid"; self.invalid(bad)
 
+    def test_missing_source_or_evidence(self):
+        for entity in ("provenance", "lineage", "binding", "start_decision"):
+            for change in (lambda d: d.pop("evidence"), lambda d: d.update(evidence=None), lambda d: d["evidence"].pop("source"),
+                           lambda d: d["evidence"].update(ref=""), lambda d: d["evidence"].pop("observed_at")):
+                bad = event(entity); change(bad["data"])
+                with self.subTest(entity=entity):
+                    self.invalid(bad)
+        for source in (None, "", "guessed"):
+            bad = event("binding"); bad["data"]["binding"]["source"] = source; self.invalid(bad)
+
+    def test_a_cut_with_a_mixed_or_pending_root_is_refused(self):
+        for entity in ("provenance", "lineage"):
+            for root in ({"before_rev": None, "after_rev": None}, {"after_rev": 0}, {"after_rev": "pending"}, {"before_rev": 3}, {"before_rev": 4}):
+                bad = event(entity); bad["data"]["root_vector"][0].update(root)
+                with self.subTest(entity=entity, root=root):
+                    self.invalid(bad)
+            bad = event(entity); bad["data"]["root_vector"] = []; self.invalid(bad)
+        bad = event("lineage"); bad["data"]["root_vector"] = bad["data"]["root_vector"][:1]; self.invalid(bad)  # one of two affected roots
+
+    def test_what_krebs_writes_to_its_outbox_is_what_bb_emit_accepts(self):
+        """fixtures/krebs-outbox.json: every row a throwaway Krebs authority wrote for three creates, a reparent, five
+        bindings (match, correction, uncertified, two conflicting explicit ones) and a permitted and a refused start."""
+        repo = Path(__file__).resolve().parents[3]
+        rows = json.loads((Path(__file__).parent / "fixtures/krebs-outbox.json").read_text())
+        self.assertEqual({r["type"].split(".")[2] for r in rows}, {"provenance", "lineage", "binding", "start_decision"})
+        self.assertEqual(len({r["id"] for r in rows}), len(rows))
+
+        def emit(row, data):  # the arguments of krebs/lineage/publish.mjs bbEmitter; --check publishes nothing
+            return subprocess.run(
+                [sys.executable, str(repo / "bin/bb-emit"), "--type", row["type"], "--id", row["id"], "--ordering-key", row["ordering_key"],
+                 "--correlation", row["correlationid"], "--producer", "krebs", "--source", "krebs.authority", "--strict", "--ack", "--check",
+                 "--actor-type", row["actor"]["type"], "--actor-id", row["actor"]["id"]],
+                input=json.dumps(data), text=True, capture_output=True, cwd=repo)
+
+        for row in rows:
+            with self.subTest(type=row["type"], key=row["ordering_key"]):
+                done = emit(row, row["data"])
+                self.assertEqual(done.returncode, 0, done.stderr)
+        # The two explicit bindings that contradict each other: the second names no ticket, and says what it follows.
+        conflict = [r["data"]["binding"] for r in rows if r["type"].endswith("binding.recorded")][-1]
+        self.assertEqual((conflict["ticket_key"], conflict["source"], conflict["predecessor_rev"], conflict["binding_rev"]), (None, "explicit", 1, 2))
+        bad = copy.deepcopy(rows[0]["data"]); del bad["evidence"]
+        self.assertNotEqual(emit(rows[0], bad).returncode, 0)
+
+    def test_duplicate_and_conflicting_deliveries_are_told_apart(self):
+        """The same fact sent twice is byte for byte the same under one id. Two facts are never one id, and two bindings
+        that claim the same revision differ in operation_id, so a consumer can refuse the second."""
+        rows = json.loads((Path(__file__).parent / "fixtures/krebs-outbox.json").read_text())
+        for row in rows:
+            self.assertEqual(row["correlationid"], row["data"]["operation_id"])
+        bindings = [r["data"]["binding"] for r in rows if r["type"].endswith("binding.recorded")]
+        self.assertEqual(len({(b["binding_key"], b["binding_rev"]) for b in bindings}), len(bindings))
+        for patch in ({"binding_rev": 1}, {"predecessor_rev": 2}, {"predecessor_rev": 7}):  # a revision must follow its predecessor
+            bad = event("binding"); bad["data"]["binding"].update(patch); self.invalid(bad)
+
 
 if __name__ == "__main__":
     unittest.main()

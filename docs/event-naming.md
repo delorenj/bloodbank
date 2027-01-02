@@ -820,7 +820,9 @@ version (`schema_version` stays 1, `dataschema` stays `versions/1`). `data.usage
 mode `auto`/`free`/`explicit`, the strategy and its policy hash, the auto
 decision's role, rung, tier, effort and id), `data.task` (task ref, subagent id,
 parent session id; omitted when all are null) and `data.cost` (`usd` and its
-`basis`: `upstream_reported`, `derived_quota`, `subscription`, `free`) are the
+`basis`: `upstream_reported`, `derived_quota`, `subscription`, `free`),
+`data.ledger` (which request of which gateway ledger the row is: the only certificate of a logical request,
+`request_id` is not one) and `data.work` (the session, turn and dispatch ticket the request named) are the
 cases so far. An exporter attaches an object only when the ledger row has the
 data, so an event published without it keeps its exact bytes and event identity.
 Task refs and ids are references, never prompt text.
@@ -1672,6 +1674,13 @@ bloodbank.conversation.turn.completed
 
 Claude, Copilot, and Codex adapters MUST emit the same sequence; only
 `actor.*` and payload details differ.
+
+**Whose turn it is.** `agent.session.started`, `agent.session.ended`, `conversation.turn.started` and
+`conversation.turn.completed` carry `harness`, `native_session_id` and `session_incarnation` in `data`: the
+agent process that holds the session, `<pid>:<start time in clock ticks>`, or `uncertified` when it could not be
+read. The two turn events also carry `turn_seq`, which counts the submits the hook hub accepted for that process,
+and the turn's `submitted_at`. Both are absent when the process is `uncertified`, when the hub's time is not known,
+and for a submit that arrived after a later one was counted. The terms are `krebs-i19-authority/3` §5.4.
 
 ---
 

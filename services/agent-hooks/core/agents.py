@@ -80,6 +80,10 @@ def discover() -> list[dict]:
 
         # Mirror the identity the hook itself would have produced, so a record
         # joins to its ASM row without a second convention to keep in sync.
+        if comm == "hermes" and not profile:
+            # A shared router has no per-profile process identity. Do not seed
+            # it as an individual agent merely because its comm is hermes.
+            continue
         if comm == "hermes" and profile:
             scope = f"hermes:a:{profile}"
         else:

@@ -57,14 +57,11 @@ MAX_ATTENTION_SESSION_BYTES = 1024
 MAX_OBSERVED_AGE_S = 15 * 60
 
 
-def observed_time() -> str:
-    """The envelope `time`: when the hub observed the hook (BB_HOOK_OBSERVED_AT).
+def observed_at() -> str | None:
+    """When the hub observed the hook (BB_HOOK_OBSERVED_AT), or None when it is not known.
 
-    CloudEvents `time` is when the occurrence happened. Under the hub the
-    publisher runs after a per-session lock and a publish-slot queue, so its
-    own clock trailed the hook by 10-50 s at the tail (DW-55). The variable is
-    consumed here so nothing this process spawns inherits another hook's time;
-    an absent, malformed, future or stale value falls back to now.
+    Consumed here so nothing this process spawns inherits another hook's time;
+    an absent, malformed, future or stale value is None.
     """
     from datetime import datetime, timezone
 
@@ -78,7 +75,37 @@ def observed_time() -> str:
             age = (datetime.now(timezone.utc) - seen).total_seconds()
             if -5 <= age <= MAX_OBSERVED_AGE_S:
                 return seen.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    return now_iso()
+    return None
+
+
+def observed_time() -> str:
+    """The envelope `time`: when the hub observed the hook, else now.
+
+    CloudEvents `time` is when the occurrence happened. Under the hub the
+    publisher runs after a per-session lock and a publish-slot queue, so its
+    own clock trailed the hook by 10-50 s at the tail (DW-55).
+    """
+    return observed_at() or now_iso()
+
+
+# The events that say which agent process holds a session (krebs-i19-authority/3 §5.4), and those of them
+# that say which of its turns.
+TURN_TYPES = ("bloodbank.conversation.turn.started", "bloodbank.conversation.turn.completed")
+SESSION_TYPES = ("bloodbank.agent.session.started", "bloodbank.agent.session.ended", *TURN_TYPES)
+UNCERTIFIED = "uncertified"
+
+
+def session_incarnation(cli: str) -> str:
+    """`<pid>:<start ticks>` of the agent this hook came from, as bb-hook read it while the agent waited.
+
+    Certified only when that process is this CLI by name: the nearest ancestor that is no shell can also be a
+    terminal or systemd. The name comes from bb-hook too, because the process may have exited since."""
+    from core.asm import COMM_FOR_CLI
+
+    pid, start, comm = (os.environ.get(f"BB_HOOK_AGENT_{k}", "") for k in ("PID", "START", "COMM"))
+    if re.fullmatch(r"[1-9][0-9]*", pid) and re.fullmatch(r"[0-9]+", start) and comm in COMM_FOR_CLI.get(cli, (cli,)):
+        return f"{pid}:{start}"
+    return UNCERTIFIED
 
 
 def pinned_event_id() -> str | None:
@@ -281,8 +308,11 @@ def _asm_observe(adapter: ClientAdapter, hook_name: str, payload: Any) -> None:
             # would empty the alert map and take BOTH the Deckard bell and
             # awaiting_human with it, without an error anywhere.
             attention_kind = resolve_alert_kind_map(adapter.agent_dir).get(hook_name)
+        native_id = adapter.native_session_id(payload) or os.environ.get("BB_HOOK_SESSION_ID", "")
+        correlation = adapter.correlation_for_native(native_id) if native_id else ""
         asm.record(adapter.name, ce_type, alert_kind, payload, log=adapter.log,
-                   attention_kind=attention_kind)
+                   attention_kind=attention_kind, native_session_id=native_id,
+                   correlationid=correlation, hook_name=hook_name)
     except Exception:
         return
 
@@ -340,7 +370,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     if skip:
         _report(report, "skipped", skip)
         return 0
-    native_id = adapter.native_session_id(payload)
+    native_id = adapter.native_session_id(payload) or os.environ.get("BB_HOOK_SESSION_ID")
     session = SessionState(path=adapter.get_session_path(payload), native_id=native_id,
                            archive_dir=adapter.sessions_dir)
 
@@ -350,8 +380,12 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
     # What this publication (the hub's pinned event id) already did, when the hub replays it after a restart
     # (DW-55): empty for a first run and for a publisher run outside the hub.
     done = session.replay_steps(pinned)
+    seen_at = observed_at()
+    incarnation = session_incarnation(adapter.name) if native_id else UNCERTIFIED
+    native_turn = adapter.native_turn_id(payload)
     if ce_type == "bloodbank.conversation.turn.started" and "turn" not in done:
-        session.begin_turn(adapter.native_turn_id(payload), event_id=pinned)
+        session.begin_turn(native_turn, event_id=pinned, submitted_at=seen_at,
+                           incarnation=incarnation if incarnation != UNCERTIFIED else None)
     unprompted = (ce_type == "bloodbank.conversation.turn.completed"
                   and session.end_turn(adapter.native_turn_id(payload), event_id=pinned))
 
@@ -379,6 +413,13 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
             for key, value in zellij_origin().items():
                 data.setdefault(key, value)
             data.update(hook_names(ce_type, hook_name, payload))
+            if ce_type in SESSION_TYPES and native_id:
+                data.update(harness=adapter.name, native_session_id=native_id, session_incarnation=incarnation)
+                if ce_type == TURN_TYPES[0]:
+                    if seen_at:
+                        data.update(session.bound_turn(incarnation, submitted_at=seen_at, native_turn_id=native_turn))
+                elif ce_type == TURN_TYPES[1]:
+                    data.update(session.bound_turn(incarnation))
             if ce_type == "bloodbank.agent.session.started":
                 # Hermes cron runs in a separate gateway: only its hook payload
                 # can carry the initiating CLI's invocation, not the gateway env.
@@ -423,7 +464,7 @@ def run(adapter: ClientAdapter, argv: list[str], *, report: dict | None = None) 
                 causation_id=causation_id,
                 ordering_key=f"{bucket_prefix}:{correlation_id}",
                 event_id=event_id,
-                occurred_at=observed_time(),
+                occurred_at=seen_at or now_iso(),
                 attribution=resolve_attribution(cwd=native_cwd, agent=named_agent,
                                                 service=adapter.service)
                             if ce_type.startswith(ATTRIBUTED) and not legacy_replay else None,

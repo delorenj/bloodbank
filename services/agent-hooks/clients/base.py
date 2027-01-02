@@ -214,7 +214,7 @@ class ClientAdapter:
                     value = candidate.get(key)
                     if isinstance(value, str) and value:
                         return value
-        return None
+        return os.environ.get("BB_HOOK_SESSION_ID") or None
 
     def get_session_path(self, payload: Any) -> Path:
         native_id = self.native_session_id(payload)
@@ -272,12 +272,15 @@ class ClientAdapter:
         """Whether to force a fresh session id for this event."""
         return ce_type == "bloodbank.agent.session.started"
 
+    def correlation_for_native(self, native_id: str) -> str:
+        try:
+            return str(uuid.UUID(native_id))
+        except (ValueError, AttributeError):
+            return str(uuid.uuid5(uuid.NAMESPACE_URL, f"bloodbank:{self.name}:{native_id}"))
+
     def get_correlation_id(self, session: SessionState, payload: Any) -> str:
         """Use a schema-valid UUID while retaining native ids in event data."""
-        try:
-            return str(uuid.UUID(session.session_id))
-        except (ValueError, AttributeError):
-            return str(uuid.uuid5(uuid.NAMESPACE_URL, f"bloodbank:{self.name}:{session.session_id}"))
+        return self.correlation_for_native(session.session_id)
 
     def get_causation_id(
         self,

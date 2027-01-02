@@ -151,6 +151,8 @@ ENV_ALLOWLIST = (
     "CODEX_HOME",
     # control -- session identity
     "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_PID",
+    "CODEX_PID",
     "CLAUDE_CODE_SESSION_ATTENDED",  # "1" when somebody is at the prompt, "0" for `claude -p`
     "CLAUDE_PROJECT_DIR",
     "PJ_HOOK_OWNER",
@@ -483,8 +485,20 @@ _LAUNCHERS = frozenset({"sh", "dash", "bash", "zsh", "fish", "env", "timeout", "
                         "python", "python3"})
 
 
+def _program(pid: int, comm: str) -> str:
+    """The process name. Claude Code's versioned binary is called "2.1.358": its install directory names it."""
+    if re.fullmatch(r"[0-9]+(\.[0-9]+)+", comm):
+        try:
+            parts = os.readlink(f"/proc/{pid}/exe").split("/")
+        except OSError:
+            return comm
+        if len(parts) > 3 and parts[-2] == "versions":
+            return parts[-3]
+    return comm
+
+
 def agent_process() -> dict:
-    """{"agent_pid": N, "agent_start": "<stat field 22>"} of the calling agent, or {}."""
+    """{"agent_pid": N, "agent_start": "<stat field 22>", "agent_comm": name} of the calling agent, or {}."""
     try:
         pid = int(os.environ.get("BB_HOOK_CALLER_PID", str(os.getppid())))
         for _ in range(6):
@@ -495,7 +509,7 @@ def agent_process() -> dict:
             comm = stat[stat.index("(") + 1:stat.rindex(")")]
             rest = stat[stat.rindex(")") + 2:].split()
             if comm not in _LAUNCHERS:
-                return {"agent_pid": pid, "agent_start": rest[19]}
+                return {"agent_pid": pid, "agent_start": rest[19], "agent_comm": _program(pid, comm)}
             pid = int(rest[1])
     except (OSError, ValueError, IndexError):
         return {}

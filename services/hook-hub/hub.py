@@ -367,6 +367,8 @@ def _child_env(req: dict[str, Any], role: str | None, handler_id: str = "") -> d
     env = dict(os.environ)
     # Invocation context belongs to the caller, never to the long-lived hub.
     env.pop("CANDYBAR_INVOCATION_ID", None)
+    for key in ("CLAUDE_PID", "CODEX_PID", "HERMES_HOME"):
+        env.pop(key, None)
     for key, value in (req.get("env") or {}).items():
         if isinstance(key, str) and isinstance(value, str) and key != "PATH":
             env[key] = value
@@ -392,6 +394,8 @@ def _child_env(req: dict[str, Any], role: str | None, handler_id: str = "") -> d
     # The agent process itself (bb-hook walks past the launcher shell): crank v2 binds by it.
     env["BB_HOOK_AGENT_PID"] = str(req.get("agent_pid", "") or "")
     env["BB_HOOK_AGENT_START"] = str(req.get("agent_start", "") or "")
+    # Its name, because a handler may run after it is gone and then cannot tell an agent from a terminal.
+    env["BB_HOOK_AGENT_COMM"] = str(req.get("agent_comm", "") or "")
     if "orca_direct_owner" in req:
         env["BB_HOOK_ORCA_DIRECT_OWNER"] = "1" if req["orca_direct_owner"] else "0"
     # Handlers that re-enter an agent CLI must not re-enter the hub.

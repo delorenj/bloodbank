@@ -25,6 +25,7 @@ wrapped, and a total no-op when Redis is absent.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
@@ -168,6 +169,16 @@ def _matches(comm: str, cli: str) -> bool:
     return any(comm == w or comm.startswith(w) for w in wanted)
 
 
+def session_scope(cli: str, native_id: str) -> str:
+    # Escape the reserved digest namespace for *all* literal IDs in that
+    # namespace. Existing ordinary short IDs keep their historical keys.
+    if len(native_id.encode("utf-8")) <= 96 and not native_id.startswith(("sha256:", "raw:")):
+        return f"{cli}:s:{native_id}"
+    if len(native_id.encode("utf-8")) <= 96:
+        return f"{cli}:s:raw:{native_id}"
+    return f"{cli}:s:sha256:{hashlib.sha256(native_id.encode('utf-8')).hexdigest()}"
+
+
 def resolve_scope(cli: str, payload: object) -> tuple[str, str, int, int]:
     """Resolve (scope, basis, pid, starttime) via the four-rung ladder.
 
@@ -187,13 +198,17 @@ def resolve_scope(cli: str, payload: object) -> tuple[str, str, int, int]:
     `starttime` is what makes pid reuse unconfusable, so no epoch counter is
     needed.
     """
-    # Rung 1 -- the CLI told us its own pid.
-    for var in PID_ENV_FOR_CLI.get(cli, ()):
-        raw = os.environ.get(var, "")
-        if raw.isdigit():
-            st = proc_stat(int(raw))
-            if st is not None:
-                return f"{cli}:p:{raw}.{st[2]}", "proc-env", int(raw), st[2]
+    # A caller-provided PID is only a hint. Under the hub it must agree with
+    # the synchronously captured incarnation, otherwise it may be inherited from
+    # another live process of the same CLI.
+    captured_pid = os.environ.get("BB_HOOK_AGENT_PID", "")
+    captured_start = os.environ.get("BB_HOOK_AGENT_START", "")
+    if captured_pid.isdigit() and captured_start.isdigit() and int(captured_pid) > 0 and int(captured_start) > 0 and cli != "hermes":
+        st = proc_stat(int(captured_pid))
+        # bb-hook's name for it: a versioned binary ("2.1.358") does not carry its own.
+        named = os.environ.get("BB_HOOK_AGENT_COMM", "")
+        if st and st[2] == int(captured_start) and (_matches(st[0], cli) or _matches(named, cli)):
+            return f"{cli}:p:{captured_pid}.{captured_start}", "proc-captured", int(captured_pid), int(captured_start)
 
     # Rung 2 -- an env var that names the agent. Ahead of the ancestry walk on
     # purpose: for a Hermes worker scope the walk WOULD find a `hermes` process,
@@ -206,14 +221,21 @@ def resolve_scope(cli: str, payload: object) -> tuple[str, str, int, int]:
             return f"{cli}:a:{profile[:96]}", "agent-env", 0, 0
 
     # Rung 3 -- walk up the ancestry to the first process that IS the CLI.
-    pid = os.getpid()
+    # A hub child must walk the hook caller, not the hub's ancestry.
+    # A rejected captured incarnation cannot be repaired by walking an old
+    # caller PID: that PID may now identify an unrelated recycled process.
+    caller = os.environ.get("BB_HOOK_PARENT_PID")
+    pid = (0 if captured_pid and captured_start else
+           int(caller) if caller and caller.isdigit() else (0 if caller is not None else os.getpid()))
     for _ in range(12):
         st = proc_stat(pid)
         if st is None:
             break
         comm, ppid, starttime = st
         if _matches(comm, cli):
-            return f"{cli}:p:{pid}.{starttime}", "proc-walk", pid, starttime
+            hint = os.environ.get(PID_ENV_FOR_CLI.get(cli, ("",))[0], "")
+            basis = "proc-env" if hint.isdigit() and int(hint) == pid else "proc-walk"
+            return f"{cli}:p:{pid}.{starttime}", basis, pid, starttime
         if ppid <= 1:
             break
         pid = ppid
@@ -223,9 +245,12 @@ def resolve_scope(cli: str, payload: object) -> tuple[str, str, int, int]:
         for key in SID_KEYS:
             val = payload.get(key)
             if isinstance(val, str) and val:
-                return f"{cli}:s:{val[:96]}", "sid", 0, 0
+                return session_scope(cli, val), "sid", 0, 0
 
     # Rung 5 -- the floor. Always available.
+    if caller is not None:
+        # Hub ancestry is never evidence of the originating agent.
+        return "", "unobservable", 0, 0
     ppid = os.getppid()
     st = proc_stat(ppid)
     starttime = st[2] if st else 0
@@ -411,7 +436,8 @@ def fire(conn: Connection, scope: str, signal: str, h: dict,
 
 def record(cli: str, ce_type: str | None, alert_kind: str | None,
            payload: object, log=None, attention_kind: str | None = None, *,
-           prefix: str = "") -> None:
+           prefix: str = "", native_session_id: str = "", correlationid: str = "",
+           hook_name: str = "") -> None:
     """Fold one hook into the state machine. Never raises. Never blocks."""
     if os.environ.get("BLOODBANK_ASM", "true") != "true":
         return
@@ -428,6 +454,15 @@ def record(cli: str, ce_type: str | None, alert_kind: str | None,
             return
 
         scope, basis, pid, starttime = resolve_scope(cli, payload)
+        if not scope and native_session_id:
+            scope, basis = session_scope(cli, native_session_id), "sid"
+        if not scope:
+            return
+        # Only explicitly terminal native hooks delete session-keyed rows.
+        # Stop is a turn boundary on interactive harnesses, never proof of exit.
+        terminal_hooks = {"SessionEnd", "sessionEnd", "on_session_finalize", "session.deleted", "session.end"}
+        if hook_name in terminal_hooks:
+            signal = "gone" if basis == "sid" else "session_end"
         cwd = os.getcwd()
         zsess = os.environ.get("ZELLIJ_SESSION_NAME", "")
         zpane = os.environ.get("ZELLIJ_PANE_ID", "")
@@ -435,7 +470,7 @@ def record(cli: str, ce_type: str | None, alert_kind: str | None,
         meta = {
             "cli": cli, "pid": pid, "starttime": starttime, "cwd": cwd,
             "basis": basis, "zellij_session": zsess, "zellij_pane": zpane,
-            "correlationid": "", "session_id": "",
+            "correlationid": correlationid, "session_id": native_session_id,
             "last_role": ce_type or alert_kind or "",
             # Which kind of attention, straight from the SSOT. A bell is answered
             # by being seen; a gate is answered only by a keypress, so a surface

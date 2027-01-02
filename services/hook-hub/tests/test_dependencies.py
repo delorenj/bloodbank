@@ -29,6 +29,16 @@ def executable(path: Path, source: str):
     path.chmod(0o755)
 
 
+def test_caller_identity_env_does_not_inherit_hub(monkeypatch):
+    for key in ("CLAUDE_PID", "CODEX_PID", "HERMES_HOME"):
+        monkeypatch.setenv(key, "from-hub")
+    env = hub._child_env({"cli": "claude", "native": "Stop", "parent_pid": 23,
+                          "env": {"CLAUDE_PID": "41"}}, "turn_complete")
+    assert env["CLAUDE_PID"] == "41"
+    assert "CODEX_PID" not in env and "HERMES_HOME" not in env
+    assert env["BB_HOOK_PARENT_PID"] == "23"
+
+
 def test_minimal_service_path_is_shared_by_lookup_and_child(tmp_path, monkeypatch):
     home, local, shims = fixture(tmp_path)
     monkeypatch.setattr(hub.Path, "home", lambda: home)

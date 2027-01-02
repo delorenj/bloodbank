@@ -34,7 +34,7 @@ from typing import Any
 SPOOL_VERSION = 1
 # The request fields a publisher run reads (_child_env, _child_cwd, native_session_id). Nothing else.
 REQUEST_FIELDS = ("v", "cli", "native", "payload", "env", "cwd", "invocation_id", "observed_at",
-                  "journaled", "parent_pid", "agent_pid", "agent_start")
+                  "journaled", "parent_pid", "agent_pid", "agent_start", "agent_comm")
 EVENT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://33god.dev/hook-hub/publish")
 
 

@@ -23,6 +23,21 @@
       "type": "object",
       "description": "Payload for bloodbank.agent.session.ended.",
       "properties": {
+        "harness": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The agent CLI that holds the session: claude, codex, hermes, ..."
+        },
+        "native_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The CLI's own session id, unchanged."
+        },
+        "session_incarnation": {
+          "type": "string",
+          "pattern": "^(uncertified|[1-9][0-9]*:[0-9]+)$",
+          "description": "The agent process that held the session: <pid>:<start time in clock ticks since boot>, read while it waited for the hook. `uncertified` when it could not be read."
+        },
         "session_id": {
           "type": "string",
           "minLength": 1

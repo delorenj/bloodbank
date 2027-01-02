@@ -1,0 +1,665 @@
+[
+ {
+  "id": "edb9bd8f-a597-506d-a788-760ddff6b332",
+  "type": "bloodbank.ticket.lineage.updated",
+  "subject": "bloodbank.evt.ticket.lineage.updated",
+  "ordering_key": "workspace:plane:11111111-1111-4111-8111-111111111111",
+  "correlationid": "e8a22979-de36-41f7-8bf9-9a554757beae",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "e8a22979-de36-41f7-8bf9-9a554757beae",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 1,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+   },
+   "root_vector": [
+    {
+     "root_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "before_rev": null,
+     "after_rev": 1
+    }
+   ],
+   "history": [
+    {
+     "revision": 1,
+     "seq": 0,
+     "ticket_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "change": "create",
+     "old_parent": null,
+     "new_parent": null,
+     "old_root": null,
+     "new_root": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "actor": "grolf",
+     "evidence": {
+      "source": "plane_activity",
+      "ref": "act-1",
+      "observed_at": "2027-01-02T10:00:00Z",
+      "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "f12807a8-03b9-5f76-9ab9-ba1ea9501729",
+  "type": "bloodbank.ticket.provenance.recorded",
+  "subject": "bloodbank.evt.ticket.provenance.recorded",
+  "ordering_key": "ticket:plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+  "correlationid": "e8a22979-de36-41f7-8bf9-9a554757beae",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "e8a22979-de36-41f7-8bf9-9a554757beae",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 1,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+   },
+   "root_vector": [
+    {
+     "root_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "before_rev": null,
+     "after_rev": 1
+    }
+   ],
+   "ticket": {
+    "ticket_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+    "aliases": [
+     "BB-1"
+    ],
+    "origin": "agent",
+    "human_root": false
+   }
+  }
+ },
+ {
+  "id": "1f3813c9-e02b-529d-8c50-da4e718aa7f4",
+  "type": "bloodbank.ticket.lineage.updated",
+  "subject": "bloodbank.evt.ticket.lineage.updated",
+  "ordering_key": "workspace:plane:11111111-1111-4111-8111-111111111111",
+  "correlationid": "9b242183-2808-4910-b4c0-4ba52a393746",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "9b242183-2808-4910-b4c0-4ba52a393746",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 2,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+   },
+   "root_vector": [
+    {
+     "root_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "before_rev": 1,
+     "after_rev": 2
+    }
+   ],
+   "history": [
+    {
+     "revision": 2,
+     "seq": 0,
+     "ticket_key": "plane:11111111-1111-4111-8111-111111111111:66666666-6666-4666-8666-666666666666",
+     "change": "create",
+     "old_parent": null,
+     "new_parent": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "old_root": null,
+     "new_root": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "actor": "grolf",
+     "evidence": {
+      "source": "plane_activity",
+      "ref": "act-1",
+      "observed_at": "2027-01-02T10:00:00Z",
+      "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "4e0597a5-894f-5b4f-8f74-b32a0316fc92",
+  "type": "bloodbank.ticket.provenance.recorded",
+  "subject": "bloodbank.evt.ticket.provenance.recorded",
+  "ordering_key": "ticket:plane:11111111-1111-4111-8111-111111111111:66666666-6666-4666-8666-666666666666",
+  "correlationid": "9b242183-2808-4910-b4c0-4ba52a393746",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "9b242183-2808-4910-b4c0-4ba52a393746",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 2,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+   },
+   "root_vector": [
+    {
+     "root_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "before_rev": 1,
+     "after_rev": 2
+    }
+   ],
+   "ticket": {
+    "ticket_key": "plane:11111111-1111-4111-8111-111111111111:66666666-6666-4666-8666-666666666666",
+    "aliases": [
+     "BB-2"
+    ],
+    "origin": "agent",
+    "human_root": false
+   }
+  }
+ },
+ {
+  "id": "10d56128-8343-5ee0-ab0c-d3c1bd2fe71e",
+  "type": "bloodbank.ticket.lineage.updated",
+  "subject": "bloodbank.evt.ticket.lineage.updated",
+  "ordering_key": "workspace:plane:11111111-1111-4111-8111-111111111111",
+  "correlationid": "98c19d44-3757-4062-a2de-925affd7376d",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "98c19d44-3757-4062-a2de-925affd7376d",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 3,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+   },
+   "root_vector": [
+    {
+     "root_key": "plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+     "before_rev": null,
+     "after_rev": 1
+    }
+   ],
+   "history": [
+    {
+     "revision": 3,
+     "seq": 0,
+     "ticket_key": "plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+     "change": "create",
+     "old_parent": null,
+     "new_parent": null,
+     "old_root": null,
+     "new_root": "plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+     "actor": "grolf",
+     "evidence": {
+      "source": "plane_activity",
+      "ref": "act-1",
+      "observed_at": "2027-01-02T10:00:00Z",
+      "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "5a426703-d182-5102-b3d2-3c5a782fbeb7",
+  "type": "bloodbank.ticket.provenance.recorded",
+  "subject": "bloodbank.evt.ticket.provenance.recorded",
+  "ordering_key": "ticket:plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+  "correlationid": "98c19d44-3757-4062-a2de-925affd7376d",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "98c19d44-3757-4062-a2de-925affd7376d",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 3,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+   },
+   "root_vector": [
+    {
+     "root_key": "plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+     "before_rev": null,
+     "after_rev": 1
+    }
+   ],
+   "ticket": {
+    "ticket_key": "plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+    "aliases": [
+     "BB-3"
+    ],
+    "origin": "agent",
+    "human_root": false
+   }
+  }
+ },
+ {
+  "id": "b8a06e82-999e-561a-960a-161be733808d",
+  "type": "bloodbank.ticket.lineage.updated",
+  "subject": "bloodbank.evt.ticket.lineage.updated",
+  "ordering_key": "workspace:plane:11111111-1111-4111-8111-111111111111",
+  "correlationid": "4002926a-fa2f-42fd-a38e-37c8cb0baa8d",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "4002926a-fa2f-42fd-a38e-37c8cb0baa8d",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 4,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+   },
+   "root_vector": [
+    {
+     "root_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "before_rev": 2,
+     "after_rev": 3
+    },
+    {
+     "root_key": "plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+     "before_rev": 1,
+     "after_rev": 2
+    }
+   ],
+   "history": [
+    {
+     "revision": 4,
+     "seq": 0,
+     "ticket_key": "plane:11111111-1111-4111-8111-111111111111:66666666-6666-4666-8666-666666666666",
+     "change": "reparent",
+     "old_parent": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "new_parent": "plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+     "old_root": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "new_root": "plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+     "actor": "grolf",
+     "evidence": {
+      "source": "plane_activity",
+      "ref": "act-1",
+      "observed_at": "2027-01-02T10:00:00Z",
+      "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "2cc69533-1fa2-54d1-b3ff-7fd10e12af7f",
+  "type": "bloodbank.ticket.provenance.recorded",
+  "subject": "bloodbank.evt.ticket.provenance.recorded",
+  "ordering_key": "ticket:plane:11111111-1111-4111-8111-111111111111:66666666-6666-4666-8666-666666666666",
+  "correlationid": "4002926a-fa2f-42fd-a38e-37c8cb0baa8d",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "4002926a-fa2f-42fd-a38e-37c8cb0baa8d",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 4,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+   },
+   "root_vector": [
+    {
+     "root_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+     "before_rev": 2,
+     "after_rev": 3
+    },
+    {
+     "root_key": "plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+     "before_rev": 1,
+     "after_rev": 2
+    }
+   ],
+   "ticket": {
+    "ticket_key": "plane:11111111-1111-4111-8111-111111111111:66666666-6666-4666-8666-666666666666",
+    "aliases": [
+     "BB-2"
+    ],
+    "origin": "agent",
+    "human_root": false
+   }
+  }
+ },
+ {
+  "id": "bec637cf-bc0c-5eab-81ae-526f725be2a4",
+  "type": "bloodbank.ticket.binding.recorded",
+  "subject": "bloodbank.evt.ticket.binding.recorded",
+  "ordering_key": "binding:claude:0b6f:4242:991",
+  "correlationid": "9c5919a6-1dc6-4b86-a21e-b48a91df79e6",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "9c5919a6-1dc6-4b86-a21e-b48a91df79e6",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 4,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333",
+    "certified": true
+   },
+   "binding": {
+    "binding_key": "claude:0b6f:4242:991",
+    "harness": "claude",
+    "native_session_id": "0b6f",
+    "session_incarnation": "4242:991",
+    "binding_rev": 1,
+    "predecessor_rev": null,
+    "ticket_key": "plane:11111111-1111-4111-8111-111111111111:66666666-6666-4666-8666-666666666666",
+    "source": "match",
+    "from_turn": 1,
+    "to_turn": null,
+    "parent_binding_key": null
+   }
+  }
+ },
+ {
+  "id": "20e788a1-12cc-58de-b68a-7b4668992e78",
+  "type": "bloodbank.ticket.binding.recorded",
+  "subject": "bloodbank.evt.ticket.binding.recorded",
+  "ordering_key": "binding:claude:0b6f:4242:991",
+  "correlationid": "b9926a24-819f-45ae-8179-677e714ebc44",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "b9926a24-819f-45ae-8179-677e714ebc44",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 4,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333",
+    "certified": true
+   },
+   "binding": {
+    "binding_key": "claude:0b6f:4242:991",
+    "harness": "claude",
+    "native_session_id": "0b6f",
+    "session_incarnation": "4242:991",
+    "binding_rev": 2,
+    "predecessor_rev": 1,
+    "ticket_key": "plane:11111111-1111-4111-8111-111111111111:77777777-7777-4777-8777-777777777777",
+    "source": "correction",
+    "from_turn": 2,
+    "to_turn": null,
+    "parent_binding_key": null
+   }
+  }
+ },
+ {
+  "id": "5a85e62b-96a1-5973-bdd0-3a35e8c16b7d",
+  "type": "bloodbank.ticket.binding.recorded",
+  "subject": "bloodbank.evt.ticket.binding.recorded",
+  "ordering_key": "binding:hermes:s:uncertified",
+  "correlationid": "5917c056-16e1-4302-af16-8172bf6067dd",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "5917c056-16e1-4302-af16-8172bf6067dd",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 4,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333"
+   },
+   "binding": {
+    "binding_key": "hermes:s:uncertified",
+    "harness": "hermes",
+    "native_session_id": "s",
+    "session_incarnation": "uncertified",
+    "binding_rev": 1,
+    "predecessor_rev": null,
+    "ticket_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+    "source": "match",
+    "from_turn": 1,
+    "to_turn": null,
+    "parent_binding_key": null
+   }
+  }
+ },
+ {
+  "id": "6e68c569-560b-5369-9d9a-66a24ffbe7f1",
+  "type": "bloodbank.ticket.binding.recorded",
+  "subject": "bloodbank.evt.ticket.binding.recorded",
+  "ordering_key": "binding:codex:t:7:8",
+  "correlationid": "66d78388-8982-4490-9bd3-564abd05738d",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "66d78388-8982-4490-9bd3-564abd05738d",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 4,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333",
+    "certified": true
+   },
+   "binding": {
+    "binding_key": "codex:t:7:8",
+    "harness": "codex",
+    "native_session_id": "t",
+    "session_incarnation": "7:8",
+    "binding_rev": 1,
+    "predecessor_rev": null,
+    "ticket_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+    "source": "explicit",
+    "from_turn": 1,
+    "to_turn": null,
+    "parent_binding_key": null
+   }
+  }
+ },
+ {
+  "id": "7beec4e6-c829-5d9a-b3d4-272bcccf3c3f",
+  "type": "bloodbank.ticket.binding.recorded",
+  "subject": "bloodbank.evt.ticket.binding.recorded",
+  "ordering_key": "binding:codex:t:7:8",
+  "correlationid": "0fe0f66b-745d-4d72-9249-ec085c693926",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "grolf"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "0fe0f66b-745d-4d72-9249-ec085c693926",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 4,
+   "evidence": {
+    "source": "plane_activity",
+    "ref": "act-1",
+    "observed_at": "2027-01-02T10:00:00Z",
+    "actor_member_uuid": "33333333-3333-4333-8333-333333333333",
+    "certified": true
+   },
+   "binding": {
+    "binding_key": "codex:t:7:8",
+    "harness": "codex",
+    "native_session_id": "t",
+    "session_incarnation": "7:8",
+    "binding_rev": 2,
+    "predecessor_rev": 1,
+    "ticket_key": null,
+    "source": "explicit",
+    "from_turn": 1,
+    "to_turn": null,
+    "parent_binding_key": null
+   }
+  }
+ },
+ {
+  "id": "51604f08-8043-501d-a684-31c658f9c2c8",
+  "type": "bloodbank.ticket.start_decision.recorded",
+  "subject": "bloodbank.evt.ticket.start_decision.recorded",
+  "ordering_key": "ticket:plane:11111111-1111-4111-8111-111111111111:66666666-6666-4666-8666-666666666666",
+  "correlationid": "3168fa0e-9e10-4edf-a754-87b14475c78c",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "33god-pm"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "3168fa0e-9e10-4edf-a754-87b14475c78c",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 4,
+   "evidence": {
+    "source": "plane_read",
+    "ref": "plane:11111111-1111-4111-8111-111111111111:66666666-6666-4666-8666-666666666666@2027-01-02T10:00:00Z",
+    "observed_at": "2027-01-02T10:00:01Z",
+    "actor_member_uuid": "44444444-4444-4444-8444-444444444444"
+   },
+   "ticket": {
+    "ticket_key": "plane:11111111-1111-4111-8111-111111111111:66666666-6666-4666-8666-666666666666",
+    "aliases": [
+     "BB-2"
+    ],
+    "origin": "agent",
+    "human_root": false
+   },
+   "decision": {
+    "decision": "permitted",
+    "reasons": [],
+    "policy_rev": "krebs-start/1;cutover=none",
+    "writer": "33god-pm",
+    "provider_transition": {
+     "from_state": "Todo",
+     "to_state": "In Progress",
+     "updated_at": "2027-01-02T10:00:00Z"
+    },
+    "actor": "grolf"
+   }
+  }
+ },
+ {
+  "id": "f19bd298-3e1b-5dee-a07a-7d2923d15c16",
+  "type": "bloodbank.ticket.start_decision.recorded",
+  "subject": "bloodbank.evt.ticket.start_decision.recorded",
+  "ordering_key": "ticket:plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+  "correlationid": "5ee502cc-cc09-4767-acdf-d62d94fdffec",
+  "causationid": null,
+  "actor": {
+   "type": "agent",
+   "id": "33god-pm"
+  },
+  "data": {
+   "contract": "krebs-i19-authority/3",
+   "operation_id": "5ee502cc-cc09-4767-acdf-d62d94fdffec",
+   "workspace_key": "plane:11111111-1111-4111-8111-111111111111",
+   "incarnation": "f5ceffd8-1e14-4ab8-b738-ba560e0cd1fb",
+   "revision": 4,
+   "evidence": {
+    "source": "plane_read",
+    "ref": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555@2027-01-02T10:00:00Z",
+    "observed_at": "2027-01-02T10:00:01Z",
+    "actor_member_uuid": "44444444-4444-4444-8444-444444444444"
+   },
+   "ticket": {
+    "ticket_key": "plane:11111111-1111-4111-8111-111111111111:55555555-5555-4555-8555-555555555555",
+    "aliases": [
+     "BB-1"
+    ],
+    "origin": "agent",
+    "human_root": false
+   },
+   "decision": {
+    "decision": "refused",
+    "reasons": [
+     "held"
+    ],
+    "policy_rev": "krebs-start/1;cutover=none",
+    "writer": "33god-pm",
+    "provider_transition": {
+     "from_state": "Todo",
+     "to_state": "In Progress",
+     "updated_at": "2027-01-02T10:00:00Z"
+    },
+    "actor": "grolf",
+    "advisories": [
+     "estimate_missing"
+    ]
+   }
+  }
+ }
+]

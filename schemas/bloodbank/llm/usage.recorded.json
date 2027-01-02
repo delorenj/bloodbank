@@ -3,7 +3,7 @@
   "$id": "https://33god.dev/schemas/bloodbank/llm/usage.recorded.json",
   "title": "LLM Usage Recorded Event",
   "description": "One settled AutomaticAI gateway request, successful or failed, normalized for subscription and agent observability.",
-  "$comment": "The gateway ledger is authoritative for this fact. usage_id must be stable across exporter retries and backfill; the envelope id should be UUIDv5 derived from the gateway identity. usage.input_tokens is the normalized total input (uncached plus cache reads and writes), matching OpenTelemetry gen_ai.usage.input_tokens semantics; the component counts preserve NewAPI accounting. A row with no catalog route and no automaticai account (a client dedicated channel, or AAI relay traffic) uses account_id channel-<channel_id>, the raw model name as route, provider from the channel type (openai, openrouter, else gateway), and usage.input_estimated true when the input count cannot be known exactly. The optional attribution object books the request to its owner: the gateway's using group, user, channel, auto family, upstream cost, billed quota, group ratio and upstream request id. The optional routing object says how the gateway chose the route (the model the caller named, the mode auto/free/explicit, the strategy and its policy hash, and the auto decision's role, rung, tier and effort); the optional task object carries the caller's task ref, subagent id and parent session id; the optional cost object carries the request's USD cost and its basis (upstream_reported, derived_quota, subscription or free). All three are additive: schema_version stays 1, and an event published without them keeps its exact bytes. Prompts, prompt hashes, proof markers and credentials are forbidden.",
+  "$comment": "The gateway ledger is authoritative for this fact. usage_id must be stable across exporter retries and backfill; the envelope id should be UUIDv5 derived from the gateway identity. usage.input_tokens is the normalized total input (uncached plus cache reads and writes), matching OpenTelemetry gen_ai.usage.input_tokens semantics; the component counts preserve NewAPI accounting. A row with no catalog route and no automaticai account (a client dedicated channel, or AAI relay traffic) uses account_id channel-<channel_id>, the raw model name as route, provider from the channel type (openai, openrouter, else gateway), and usage.input_estimated true when the input count cannot be known exactly. The optional attribution object books the request to its owner: the gateway's using group, user, channel, auto family, upstream cost, billed quota, group ratio and upstream request id. The optional routing object says how the gateway chose the route (the model the caller named, the mode auto/free/explicit, the strategy and its policy hash, and the auto decision's role, rung, tier and effort); the optional task object carries the caller's task ref, subagent id and parent session id; the optional cost object carries the request's USD cost and its basis (upstream_reported, derived_quota, subscription or free). The optional ledger object identifies the request in the gateway's ledger and the optional work object names the session, turn or dispatched ticket it was for (krebs-i19-authority/3 section 5.4). All are additive: schema_version stays 1, and an event published without them keeps its exact bytes. Prompts, prompt hashes, proof markers and credentials are forbidden.",
   "type": "object",
   "allOf": [
     {
@@ -647,6 +647,74 @@
             "agent_id",
             "parent_session_id"
           ]
+        },
+        "ledger": {
+          "type": "object",
+          "description": "Which request of which ledger this is. Present only when the ledger row states its logical request id and the exporter could read the ledger's identity; request_id alone is never that proof, because it can be made up from the row number.",
+          "additionalProperties": false,
+          "properties": {
+            "incarnation": {
+              "description": "pg:<system identifier of the ledger's Postgres cluster>. A rebuilt ledger is another ledger.",
+              "type": "string",
+              "maxLength": 32,
+              "pattern": "^pg:[1-9][0-9]{0,19}$"
+            },
+            "logical_request_id": {
+              "description": "The id the gateway mints once when a request arrives and keeps through its retries.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[\\x21-\\x7e]+$"
+            },
+            "cost_scope": {
+              "description": "request: a completed relay, whose figure is the whole request's. attempt: a failed one, whose figure is only its own; usage_id is the attempt.",
+              "type": "string",
+              "enum": [
+                "request",
+                "attempt"
+              ]
+            },
+            "usage_source": {
+              "description": "Where the row's token counts came from, when it says.",
+              "type": "string",
+              "enum": [
+                "operator_correction",
+                "completed",
+                "provisional",
+                "heuristic"
+              ]
+            }
+          },
+          "required": [
+            "incarnation",
+            "logical_request_id",
+            "cost_scope"
+          ]
+        },
+        "work": {
+          "type": "object",
+          "description": "What the request was for, as the request stated it: references, not proof that the ticket owns it. Each key is absent when the request did not say.",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "binding_key": {
+              "description": "<harness>:<native session id>:<incarnation>. The incarnation is uncertified unless the caller stated its process.",
+              "type": "string",
+              "maxLength": 512,
+              "pattern": "^[a-z][a-z0-9_-]*:[\\x21-\\x7e]+:(uncertified|[1-9][0-9]*:[0-9]+)$"
+            },
+            "turn_seq": {
+              "description": "The turn of that session.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "dispatch_ticket": {
+              "description": "The ticket the run was dispatched for, as the dispatcher named it: a ref (BB-33) or a ticket key (plane:<workspace uuid>:<issue uuid>). The reader matches it to a recorded start.",
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/#-]*$"
+            }
+          }
         },
         "cost": {
           "type": "object",
