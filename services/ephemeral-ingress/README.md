@@ -24,6 +24,8 @@ deployed, and no real secret may be sent** until the deployment gates below hold
 | `nats_ingress.py`, `command_delivery.py`, `runtime.py` | NATS adapters, activation order, draining |
 | `program.py` | The adapter seam: what an adapter program is given and what counts as its answer |
 | `service.py` | The owner program for any consumer: configuration, broker login, checks at start, replies, route files |
+| `broker_config.py` | The broker's configuration, from the consumers' own |
+| `provision.py` | The credentials, the broker's certificate and the `op run` files a deployment still misses |
 
 ## How the guarantees hold
 
@@ -140,11 +142,39 @@ python3 broker_config.py --logins CONFIG... > logins       # the variables that 
 ```
 
 `33god-platform/compose.yaml` has the server as `bloodbank-nats-ephemeral`, behind the
-profile `ephemeral`, so it is off. It reads `ephemeral.conf`, `logins`, `tls/cert.pem` and
-`tls/key.pem` from `BLOODBANK_EPHEMERAL_DIR` (default `~/.config/bloodbank/ephemeral`), and
-the passwords from the environment `docker compose` runs in, normally through `op run`. A
-password is 32 or more letters and digits, a letter first. The server does not start while one
-is missing or different; plain `nats-server` would accept an empty one. After adding a consumer or a caller, write both files again and recreate it.
+profile `ephemeral`. It reads `ephemeral.conf`, `logins` and `broker.crt` from
+`BLOODBANK_EPHEMERAL_DIR` (default `~/.config/bloodbank/ephemeral`), and the passwords and the
+TLS key from the environment `docker compose` runs in. The key becomes a file only in the
+container's own memory. A password is 32 or more letters and digits, a letter first. The server does not start while one
+is missing or different; plain `nats-server` would accept an empty one.
+
+## The deployment
+
+`ops/systemd/ephemeral-ingress/` holds what runs on big-chungus: one configuration and one unit
+per consumer, references to the credentials in DeLoSecrets, and the broker's public certificate.
+To add a consumer or a caller, edit or add the configuration, then, from this directory:
+
+```sh
+D=~/code/33GOD/bloodbank/ops/systemd/ephemeral-ingress B=~/.config/bloodbank/ephemeral
+python3 provision.py $D          # makes only what is missing; commit the references it writes
+python3 broker_config.py $D/*.json > $B/ephemeral.conf
+python3 broker_config.py --logins $D/*.json > $B/logins
+cp $D/broker.crt $B/
+cd ~/code/33GOD/33god-platform && op run --env-file=$D/broker.env.op -- \
+  docker compose --profile ephemeral up -d --no-deps bloodbank-nats-ephemeral
+ln -sf $D/bloodbank-ephemeral-<consumer>.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+systemctl --user enable bloodbank-ephemeral-<consumer> && systemctl --user restart bloodbank-ephemeral-<consumer>
+```
+
+Recreating the broker ends every consumer, and systemd starts each one again. On this host the
+broker is `127.0.0.1:4223`; in a container on `bloodbank-network` it is `bloodbank-nats-ephemeral:4222`.
+A caller sends with the credentials in its own file:
+
+```sh
+op run --env-file=$D/<consumer>.caller-<caller>.env.op -- bb-emit --secret-tty --host 127.0.0.1 --port 4223 \
+  --secret-route ~/.local/state/bloodbank/ephemeral/<consumer>/routes/<caller>.json \
+  --kind command --type bloodbank.<domain>.<entity>.<action> --data '{"scope": {...}}'
+```
 
 ## Before activation
 

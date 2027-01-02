@@ -1,0 +1,35 @@
+# The owner of bloodbank.project.device.pair (MOBI-82): services/ephemeral-ingress/README.md.
+# Its name, KillMode, a finite TimeoutStopSec above operation_seconds and MemorySwapMax=0 are checked at start.
+# No LimitCORE=0: the program sets a one-byte limit, because a limit of 0 still lets a crash handler take a dump.
+[Unit]
+Description=Bloodbank ephemeral ingress for mobile-deploy-hub-pair (Android wireless pairing)
+Documentation=file://%h/code/33GOD/bloodbank/services/ephemeral-ingress/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/code/33GOD/bloodbank/services/ephemeral-ingress
+# Two private directories under ~/.local/state.
+StateDirectory=bloodbank/ephemeral/mobile-deploy-hub-pair bloodbank/ephemeral/mobile-deploy-hub-pair/lock
+StateDirectoryMode=0700
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=%h/.local/bin/op run --no-masking --env-file=%h/code/33GOD/bloodbank/ops/systemd/ephemeral-ingress/mobile-deploy-hub-pair.env.op -- \
+  %h/.local/share/mise/installs/python/3.14.4/bin/python3.14 supervisor.py mobile-deploy-hub-pair %S/bloodbank/ephemeral/mobile-deploy-hub-pair/lock -- \
+  %h/.local/share/mise/installs/python/3.14.4/bin/python3.14 service.py %h/code/33GOD/bloodbank/ops/systemd/ephemeral-ingress/mobile-deploy-hub-pair.json \
+  %h/.local/share/mise/installs/node/24.15.0/bin/node %h/.local/share/mobile-deploy-hub/current/tools/device/pair-adapter.mjs
+# It ends itself when the broker goes away, and a new owner starts.
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=120
+KillMode=mixed
+TimeoutStopSec=120
+MemorySwapMax=0
+LimitMEMLOCK=infinity
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

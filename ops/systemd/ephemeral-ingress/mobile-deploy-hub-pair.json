@@ -1,0 +1,32 @@
+{
+  "consumer": "mobile-deploy-hub-pair",
+  "host": "big-chungus",
+  "state": "/home/delorenj/.local/state/bloodbank/ephemeral/mobile-deploy-hub-pair",
+  "operations": {"wireless_pair": "https://33god.dev/schemas/bloodbank/project/device.pair.json"},
+  "operation_seconds": 60,
+  "settings": {"adb_port": 5037},
+  "broker": {
+    "url": "tls://127.0.0.1:4223",
+    "user": "mobile-deploy-hub-pair",
+    "password_env": "BB_EPHEMERAL_LOGIN_MOBILE_DEPLOY_HUB_PAIR",
+    "inbox": "_INBOX.ephemeral-mobile-deploy-hub-pair",
+    "ca_file": "/home/delorenj/code/33GOD/bloodbank/ops/systemd/ephemeral-ingress/broker.crt"
+  },
+  "journal": {"active": "1", "keys": {"1": "BB_EPHEMERAL_JOURNAL_MOBILE_DEPLOY_HUB_PAIR_1"}},
+  "callers": [
+    {
+      "caller": "holocene",
+      "key_id": "holocene-1",
+      "key_env": "BB_EPHEMERAL_KEY_MOBILE_DEPLOY_HUB_PAIR_HOLOCENE_1",
+      "inbox": "_INBOX.ephemeral-caller-holocene",
+      "user": "mobile-deploy-hub-pair-holocene"
+    },
+    {
+      "caller": "big-chungus",
+      "key_id": "big-chungus-1",
+      "key_env": "BB_EPHEMERAL_KEY_MOBILE_DEPLOY_HUB_PAIR_BIG_CHUNGUS_1",
+      "inbox": "_INBOX.ephemeral-caller-big-chungus",
+      "user": "mobile-deploy-hub-pair-big-chungus"
+    }
+  ]
+}
