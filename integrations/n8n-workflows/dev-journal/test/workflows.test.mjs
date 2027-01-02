@@ -93,6 +93,30 @@ async function execute(name, env, input, ctx = {}) {
     first: () => ({ json: input[0] }) }, ctx);
 }
 
+test('gateway requests use the Candybar invocation or the execution id', () => {
+  const wf = JSON.parse(read('processor.workflow.json'));
+  const node = wf.nodes.find((item) => item.name === 'Extract and classify findings');
+  assert.equal(node.parameters.sendHeaders, true);
+  const header = node.parameters.headerParameters.parameters.find((item) => item.name === 'X-AutomaticAI-Session-Id');
+  const evaluate = new Function('$', '$execution', `return (${header.value.slice(3, -2)});`);
+  const run = (isExecuted, id, execution = '123') => evaluate(() => ({
+    isExecuted, first: () => ({ json: { body: { candybar: { invocationId: id } } } }),
+  }), { id: execution });
+  assert.equal(run(true, 'abc-123'), 'abc-123');
+  assert.equal(run(true, 'invalid id'), 'n8n-123');
+  assert.equal(run(false, ''), 'n8n-123');
+  assert.notEqual(run(false, '', '123'), run(false, '', '124'));
+  const parent = node.parameters.headerParameters.parameters.find((item) => item.name === 'X-AutomaticAI-Parent-Session-Id');
+  const evalParent = new Function('$', `return (${parent.value.slice(3, -2)});`);
+  const parentFor = (isExecuted, id) => evalParent(() => ({
+    isExecuted, first: () => ({ json: { body: { candybar: { invocationId: id } } } }),
+  }));
+  const uuid = '12345678-1234-1234-1234-123456789abc';
+  assert.equal(parentFor(true, uuid), uuid);
+  assert.equal(parentFor(true, 'invalid'), '');
+  assert.equal(parentFor(false, uuid), '');
+});
+
 test('generated workflows have valid graph, deterministic IDs, and compilable Code nodes', () => {
   const files = readdirSync(root).filter((name) => name.endsWith('.workflow.json'));
   assert.equal(files.length, 7);
