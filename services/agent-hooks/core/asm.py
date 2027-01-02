@@ -436,14 +436,23 @@ def configure_projection(conn: Connection, scope: str, config: dict, *, prefix: 
     key = f"{prefix}asm:a:{scope}"
     body = json.dumps(config, sort_keys=True, separators=(",", ":"))
     script = """if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-    if redis.call('HGET', KEYS[1], 'projection_config') ~= ARGV[1] then
+    if redis.call('GET', KEYS[2]) ~= ARGV[1] then
+      redis.call('SET', KEYS[2], ARGV[1])
+      redis.call('INCR', KEYS[2] .. ':generation')
       redis.call('HSET', KEYS[1], 'projection_config', ARGV[1])
       redis.call('HDEL', KEYS[1], 'subscription_v1')
+      local sid = redis.call('HGET', KEYS[1], 'session_id')
+      if sid and sid ~= '' then
+        local fence = ARGV[3] .. redis.sha1hex(ARGV[4] .. '\\0' .. sid)
+        redis.call('HDEL', fence, 'subscription_v1')
+      end
       redis.call('EXPIRE', KEYS[1], ARGV[2])
+      redis.call('PERSIST', KEYS[3])
     end
     return 1"""
     lifetime = max(TTL_SECONDS, ((config.get("inactivity_ms", 86400000) + 999) // 1000) * 2)
-    if conn.command("EVAL", script, 1, key, body, lifetime) != 1:
+    if conn.command("EVAL", script, 3, key, f"{prefix}asm:config:{scope}", f"{prefix}asm:live", body, lifetime,
+                    f"{prefix}asm:session:", scope) != 1:
         raise ValueError("scope absent")
 
 
@@ -474,12 +483,18 @@ def read_projection(conn: Connection, scope: str, *, prefix: str = "",
         if isinstance(frames, dict):
             frames = []
         primary = ["session"] + ["working"] * len(frames)
-        active = "working" if frames else "session"
+        active = "working" if frames or item.get("turn") is True else "session"
         derived = {name: active == rule["primary"] and work >= rule.get("min_work_ms", 0)
                    and len(projects) >= rule.get("min_projects", 0) for name, rule in rules.items()}
         lanes[lane] = {"primary": primary, "derived": derived}
     main = h.get("projection_main", "")
+    session = h.get("session_id") or None
+    accounting = None
+    if session:
+        digest = hashlib.sha1((scope + "\0" + session).encode("utf-8")).hexdigest()
+        accounting = conn.command("HGET", f"{prefix}asm:session:{digest}", "accounting")
     return {"scope": scope, "status": "resolved", "legacy_state": h.get("state"),
+            "accounting": accounting or "ok",
             "session": h.get("session_id") or None,
             "employee": h.get("projection_employee") or None,
             "parent_scope": h.get("projection_parent_scope") or None,
@@ -543,6 +558,7 @@ def fire(conn: Connection, scope: str, signal: str, h: dict,
         "profile": h.get("profile", ""),
         "projection_v1": bool(h.get("projection_v1")),
         "expected_activity": expected_activity, "expire_before": expire_before,
+        "expected_revision": h.get("activity_seq", "0"),
     }
     keys = [f"{prefix}asm:a:{scope}", f"{prefix}asm:t:{scope}",
             f"{prefix}asm:lane:{scope}",
@@ -554,6 +570,8 @@ def fire(conn: Connection, scope: str, signal: str, h: dict,
     result = _eval(conn, keys, args)
     if not result:
         return None
+    if result == "expired":
+        return {"expired": True}
     try:
         return json.loads(result)
     except (TypeError, ValueError):
@@ -634,6 +652,10 @@ def record(cli: str, ce_type: str | None, alert_kind: str | None,
         try:
             transition = json.loads(result)
         except (TypeError, ValueError):
+            return
+        if transition.get("asm_refused"):
+            if log is not None:
+                log(f"asm accounting refused: {transition['asm_refused']}")
             return
         dispatch(transition, cli, cwd)
     except Exception as exc:            # noqa: BLE001 -- fail-open is the point

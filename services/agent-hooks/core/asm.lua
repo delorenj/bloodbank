@@ -56,10 +56,14 @@ local nothing
 -- Server clock, so racing hooks from different processes share one timebase.
 local now = sk.now_ms()
 
+local prefix = string.sub(hkey, 1, #hkey - #'asm:a:' - #scope)
+local configkey = prefix .. 'asm:config:' .. scope
 local cur = sk.hgetall(hkey)
+if not cur['projection_config'] then cur['projection_config'] = redis.call('GET', configkey) end
 if sig == 'expire' then
   local activity = tonumber(cur['activity_ms']) or 0
-  if activity > 0 and activity == tonumber(meta.expected_activity) and activity <= tonumber(meta.expire_before) then
+  if activity > 0 and activity == tonumber(meta.expected_activity) and activity <= tonumber(meta.expire_before)
+     and (cur['activity_seq'] or '0') == tostring(meta.expected_revision or '0') then
     redis.call('DEL', hkey, lkey)
     redis.call('ZREM', live, scope)
     if pidx ~= '' and redis.call('GET', pidx) == scope then redis.call('DEL', pidx) end
@@ -114,6 +118,20 @@ if SURFACE[sig] and (prev == nil or prev == '') then return nil end
 -- The richer projection is part of this same atomic arbitration, not a second
 -- consumer fold. Legacy callers that omit the projection marker are unchanged.
 if meta.projection_v1 == true then
+  local sid = s(meta.session_id)
+  local fence = prefix .. 'asm:session:' .. redis.sha1hex(scope .. '\0' .. sid)
+  local eventkey = fence .. ':events'
+  local eid = s(meta.event_id)
+  if meta.hook_activity == true and sid ~= '' and eid ~= '' then
+    if redis.call('SISMEMBER', eventkey, eid) == 1 or redis.call('HGET', fence, 'terminal') == '1' then return nil end
+    if redis.call('SCARD', eventkey) >= 100000 then
+      redis.call('HSET', fence, 'accounting', 'refused_identity_limit')
+      return cjson.encode({asm_refused = 'identity_limit', scope = scope})
+    end
+    redis.call('SADD', eventkey, eid)
+  elseif meta.hook_activity == true and sid ~= '' and redis.call('HGET', fence, 'terminal') == '1' then
+    return nil
+  end
   local configured_ttl = ttl
   if cur['projection_config'] then
     local valid, cfg = pcall(cjson.decode, cur['projection_config'])
@@ -133,10 +151,16 @@ if meta.projection_v1 == true then
     p = { lanes = {}, projects = {}, events = {}, work_ms = 0, work_since = 0 }
     redis.call('HDEL', hkey, 'subscription_v1')
   end
+  local generation = redis.call('GET', configkey .. ':generation') or '0'
+  local persisted_subs = sid ~= '' and redis.call('HGET', fence, 'subscription_generation') == generation and redis.call('HGET', fence, 'subscription_v1') or nil
+  if persisted_subs then cur['subscription_v1'] = persisted_subs
+  elseif sid ~= '' and redis.call('HGET', fence, 'subscription_generation') ~= generation then cur['subscription_v1'] = nil end
   local matched_completion = false
-  local eid = s(meta.event_id)
-  if eid ~= '' and p.events[eid] then return nil end
-  if eid ~= '' then p.events[eid] = true end
+  if sid == '' and eid ~= '' and p.events[eid] then return nil end
+  if sid == '' and eid ~= '' then p.events[eid] = true end
+  if sid ~= '' and (sig == 'session_end' or sig == 'gone') and meta.hook_activity == true then
+    redis.call('HSET', fence, 'terminal', '1')
+  end
   if p.work_since > 0 then p.work_ms = p.work_ms + math.max(0, now - p.work_since); p.work_since = 0 end
   local main = cur['main_lane'] or lane
   if main == '' or sig == 'start' then main = lane end
@@ -148,7 +172,7 @@ if meta.projection_v1 == true then
   elseif sig == 'session_end' or sig == 'gone' then
     p.lanes = {}
   elseif sig == 'quiesce' then
-    if p.lanes[main] then p.lanes[main].frames = {} end
+    if p.lanes[main] then p.lanes[main].frames = {}; p.lanes[main].turn = false end
   elseif sig == 'sub_start' then
     if target ~= main then p.lanes[target] = p.lanes[target] or { frames = {} } end
   elseif sig == 'sub_done' then
@@ -158,7 +182,7 @@ if meta.projection_v1 == true then
     local frames = p.lanes[target].frames or {}
     p.lanes[target].frames = frames
     if sig == 'prompt' then
-      p.lanes[target].frames = {}
+      p.lanes[target].frames = {}; p.lanes[target].turn = true
     elseif sig == 'tool_req' then
       local found = false
       if id ~= '' then for _, frame in ipairs(frames) do if frame == id then found = true end end end
@@ -170,13 +194,13 @@ if meta.projection_v1 == true then
     end
   end
   local working = false
-  for _, item in pairs(p.lanes) do if item.frames and #item.frames > 0 then working = true end end
+  for _, item in pairs(p.lanes) do if item.turn == true or (item.frames and #item.frames > 0) then working = true end end
   local project = s(meta.project)
   if matched_completion and eid ~= '' and project ~= '' and cur['projection_config'] then
     local ok, cfg = pcall(cjson.decode, cur['projection_config'])
     if ok and type(cfg) == 'table' and type(cfg.subscriptions) == 'table' then
       local subs_state = {}
-      if not changed_session and cur['subscription_v1'] then
+      if cur['subscription_v1'] then
         local valid, existing = pcall(cjson.decode, cur['subscription_v1'])
         if valid and type(existing) == 'table' then subs_state = existing end
       end
@@ -187,26 +211,33 @@ if meta.projection_v1 == true then
           local state = subs_state[name] or { count = 0, fired = false, completed = {} }
           state.completed = state.completed or {}
           local identity = cjson.encode({target, id})
-          if not state.completed[identity] then
+          if not state.fired and not state.completed[identity] then
             state.completed[identity] = true
             state.count = (tonumber(state.count) or 0) + 1
             if not state.fired and state.count >= rule.threshold then
               state.fired = true
               local subkey = string.sub(hkey, 1, #hkey - #'asm:a:' - #scope) .. 'asm:subscription:' .. scope
               redis.call('XADD', subkey, 'MAXLEN', '~', maxlen, '*', 'name', name, 'event_id', eid, 'session_id', incoming_sid, 'project', project)
-              redis.call('EXPIRE', subkey, ttl)
+              redis.call('PERSIST', subkey)
             end
             subs_state[name] = state
           end
         end
       end
-      redis.call('HSET', hkey, 'subscription_v1', cjson.encode(subs_state))
+      local encoded = cjson.encode(subs_state)
+      redis.call('HSET', hkey, 'subscription_v1', encoded)
+      if sid ~= '' then redis.call('HSET', fence, 'subscription_v1', encoded, 'subscription_generation', generation) end
     end
   end
   if project ~= '' and working then p.projects[project] = true end
   if working then p.work_since = now end
   local prior_employee = (not changed_session and cur['projection_employee']) or ''
   local prior_parent = (not changed_session and cur['projection_parent_scope']) or ''
+  local stored_subs = sid ~= '' and redis.call('HGET', fence, 'subscription_generation') == generation and redis.call('HGET', fence, 'subscription_v1') or nil
+  if sid ~= '' and not stored_subs then redis.call('HDEL', hkey, 'subscription_v1') end
+  local stored_config = redis.call('GET', configkey)
+  if stored_subs then redis.call('HSET', hkey, 'subscription_v1', stored_subs) end
+  if stored_config then redis.call('HSET', hkey, 'projection_config', stored_config) end
   redis.call('HSET', hkey, 'projection_v1', cjson.encode(p),
     'projection_main', main,
     'projection_employee', (s(meta.employee) ~= '' and s(meta.employee)) or prior_employee,
@@ -408,6 +439,7 @@ end
 
 if meta.hook_activity == true then
   redis.call('HSET', hkey, 'activity_ms', s(now))
+  redis.call('HINCRBY', hkey, 'activity_seq', 1)
   redis.call('DEL', string.sub(hkey, 1, #hkey - #'asm:a:' - #scope) .. 'asm:expired:' .. scope)
 end
 
@@ -436,15 +468,12 @@ redis.call('HSET', hkey,
 -- the server and takes two unrelated systems down with it.
 redis.call('EXPIRE', hkey, ttl)
 redis.call('EXPIRE', lkey, ttl)
+local live_existed = redis.call('EXISTS', live)
 redis.call('ZADD', live, now, scope)
--- asm:live is the one SHARED key here, so it cannot inherit a per-scope TTL.
--- Bound it both ways instead: drop members older than the TTL window (dead
--- scopes whose hashes have already expired), and expire the key itself so an
--- idle box sheds it entirely. Without this it is the one key that grows
--- forever -- which on a maxmemory-policy=noeviction Redis shared with the
--- nanoleaf wall and Holocene's stats is an OOM, not a leak.
-redis.call('ZREMRANGEBYSCORE', live, '-inf', now - (ttl * 1000))
-redis.call('EXPIRE', live, ttl)
+-- Per-row cleanup belongs to the sweeper; a shared age window cannot express
+-- differing inactivity thresholds without removing valid scope pointers.
+if meta.projection_v1 == true then redis.call('PERSIST', live)
+elseif live_existed == 0 or redis.call('PTTL', live) ~= -1 then redis.call('EXPIRE', live, ttl) end
 
 -- HOOK TELEMETRY: when did this (cli, event type) pair last actually fire?
 --
@@ -531,7 +560,8 @@ local js = cjson.encode(tr)
 -- MAXLEN *and* EXPIRE. MAXLEN alone leaves an unbounded number of dead-scope
 -- streams; EXPIRE alone leaves one hot scope unbounded.
 sk.emit(tkey, maxlen, { 'j', js }, channel, js)
-redis.call('EXPIRE', tkey, ttl)
+if meta.projection_v1 == true then redis.call('PERSIST', tkey)
+else redis.call('EXPIRE', tkey, ttl) end
 
 -- Reap AFTER the edge has been recorded and published, so `->gone` still
 -- reaches its handlers on the way out.

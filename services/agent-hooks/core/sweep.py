@@ -151,9 +151,10 @@ def sweep_once(conn: Connection, *, now_ms: float | None = None,
                 cfg = asm.validate_projection_config(json.loads(h.get("projection_config") or "null") or asm.DEFAULT_DERIVED)
                 threshold = cfg.get("inactivity_ms", 86400000)
                 if now - activity >= threshold:
-                    asm.fire(conn, scope, "expire", h, live_key, prefix=prefix,
-                             expected_activity=activity, expire_before=int(now - threshold))
-                    reaped += 1
+                    expired = asm.fire(conn, scope, "expire", h, live_key, prefix=prefix,
+                                       expected_activity=activity, expire_before=int(now - threshold))
+                    if expired:
+                        reaped += 1
                     continue
             except (TypeError, ValueError, KeyError):
                 continue
@@ -168,8 +169,10 @@ def sweep_once(conn: Connection, *, now_ms: float | None = None,
                 ttl = max(ttl, ((cfg.get("inactivity_ms", 86400000) + 999) // 1000) * 2)
             except (ValueError, TypeError):
                 pass
-            for key in (f"{prefix}asm:a:{scope}", f"{prefix}asm:t:{scope}",
-                        f"{prefix}asm:lane:{scope}"):
+            keys = [f"{prefix}asm:a:{scope}", f"{prefix}asm:lane:{scope}"]
+            if not h.get("projection_v1"):
+                keys.append(f"{prefix}asm:t:{scope}")
+            for key in keys:
                 conn.command("EXPIRE", key, ttl)
             conn.command("ZADD", live_key, "XX", "CH", str(int(now)), scope)
 
@@ -179,9 +182,8 @@ def sweep_once(conn: Connection, *, now_ms: float | None = None,
             if edge:
                 transitions.append(edge)
 
-    # asm:live is the one shared key, so it gets trimmed here as well as in Lua.
-    conn.command("ZREMRANGEBYSCORE", live_key, "-inf",
-                 str(int(now - asm.TTL_SECONDS * 1000)))
+    # Scope pointers are removed only after their individual hashes are checked;
+    # a global age trim would discard longer configured inactivity windows.
     # Liveness. Absent => asmctl and Holocene must not believe any row, because
     # `stale` and `gone` are only true while something is asking.
     conn.command("SET", f"{prefix}asm:sweeper", f"{os.getpid()}:{boot_id()}", "EX", "60")
